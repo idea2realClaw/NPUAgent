@@ -44,7 +44,7 @@ if not errorlevel 1 (
     echo       Already running, reusing it.
     goto warmup
 )
-start "GenieX Server" /min "%GENIEX%" serve --skip-update --host 127.0.0.1:%API_PORT% --keepalive 86400
+start "GenieX Server" "%GENIEX%" serve --skip-update --host 127.0.0.1:%API_PORT% --keepalive 86400
 set /a TRIES=0
 
 :wait_api
