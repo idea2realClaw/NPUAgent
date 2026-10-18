@@ -30,9 +30,17 @@
   button:hover { border-color:var(--accent); }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button:disabled { opacity:.5; cursor:not-allowed; }
-  #status { margin-left:auto; font-size:12px; color:var(--muted); }
-  #status.ok::before,#status.bad::before { content:"● "; }
-  #status.ok::before { color:#3fb950; } #status.bad::before { color:var(--err); }
+  #status { margin-left:auto; display:inline-flex; align-items:center; gap:7px; font-size:12.5px;
+            padding:3px 11px; border-radius:999px; border:1px solid var(--border); background:var(--panel2); color:var(--muted); }
+  #status::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  #status.ok { color:#3fb950; border-color:#3fb950; } #status.ok::before { background:#3fb950; }
+  #status.warn { color:#d29922; border-color:#d29922; } #status.warn::before { background:#d29922; animation:pulse 1s infinite; }
+  #status.bad { color:var(--err); border-color:var(--err); } #status.bad::before { background:var(--err); }
+  @keyframes pulse { 50% { opacity:.3; } }
+  #banner { display:none; padding:8px 16px; font-size:13px; background:rgba(255,107,107,.12); color:var(--err);
+            border-bottom:1px solid var(--err); }
+  #banner.show { display:block; }
+  #banner code { background:var(--panel2); padding:1px 6px; border-radius:4px; }
   #sys { width:100%; display:none; }
   #sys.show { display:block; }
   main { flex:1; overflow-y:auto; padding:16px; }
@@ -75,9 +83,10 @@
   <label><input id="stream" type="checkbox" checked> 流式</label>
   <button id="sysToggle">System</button>
   <button id="clear">清空</button>
-  <span id="status">未连接</span>
+  <span id="status" class="warn" title="Local LLM 连接状态">检测中…</span>
   <textarea id="sys" rows="2" placeholder="System prompt(可选)"></textarea>
 </header>
+<div id="banner"></div>
 
 <main id="main"><div class="wrap" id="chat">
   <div class="empty" id="empty">选择模型后开始对话。<br>可粘贴 / 上传图片(需 VLM 模型)。</div>
@@ -98,10 +107,11 @@
 <script>
 const $ = id => document.getElementById(id);
 const chat = $('chat'), main = $('main');
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+let controller = null;
 let CFG = {};   // 由 Start.bat 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
 let history = [];          // {role, content}  content: string | array
 let pendingImage = null;   // data URI
-let controller = null;
 
 // ---------- 持久化设置 ----------
 for (const k of ['endpoint','temp','maxtok','sys']) {
@@ -110,22 +120,49 @@ for (const k of ['endpoint','temp','maxtok','sys']) {
 }
 const base = () => $('endpoint').value.replace(/\/+$/,'');
 
-// ---------- 模型列表 ----------
-async function loadModels() {
-  const st = $('status');
-  try {
-    const r = await fetch(base()+'/v1/models');
-    const j = await r.json();
-    const saved = localStorage.getItem('gx_model');
-    let ids = (j.data||[]).map(m => m.id);
-    if (CFG.model) ids = [CFG.model];            // 固定为 Start.bat 指定的单个模型
-    $('model').innerHTML = ids.map(id => `<option>${id}</option>`).join('');
-    if (!CFG.model && saved && ids.includes(saved)) $('model').value = saved;
-    st.textContent = `已连接 · ${CFG.model ? CFG.model : ids.length + ' 个模型'}`; st.className = 'ok';
-  } catch (e) {
-    st.textContent = '无法连接服务'; st.className = 'bad';
-  }
+// ---------- 连接状态 ----------
+// online: 服务可达 | modelReady: 目标模型在 /v1/models 中。每 3 秒轮询,服务起来后自动变绿。
+let online = false, modelReady = false, lastOnline = null;
+function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
+function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
+function updateSendEnabled() {
+  const busy = controller !== null;
+  $('send').disabled = !online || !modelReady || busy;
+  $('send').title = !online ? 'Local LLM 未连接,请先运行 Start.bat' : (!modelReady ? '模型不可用' : '');
 }
+async function loadModels() {
+  let ids = [];
+  try {
+    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 2500);
+    const r = await fetch(base()+'/v1/models', { signal: ctl.signal, cache: 'no-store' });
+    clearTimeout(tm);
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const j = await r.json();
+    ids = (j.data || []).map(m => m.id);
+    online = true;
+  } catch (e) {
+    online = false; modelReady = false;
+    setStatus('bad', 'Local LLM 未连接');
+    showBanner('无法连接 <code>' + esc(base()) + '</code>。GenieX 服务没有运行,请双击 <code>Start.bat</code> 启动(页面会自动重连,无需刷新)。');
+    updateSendEnabled(); lastOnline = false; return;
+  }
+  const saved = localStorage.getItem('gx_model');
+  const shown = CFG.model ? [CFG.model] : ids;              // 固定为 Start.bat 指定的单个模型
+  const cur = $('model').value;
+  $('model').innerHTML = shown.map(id => `<option>${id}</option>`).join('');
+  if (cur && shown.includes(cur)) $('model').value = cur;
+  else if (!CFG.model && saved && shown.includes(saved)) $('model').value = saved;
+  modelReady = CFG.model ? ids.includes(CFG.model) : ids.length > 0;
+  if (modelReady) {
+    setStatus('ok', 'Local LLM 已连接 · ' + (CFG.model || ids.length + ' 个模型'));
+    showBanner('');
+  } else {
+    setStatus('warn', '服务已连接,但未找到模型');
+    showBanner('服务在运行,但没有找到模型 <code>' + esc(CFG.model || '') + '</code>。请重新运行 <code>Start.bat</code> 下载模型。');
+  }
+  updateSendEnabled(); lastOnline = true;
+}
+setInterval(loadModels, 3000);
 $('model').addEventListener('change', () => localStorage.setItem('gx_model', $('model').value));
 // 服务端只有 VLM 模型(manifest 带 mmproj)才接受图片;/v1/models 不暴露该信息,
 // 因此首次被拒后按模型记下“不支持图片”,避免重复报错。
@@ -161,7 +198,6 @@ $('input').addEventListener('paste', e => {
 });
 
 // ---------- 渲染 ----------
-const esc = s => s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 function renderText(s) {   // 极简 markdown:代码块 / 行内代码
   return esc(s)
     .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c}</code></pre>`)
@@ -190,10 +226,12 @@ function paint(ui, think, answer) {
 function setBusy(b) {
   $('send').style.display = b ? 'none' : ''; $('stop').style.display = b ? '' : 'none';
   $('input').disabled = b;
+  if (!b) updateSendEnabled();
 }
 async function send() {
   const text = $('input').value.trim();
   if (!text && !pendingImage) return;
+  if (!online || !modelReady) { await loadModels(); if (!online || !modelReady) return; }
   if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
 
   const img = pendingImage;
@@ -284,7 +322,13 @@ async function send() {
       ui.bubble.parentElement.classList.add('error');
       ui.body.textContent = String(e.message || e);
       let hint = '';
-      if (img && /not support content part type/.test(String(e))) {
+      if (e instanceof TypeError && /fetch|network|Load failed/i.test(String(e.message))) {
+        ui.body.textContent = 'Local LLM 连接中断:GenieX 服务没有响应(可能已关闭或崩溃)。';
+        hint = '请重新运行 Start.bat;状态灯变绿后再发送。刚才这条消息已保留在输入框。';
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        loadModels();
+      } else if (img && /not support content part type/.test(String(e))) {
         markNoVision($('model').value);
         hint = '该模型不是 VLM,不接受图片。请切换到 VLM 模型(如 Qwen3.5-4B)后重发;图片已保留在输入框。';
         pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
