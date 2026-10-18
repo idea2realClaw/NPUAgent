@@ -70,7 +70,7 @@ if not errorlevel 1 (
     echo       Already running, reusing it.
     goto done
 )
-start "LocalLLMTest WebUI" /min powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1" -Port %WEB_PORT% -Model "%MODEL_ID%" -Api "http://127.0.0.1:%API_PORT%" -Nctx %NCTX%
+start "LocalLLMTest WebUI" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1" -Port %WEB_PORT% -Model "%MODEL_ID%" -Api "http://127.0.0.1:%API_PORT%" -Nctx %NCTX%
 timeout /t 2 /nobreak >nul
 
 :done

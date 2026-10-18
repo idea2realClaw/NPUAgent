@@ -121,48 +121,74 @@ for (const k of ['endpoint','temp','maxtok','sys']) {
 const base = () => $('endpoint').value.replace(/\/+$/,'');
 
 // ---------- 连接状态 ----------
-// online: 服务可达 | modelReady: 目标模型在 /v1/models 中。每 3 秒轮询,服务起来后自动变绿。
-let online = false, modelReady = false, lastOnline = null;
+// 在线检测用 GET /v1/ (在服务端全局锁之外, 生成期间也秒回);
+// /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
+// 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
+const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
+let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
 function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
 function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
 function updateSendEnabled() {
   const busy = controller !== null;
-  $('send').disabled = !online || !modelReady || busy;
+  $('send').disabled = busy || !online || !modelReady;
   $('send').title = !online ? 'Local LLM 未连接,请先运行 Start.bat' : (!modelReady ? '模型不可用' : '');
 }
-async function loadModels() {
-  let ids = [];
+async function probe(path, timeoutMs) {
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), timeoutMs);
+  try { return await fetch(base() + path, { signal: ctl.signal, cache: 'no-store' }); }
+  finally { clearTimeout(tm); }
+}
+async function checkModels() {          // 只更新“模型是否存在”; 失败(含超时)不影响在线状态
   try {
-    const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 2500);
-    const r = await fetch(base()+'/v1/models', { signal: ctl.signal, cache: 'no-store' });
-    clearTimeout(tm);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const j = await r.json();
-    ids = (j.data || []).map(m => m.id);
-    online = true;
-  } catch (e) {
-    online = false; modelReady = false;
-    setStatus('bad', 'Local LLM 未连接');
-    showBanner('无法连接 <code>' + esc(base()) + '</code>。GenieX 服务没有运行,请双击 <code>Start.bat</code> 启动(页面会自动重连,无需刷新)。');
-    updateSendEnabled(); lastOnline = false; return;
-  }
-  const saved = localStorage.getItem('gx_model');
-  const shown = CFG.model ? [CFG.model] : ids;              // 固定为 Start.bat 指定的单个模型
-  const cur = $('model').value;
-  $('model').innerHTML = shown.map(id => `<option>${id}</option>`).join('');
-  if (cur && shown.includes(cur)) $('model').value = cur;
-  else if (!CFG.model && saved && shown.includes(saved)) $('model').value = saved;
-  modelReady = CFG.model ? ids.includes(CFG.model) : ids.length > 0;
-  if (modelReady) {
-    setStatus('ok', 'Local LLM 已连接 · ' + (CFG.model || ids.length + ' 个模型'));
-    showBanner('');
-  } else {
+    const r = await probe('/v1/models', 15000);
+    if (!r.ok) return;
+    const ids = ((await r.json()).data || []).map(m => m.id);
+    const saved = localStorage.getItem('gx_model');
+    const shown = CFG.model ? [CFG.model] : ids;           // 固定为 Start.bat 指定的单个模型
+    const cur = $('model').value;
+    $('model').innerHTML = shown.map(id => `<option>${id}</option>`).join('');
+    if (cur && shown.includes(cur)) $('model').value = cur;
+    else if (!CFG.model && saved && shown.includes(saved)) $('model').value = saved;
+    modelReady = CFG.model ? ids.includes(CFG.model) : ids.length > 0;
+    modelChecked = true;
+    renderStatus(ids.length);
+  } catch { /* 忽略: 可能只是排队超时 */ }
+}
+function renderStatus(nModels) {
+  if (!online) return;
+  if (modelChecked && !modelReady) {
     setStatus('warn', '服务已连接,但未找到模型');
     showBanner('服务在运行,但没有找到模型 <code>' + esc(CFG.model || '') + '</code>。请重新运行 <code>Start.bat</code> 下载模型。');
+  } else {
+    setStatus('ok', 'Local LLM 已连接' + (CFG.model ? ' · ' + CFG.model : (nModels ? ' · ' + nModels + ' 个模型' : '')));
+    showBanner('');
   }
-  updateSendEnabled(); lastOnline = true;
+  updateSendEnabled();
 }
-setInterval(loadModels, 3000);
+async function loadModels() {
+  if (controller !== null) return;      // 正在生成: 服务忙, 不探测, 也不会误判
+  let ok = false;
+  try { ok = (await probe('/v1/', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
+  firstProbeDone = true;
+  if (ok) {
+    const wasOnline = online;
+    failCount = 0; online = true;
+    if (!wasOnline || !modelChecked) { setStatus('warn', '检测模型中…'); await checkModels(); }
+    if (!modelChecked) { modelReady = true; renderStatus(0); }     // 在线但模型列表暂时排队: 先视为可用
+    else renderStatus(0);
+    return;
+  }
+  failCount++;
+  if (failCount < FAIL_LIMIT) {
+    if (!online) setStatus('warn', `检测中… (${failCount}/${FAIL_LIMIT})`);   // 已在线时保持绿灯, 不闪烁
+    return;
+  }
+  online = false; modelReady = false; modelChecked = false;
+  setStatus('bad', 'Local LLM 未连接');
+  showBanner('连续 ' + FAIL_LIMIT + ' 次无法连接 <code>' + esc(base()) + '</code>。GenieX 服务没有运行,请双击 <code>Start.bat</code> 启动(页面会自动重连,无需刷新)。');
+  updateSendEnabled();
+}
+setInterval(loadModels, POLL_MS);
 $('model').addEventListener('change', () => localStorage.setItem('gx_model', $('model').value));
 // 服务端只有 VLM 模型(manifest 带 mmproj)才接受图片;/v1/models 不暴露该信息,
 // 因此首次被拒后按模型记下“不支持图片”,避免重复报错。
@@ -231,7 +257,8 @@ function setBusy(b) {
 async function send() {
   const text = $('input').value.trim();
   if (!text && !pendingImage) return;
-  if (!online || !modelReady) { await loadModels(); if (!online || !modelReady) return; }
+  if (!online) { await loadModels(); if (!online) return; }
+  if (!modelReady && modelChecked) return;
   if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
 
   const img = pendingImage;
