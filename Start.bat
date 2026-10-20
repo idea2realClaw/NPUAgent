@@ -1,4 +1,5 @@
 @echo off
+Title LMTest
 setlocal
 cd /d "%~dp0"
 
@@ -8,7 +9,10 @@ set "PRECISION=Q4_0"
 set "MODEL_ID=%MODEL_REPO%:%PRECISION%"
 set "API_PORT=18181"
 set "WEB_PORT=18690"
-set "NCTX=4096"
+set "NCTX=16384"
+rem Device for the vision encoder (mmproj). Must be a real ggml device name: HTP0 (share the text model's NPU session).
+rem Leave empty for GenieX's default (a 2nd NPU session HTP1), which hangs/crashes on image input in v0.9.1.
+set "VIT_COMPUTE=HTP0"
 rem ====================
 
 set "GENIEX=geniex"
@@ -44,7 +48,8 @@ if not errorlevel 1 (
     echo       Already running, reusing it.
     goto warmup
 )
-start "GenieX Server" "%GENIEX%" serve --skip-update --host 127.0.0.1:%API_PORT% --keepalive 86400
+if not exist "%~dp0logs" mkdir "%~dp0logs"
+start "GenieX Server" powershell -NoProfile -Command "$env:GENIEX_LOG='debug'; & '%GENIEX%' serve --skip-update --verbose --host 127.0.0.1:%API_PORT% --keepalive 86400 2>&1 | & '%~dp0watch-geniex.ps1' -LogFile '%~dp0logs\geniex.log'"
 set /a TRIES=0
 
 :wait_api
@@ -61,7 +66,7 @@ goto wait_api
 
 :warmup
 echo [3/4] Loading the model into memory ^(first time takes 10-60 s^) ...
-curl.exe -s -o nul --max-time 600 -X POST http://127.0.0.1:%API_PORT%/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"%MODEL_ID%\",\"nctx\":%NCTX%,\"messages\":[{\"role\":\"system\",\"content\":\"warmup\"}]}"
+curl.exe -s -o nul --max-time 600 -X POST http://127.0.0.1:%API_PORT%/v1/chat/completions -H "Content-Type: application/json" -d "{\"model\":\"%MODEL_ID%\",\"nctx\":%NCTX%,\"vit_compute\":\"%VIT_COMPUTE%\",\"messages\":[{\"role\":\"system\",\"content\":\"warmup\"}]}"
 if errorlevel 1 echo       Warm-up failed; the model will load on the first message instead.
 
 echo [4/4] Starting WebUI on 127.0.0.1:%WEB_PORT% ...
@@ -70,7 +75,7 @@ if not errorlevel 1 (
     echo       Already running, reusing it.
     goto done
 )
-start "LocalLLMTest WebUI" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1" -Port %WEB_PORT% -Model "%MODEL_ID%" -Api "http://127.0.0.1:%API_PORT%" -Nctx %NCTX%
+start "LocalLLMTest WebUI" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0serve.ps1" -Port %WEB_PORT% -Model "%MODEL_ID%" -Api "http://127.0.0.1:%API_PORT%" -Nctx %NCTX% -VitCompute "%VIT_COMPUTE%"
 timeout /t 2 /nobreak >nul
 
 :done

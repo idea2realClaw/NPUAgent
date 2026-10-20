@@ -3,106 +3,135 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GenieX Chat</title>
+<title>LMTest</title>
 <style>
   :root {
-    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --border:#2a2f3a;
-    --text:#e6e8ee; --muted:#8b93a5; --accent:#4f8cff; --user:#243b6b; --err:#ff6b6b;
+    --bg-primary:#0f1117; --bg-secondary:#1a1d27; --bg-tertiary:#22263a; --bg-hover:#2a2f45;
+    --bg-input:#1e2235; --border:#2e3350; --border-light:#3a4060;
+    --text-primary:#e8eaf6; --text-secondary:#9aa0c0; --text-muted:#5c6380;
+    --accent:#6c63ff; --accent-hover:#7c74ff; --accent-light:rgba(108,99,255,.15);
+    --user-bubble:#6c63ff; --user-text:#fff; --ai-bubble:#1e2235; --ai-text:#e8eaf6;
+    --success:#4caf50; --warning:#ff9800; --error:#f44336;
+    --radius:12px; --radius-sm:8px; --radius-lg:16px; --shadow:0 4px 24px rgba(0,0,0,.4);
+    --font-mono:'JetBrains Mono','Fira Code','Cascadia Code',Consolas,monospace;
   }
   @media (prefers-color-scheme: light) {
-    :root { --bg:#f5f6f8; --panel:#fff; --panel2:#f0f2f5; --border:#dcdfe6;
-            --text:#1d2129; --muted:#6b7280; --accent:#2f6fed; --user:#dbe7ff; --err:#d93025; }
+    :root { --bg-primary:#f5f6fa; --bg-secondary:#fff; --bg-tertiary:#eef0f8; --bg-hover:#e8eaf6;
+      --bg-input:#fff; --border:#dde1f0; --border-light:#c8cde8; --text-primary:#1a1d2e;
+      --text-secondary:#4a5080; --text-muted:#8890b0; --accent:#5c54e8; --accent-hover:#4c44d8;
+      --accent-light:rgba(92,84,232,.10); --ai-bubble:#fff; --ai-text:#1a1d2e; --shadow:0 4px 24px rgba(0,0,0,.08); }
   }
   * { box-sizing:border-box; }
   html,body { height:100%; margin:0; }
-  body { background:var(--bg); color:var(--text); display:flex; flex-direction:column;
-         font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
-  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:10px 16px;
-           background:var(--panel); border-bottom:1px solid var(--border); }
-  header h1 { font-size:15px; margin:0 8px 0 0; }
-  header label { color:var(--muted); font-size:12px; display:flex; align-items:center; gap:4px; }
-  input,select,textarea,button { font:inherit; color:var(--text); background:var(--panel2);
-           border:1px solid var(--border); border-radius:6px; padding:5px 8px; }
-  input[type=number] { width:76px; }
-  #endpoint { width:290px; }
-  #model { min-width:230px; }
-  button { cursor:pointer; }
-  button:hover { border-color:var(--accent); }
-  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  body { background:var(--bg-primary); color:var(--text-primary); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; overflow:hidden; }
+  .app-layout { display:flex; height:100vh; overflow:hidden; }
+  .sidebar { width:280px; min-width:280px; background:var(--bg-secondary); border-right:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
+  .sidebar-header { padding:16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; }
+  .sidebar-logo { width:30px; height:30px; border-radius:10px; display:flex; align-items:center; justify-content:center; background:var(--accent-light); color:var(--accent); font-size:18px; }
+  .sidebar-title { font-size:16px; font-weight:750; color:var(--text-primary); line-height:1.2; }
+  .sidebar-subtitle { font-size:11px; color:var(--text-muted); margin-top:2px; }
+  .sidebar-content { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+  .side-card { background:rgba(255,255,255,.02); border:1px solid var(--border); border-radius:var(--radius); padding:12px; }
+  .side-card-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.04em; margin-bottom:10px; }
+  .field { display:flex; flex-direction:column; gap:5px; margin-top:10px; }
+  .field:first-of-type { margin-top:0; }
+  .field label,.check-row { color:var(--text-secondary); font-size:12px; font-weight:600; }
+  input,select,textarea,button { font:inherit; color:var(--text-primary); background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm); padding:8px 10px; outline:none; transition:border-color .2s, background .2s, opacity .2s; }
+  input:focus,select:focus,textarea:focus { border-color:var(--accent); }
+  input[type=number] { width:100%; }
+  input[type=checkbox] { width:auto; accent-color:var(--accent); }
+  #endpoint,#model { width:100%; }
+  button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+  button:hover { border-color:var(--accent); background:var(--bg-hover); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:650; }
+  button.primary:hover { background:var(--accent-hover); }
   button:disabled { opacity:.5; cursor:not-allowed; }
-  #status { margin-left:auto; display:inline-flex; align-items:center; gap:7px; font-size:12.5px;
-            padding:3px 11px; border-radius:999px; border:1px solid var(--border); background:var(--panel2); color:var(--muted); }
-  #status::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--muted); }
-  #status.ok { color:#3fb950; border-color:#3fb950; } #status.ok::before { background:#3fb950; }
-  #status.warn { color:#d29922; border-color:#d29922; } #status.warn::before { background:#d29922; animation:pulse 1s infinite; }
-  #status.bad { color:var(--err); border-color:var(--err); } #status.bad::before { background:var(--err); }
-  @keyframes pulse { 50% { opacity:.3; } }
-  #banner { display:none; padding:8px 16px; font-size:13px; background:rgba(255,107,107,.12); color:var(--err);
-            border-bottom:1px solid var(--err); }
+  .button-row { display:flex; gap:8px; margin-top:10px; }
+  .button-row button { flex:1; }
+  .check-row { display:flex; align-items:center; gap:8px; margin-top:10px; }
+  .main-status { position:absolute; top:14px; right:20px; z-index:10; }
+  #status { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:650; padding:7px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg-input); color:var(--text-muted); width:auto; }
+  #status::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
+  #status.ok { color:var(--success); border-color:rgba(76,175,80,.45); background:rgba(76,175,80,.10); } #status.ok::before { background:var(--success); }
+  #status.warn { color:var(--warning); border-color:rgba(255,152,0,.45); background:rgba(255,152,0,.10); } #status.warn::before { background:var(--warning); animation:pulse 1s infinite; }
+  #status.bad { color:var(--error); border-color:rgba(244,67,54,.45); background:rgba(244,67,54,.10); } #status.bad::before { background:var(--error); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .main-pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:radial-gradient(circle at top left, rgba(108,99,255,.10), transparent 32%), var(--bg-primary); }
+  .top-strip { min-height:54px; padding:0 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; background:rgba(26,29,39,.72); backdrop-filter:blur(12px); }
+  .top-title { font-size:15px; font-weight:700; color:var(--text-primary); }
+  .top-subtitle { font-size:12px; color:var(--text-muted); }
+  #banner { display:none; margin:12px 20px 0; padding:9px 12px; font-size:13px; background:rgba(244,67,54,.12); color:#ff8a80; border:1px solid rgba(244,67,54,.45); border-radius:var(--radius-sm); }
   #banner.show { display:block; }
-  #banner code { background:var(--panel2); padding:1px 6px; border-radius:4px; }
-  #sys { width:100%; display:none; }
-  #sys.show { display:block; }
-  main { flex:1; overflow-y:auto; padding:16px; }
-  .wrap { max-width:860px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }
-  .msg { display:flex; flex-direction:column; max-width:100%; }
-  .msg.user { align-items:flex-end; }
-  .bubble { padding:9px 13px; border-radius:12px; white-space:pre-wrap; word-break:break-word;
-            max-width:88%; background:var(--panel); border:1px solid var(--border); }
-  .msg.user .bubble { background:var(--user); border-color:transparent; }
-  .msg.error .bubble { border-color:var(--err); color:var(--err); }
-  .bubble img { max-width:260px; max-height:200px; display:block; border-radius:8px; margin-bottom:6px; }
-  .think { color:var(--muted); font-size:12.5px; border-left:3px solid var(--border);
-           padding:2px 0 2px 10px; margin-bottom:8px; white-space:pre-wrap; }
-  .think summary { cursor:pointer; user-select:none; }
-  .stats { color:var(--muted); font-size:11.5px; margin:3px 6px 0; }
-  .bubble code { background:var(--panel2); padding:1px 5px; border-radius:4px;
-                 font-family:Consolas,monospace; font-size:13px; }
-  .bubble pre { background:var(--panel2); padding:10px; border-radius:8px; overflow-x:auto; margin:6px 0; white-space:pre; }
-  .bubble pre code { padding:0; background:none; }
-  .empty { text-align:center; color:var(--muted); margin-top:18vh; }
-  footer { padding:10px 16px 14px; background:var(--panel); border-top:1px solid var(--border); }
-  .compose { max-width:860px; margin:0 auto; }
+  #banner code { background:var(--bg-input); padding:1px 6px; border-radius:4px; }
+  main { flex:1; overflow-y:auto; padding:20px; }
+  .wrap { max-width:920px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+  .msg { display:flex; gap:12px; max-width:100%; }
+  .msg::before { width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0; background:var(--bg-tertiary); content:"🤖"; }
+  .msg.user { flex-direction:row-reverse; }
+  .msg.user::before { content:"👤"; background:var(--accent); }
+  .msg.error .bubble { border-color:var(--error); color:#ff8a80; }
+  .bubble { padding:12px 16px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word; max-width:min(780px,88%); background:var(--ai-bubble); color:var(--ai-text); border:1px solid var(--border); line-height:1.7; }
+  .msg:not(.user) .bubble { border-bottom-left-radius:4px; }
+  .msg.user .bubble { background:var(--user-bubble); color:var(--user-text); border-color:transparent; border-bottom-right-radius:4px; }
+  .bubble img { max-width:260px; max-height:200px; display:block; border-radius:8px; margin-bottom:8px; }
+  .tool-call { color:var(--text-secondary); font-size:12.5px; border-left:3px solid var(--warning); padding:4px 0 4px 10px; margin:8px 0; white-space:pre-wrap; }
+  .think { color:var(--text-secondary); font-size:12.5px; border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin-bottom:8px; white-space:pre-wrap; }
+  .think summary { cursor:pointer; user-select:none; color:var(--text-muted); }
+  .stats { color:var(--text-muted); font-size:11.5px; margin:4px 0 0 48px; }
+  .msg.user .stats { margin:4px 48px 0 0; text-align:right; }
+  .bubble code { background:rgba(108,99,255,.15); color:#a78bfa; padding:1px 5px; border-radius:4px; font-family:var(--font-mono); font-size:13px; }
+  .bubble pre { background:#0d1117; padding:12px; border-radius:8px; overflow-x:auto; margin:8px 0; white-space:pre; }
+  .bubble pre code { padding:0; background:none; color:#d1d5db; }
+  .empty { text-align:center; color:var(--text-secondary); margin-top:18vh; font-size:15px; }
+  footer { padding:12px 20px 16px; border-top:1px solid var(--border); background:rgba(26,29,39,.82); backdrop-filter:blur(12px); }
+  .compose { max-width:920px; margin:0 auto; }
   #preview { display:none; margin-bottom:8px; position:relative; width:max-content; }
   #preview.show { display:block; }
-  #preview img { height:64px; border-radius:6px; border:1px solid var(--border); display:block; }
-  #preview button { position:absolute; top:-8px; right:-8px; padding:0 6px; border-radius:50%; line-height:18px; }
+  #preview img { height:64px; border-radius:8px; border:1px solid var(--border); display:block; }
+  #preview button { position:absolute; top:-8px; right:-8px; padding:0 6px; border-radius:50%; line-height:18px; min-width:22px; height:22px; }
   .row { display:flex; gap:8px; align-items:flex-end; }
-  #input { flex:1; resize:none; max-height:180px; min-height:38px; }
-  .hint { color:var(--muted); font-size:11.5px; margin-top:5px; }
+  #input { flex:1; resize:none; max-height:180px; min-height:44px; border-radius:14px; }
+  .hint { color:var(--text-muted); font-size:11.5px; margin-top:6px; }
+  @media (max-width:820px) { .app-layout{flex-direction:column;} .sidebar{width:100%; min-width:0; max-height:44vh; border-right:0; border-bottom:1px solid var(--border);} .bubble{max-width:92%;} }
 </style>
 </head>
 <body>
-<header>
-  <h1>⚡ GenieX Chat</h1>
-  <label>地址 <input id="endpoint" value="http://127.0.0.1:18181"></label>
-  <label>模型 <select id="model"></select></label>
-  <button id="refresh" title="刷新模型列表">↻</button>
-  <label>温度 <input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></label>
-  <label>max_tokens <input id="maxtok" type="number" min="0" step="64" value="0" title="0 = 不限制(小值在 Qwen3.5 上可能报 400)"></label>
-  <label><input id="stream" type="checkbox" checked> 流式</label>
-  <button id="sysToggle">System</button>
-  <button id="clear">清空</button>
-  <span id="status" class="warn" title="Local LLM 连接状态">检测中…</span>
-  <textarea id="sys" rows="2" placeholder="System prompt(可选)"></textarea>
-</header>
-<div id="banner"></div>
-
-<main id="main"><div class="wrap" id="chat">
-  <div class="empty" id="empty">选择模型后开始对话。<br>可粘贴 / 上传图片(需 VLM 模型)。</div>
-</div></main>
-
-<footer><div class="compose">
-  <div id="preview"><img id="previewImg"><button id="rmImg" title="移除">×</button></div>
-  <div class="row">
-    <button id="attach" title="上传图片">🖼</button>
-    <input type="file" id="file" accept="image/*" hidden>
-    <textarea id="input" rows="1" placeholder="输入消息,Enter 发送,Shift+Enter 换行"></textarea>
-    <button id="send" class="primary">发送</button>
-    <button id="stop" style="display:none">停止</button>
-  </div>
-  <div class="hint">数据只发往上面填写的本机地址。每轮会重新加载模型(约 8–12 秒), 这是绕开 Qwen3.5 连续请求失败的办法。</div>
-</div></footer>
+<div class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">⚡</div>
+      <div>
+        <div class="sidebar-title">LMTest</div>
+        <div class="sidebar-subtitle"><span id="status" class="warn" title="LocalLLM 连接状态">检测中…</span></div>
+      </div>
+    </div>
+    <div class="sidebar-content">
+      <section class="side-card">
+        <div class="side-card-title">设置</div>
+        <div class="field"><label for="endpoint">地址</label><input id="endpoint" value="http://127.0.0.1:18181"></div>
+        <div class="field"><label for="model">模型</label><select id="model"></select></div>
+        <div class="button-row"><button id="refresh" title="刷新模型列表">↻ 刷新</button><button id="clear">清空</button></div>
+        <div class="field"><label for="temp">温度</label><input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></div>
+        <div class="field"><label for="maxtok">max_tokens</label><input id="maxtok" type="number" min="0" step="64" value="0" title="0 = 不限制(小值在 Qwen3.5 上可能报 400)"></div>
+        <label class="check-row"><input id="stream" type="checkbox" checked> 流式输出</label>
+        <label class="check-row"><input id="tools" type="checkbox" checked> 启用工具调用</label>
+      </section>
+    </div>
+  </aside>
+  <section class="main-pane">
+    <div id="banner"></div>
+    <main id="main"><div class="wrap" id="chat"><div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div></div></main>
+    <footer><div class="compose">
+      <div id="preview"><img id="previewImg"><button id="rmImg" title="移除">×</button></div>
+      <div class="row">
+        <button id="attach" title="上传图片">🖼</button><input type="file" id="file" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button id="send" class="primary">发送</button><button id="stop" style="display:none">停止</button>
+      </div>
+      <div class="hint">数据只发往左侧填写的本机地址；工具由本机 WebUI 服务执行。</div>
+    </div></footer>
+  </section>
+</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -114,10 +143,13 @@ let history = [];          // {role, content}  content: string | array
 let pendingImage = null;   // data URI
 
 // ---------- 持久化设置 ----------
-for (const k of ['endpoint','temp','maxtok','sys']) {
+for (const k of ['endpoint','temp','maxtok']) {
   const v = localStorage.getItem('gx_'+k); if (v !== null) $(k).value = v;
   $(k).addEventListener('change', () => localStorage.setItem('gx_'+k, $(k).value));
 }
+const savedTools = localStorage.getItem('gx_tools');
+if (savedTools !== null) $('tools').checked = savedTools === '1';
+$('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
 const base = () => $('endpoint').value.replace(/\/+$/,'');
 
 // ---------- 连接状态 ----------
@@ -125,6 +157,8 @@ const base = () => $('endpoint').value.replace(/\/+$/,'');
 // /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
 // 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
 const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
+const STALL_MS = 90000;      // 发出请求后这么久没有收到任何数据, 视为服务卡死
+let stallTimer = null, stalled = false;
 let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
 function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
 function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
@@ -160,7 +194,7 @@ function renderStatus(nModels) {
     setStatus('warn', '服务已连接,但未找到模型');
     showBanner('服务在运行,但没有找到模型 <code>' + esc(CFG.model || '') + '</code>。请重新运行 <code>Start.bat</code> 下载模型。');
   } else {
-    setStatus('ok', 'Local LLM 已连接' + (CFG.model ? ' · ' + CFG.model : (nModels ? ' · ' + nModels + ' 个模型' : '')));
+    setStatus('ok', 'LocalLLM 已连接');
     showBanner('');
   }
   updateSendEnabled();
@@ -254,6 +288,151 @@ function setBusy(b) {
   $('input').disabled = b;
   if (!b) updateSendEnabled();
 }
+// ---------- 上下文预算 ----------
+// L = 模型上下文窗口(nctx)。每次发给 LLM 的 token 总数(系统提示词 + 长期记忆 + 历史 + 本轮输入)必须 < L。
+// 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
+const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
+const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
+const CTX_L = () => (CFG.nctx || 16384);
+function estTokens(str) {
+  if (!str) return 0;
+  const cjk = (str.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g) || []).length;
+  return Math.ceil((cjk + (str.length - cjk) / 4) * 1.1) + 4;      // +4: 每条消息的角色/分隔符开销
+}
+function msgTokens(m) {
+  if (typeof m.content === 'string') return estTokens(m.content);
+  return m.content.reduce((n, p) => n + (p.type === 'text' ? estTokens(p.text) : IMAGE_TOKENS), 0);
+}
+const sumTokens = arr => arr.reduce((n, m) => n + msgTokens(m), 0);
+
+// 重读 /config.json。返回 'same' | 'changed' | 'unreachable'。变化时在聊天流里提示一次。
+async function refreshConfig() {
+  let c;
+  try { c = await (await fetch('/config.json', {cache:'no-store'})).json(); }
+  catch { return CFG && Object.keys(CFG).length ? 'unreachable' : 'same'; }   // file:// 打开时没有该文件
+  const before = JSON.stringify({n:CFG.nctx, v:CFG.vit_compute, m:CFG.model});
+  const after  = JSON.stringify({n:c.nctx,   v:c.vit_compute,   m:c.model});
+  CFG = c;
+  if (CFG.api) $('endpoint').value = CFG.api;
+  if (before !== after) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(配置已更新: nctx=${c.nctx}, vit_compute='${c.vit_compute || ''}')`;
+    note.bubble.style.opacity = '.65';
+    return 'changed';
+  }
+  return 'same';
+}
+// 长期记忆: 每次发送前重新读取 Memory\Soul.md, 改文件即时生效, 内容每次都放入上下文。
+async function loadSoul() {
+  try {
+    const r = await fetch('/memory/soul', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+const TOOL_DEFS = [
+  {type:'function', function:{name:'read', description:'Read the contents of a file. Output is truncated to 2000 lines or 50KB. Use offset/limit for large files.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'write', description:'Write content to a file (complete overwrite only). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'exec', description:'Execute shell commands on Windows via cmd.exe. Use CMD syntax. timeout=0 means no timeout.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'web_search', description:'Search the web and return ranked results. Use this first for current information.', parameters:{type:'object', required:['query'], properties:{query:{type:'string'}, count:{type:'number'}, provider:{type:'string'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}}
+];
+const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);
+function toolsEnabled() { return $('tools')?.checked && !pendingImage; }
+function toolInstructions() {
+  if (!toolsEnabled()) return '';
+  return '你可以调用工具。需要工具时优先输出 OpenAI tool_calls；如果接口不支持 tools 参数，则只输出一个 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，不要编造工具结果。可用工具：' + TOOL_NAMES.join(', ') + '。';
+}
+async function runToolCall(call) {
+  const name = call?.function?.name || call?.name;
+  let args = {};
+  try { args = typeof (call?.function?.arguments || call?.arguments) === 'string' ? JSON.parse(call?.function?.arguments || call?.arguments || '{}') : (call?.function?.arguments || call?.arguments || {}); }
+  catch (e) { return '[tool_error] 工具参数不是合法 JSON: ' + e.message; }
+  try {
+    const resp = await fetch('/api/tool', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({name, arguments: args}), signal: controller?.signal
+    });
+    const text = await resp.text();
+    let data; try { data = JSON.parse(text); } catch { data = {ok:false, error:text}; }
+    if (!resp.ok || data.ok === false) return '[tool_error] ' + (data.error || ('HTTP ' + resp.status));
+    return data.result ?? '';
+  } catch (e) {
+    return '[tool_error] ' + (e.message || String(e));
+  }
+}
+function normalizeToolCalls(msg) {
+  if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length) return msg.tool_calls;
+  const content = msg?.content || '';
+  const m = content.match(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/i);
+  if (!m) return [];
+  try {
+    const obj = JSON.parse(m[1]);
+    return [{ id:'tool_local_1', type:'function', function:{ name:obj.name, arguments:JSON.stringify(obj.arguments || {}) } }];
+  } catch { return []; }
+}
+function toolCallSummary(calls, results) {
+  return calls.map((c, i) => {
+    const name = c?.function?.name || c?.name || 'tool';
+    return `工具调用: ${name}\n结果: ${String(results[i]).slice(0, 4000)}`;
+  }).join('\n\n');
+}
+function appendToolSummary(ui, text) {
+  const div = document.createElement('div'); div.className = 'tool-call'; div.textContent = text;
+  ui.body.appendChild(div); main.scrollTop = main.scrollHeight;
+}
+
+// 系统消息 = 工具说明 + 长期记忆(Soul.md)
+function buildSystem(soul) {
+  const parts = [];
+  const ti = toolInstructions();
+  if (ti) parts.push(ti);
+  if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
+  return parts.join('\n\n');
+}
+// 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
+// 若丢到只剩本轮输入仍超限, 由调用方报"上下文超过 L"。
+function fitHistory(sysMsg, hist) {
+  const L = CTX_L();
+  const fixed = sysMsg ? msgTokens(sysMsg) : 0;
+  let kept = hist.slice(), dropped = 0;
+  const total = () => fixed + sumTokens(kept) + REPLY_RESERVE;
+  while (kept.length > 1 && total() >= L) {
+    // 成对丢弃(user+assistant), 保证剩下的仍以 user 开头
+    kept.shift(); dropped++;
+    if (kept.length > 1 && kept[0].role === 'assistant') { kept.shift(); dropped++; }
+  }
+  return { kept, dropped, fixed, used: total() };
+}
+
+// 服务端(GenieX v0.9.1)对"提示词超过上下文窗口"返回 HTTP 400:
+//   {"error":{"code":"context_length_exceeded","message":"prompt is longer than the model's context window", ...}}
+// 这里按 code 精确识别, 不靠猜文字。
+function isContextTooLong(status, bodyText) {
+  if (status !== 400) return false;
+  try { return JSON.parse(bodyText)?.error?.code === 'context_length_exceeded'; }
+  catch { return /context_length_exceeded|longer than the model.s context/i.test(bodyText || ''); }
+}
+function isToolParamUnsupported(status, bodyText) {
+  if (![400, 422].includes(status)) return false;
+  return /tools|tool_choice|extra_forbidden|unknown field|unsupported/i.test(bodyText || '');
+}
+// 在已裁剪结果的基础上再多丢 extra 条(成对丢), 始终保留最后一条用户输入。
+// 估算偏低(实际 token 比估算多)时, 服务端会 400; 这时按"再丢一批"来恢复。
+function dropMore(kept, extra) {
+  let k = kept.slice(), n = 0;
+  while (n < extra && k.length > 1) {
+    k.shift(); n++;
+    if (k.length > 1 && k[0].role === 'assistant') { k.shift(); n++; }
+  }
+  return { kept: k, dropped: n };
+}
+
 async function send() {
   const text = $('input').value.trim();
   if (!text && !pendingImage) return;
@@ -269,46 +448,179 @@ async function send() {
   const content = img
     ? [{type:'image_url', image_url:{url:img}}, {type:'text', text: text || '请描述这张图片。'}]
     : text;
-  history.push({role:'user', content});
+
+  // 每次发送前重读 /config.json: 页面可能是在服务更新前打开的旧标签页, 拿着过期的 CFG。
+  // 过期的 CFG 会发出不同的 vit_compute, 让服务端把已加载的模型销毁再重载(25-45 秒), 还会走会崩溃的 HTP1。
+  const fresh = await refreshConfig();
+  if (fresh === 'unreachable') {
+    const u = addMsg('assistant', {cls:'error'});
+    u.body.textContent = '读不到页面服务的 /config.json, 无法确认视觉设备配置。请检查 "LMTest" 窗口是否还在, 必要时重新运行 Start.bat。';
+    return;
+  }
+  if (CFG.model && !CFG.vit_compute) {
+    const u = addMsg('assistant', {cls:'error'});
+    u.body.textContent = '页面服务返回的配置里没有 vit_compute。不带它, GenieX 会把视觉编码器放到第二个 NPU 会话 HTP1(会卡死或崩溃)。' +
+      '请关闭 "LMTest" 窗口后重新运行 Start.bat, 然后刷新本页 (Ctrl+F5)。';
+    u.stats.textContent = '本次未发送; 输入框内容已保留。';
+    return;
+  }
+
+  // 长期记忆(每次都读最新的 Soul.md)+ 上下文预算检查
+  const soul = await loadSoul();
+  const sysText = buildSystem(soul);
+  const sysMsg = sysText ? {role:'system', content: sysText} : null;
+  const newUser = {role:'user', content};
+  const L = CTX_L();
+  const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + msgTokens(newUser) + REPLY_RESERVE;
+  if (base0 >= L) {
+    // 规则 4: 输入提示词 + 系统提示词 + 长期记忆 已经超过 L -> 先在聊天流里打印"上下文超过 L"
+    const ui0 = addMsg('assistant', {cls:'error'});
+    ui0.body.textContent = `上下文超过 L (${L} tokens): 输入提示词 + 系统提示词 + 长期记忆 约 ${base0 - REPLY_RESERVE} tokens` +
+      `(另需预留回复 ${REPLY_RESERVE}), 无法发送。请缩短输入、系统提示词或 Memory\\Soul.md。`;
+    ui0.stats.textContent = `估算值, 非精确: 系统+记忆 ≈ ${sysMsg ? msgTokens(sysMsg) : 0}, 本轮输入 ≈ ${msgTokens(newUser)}`;
+    return;                                   // 不发送, 输入框内容保留
+  }
+
+  history.push(newUser);
   addMsg('user', {text, image: img});
   $('input').value = ''; $('input').style.height = 'auto';
   pendingImage = null; $('preview').classList.remove('show');
 
+  // 规则 1: 历史从最旧开始丢弃, 保证发给 LLM 的总长度 < L
+  const fit = fitHistory(sysMsg, history);
   const messages = [];
-  if ($('sys').value.trim()) messages.push({role:'system', content:$('sys').value.trim()});
-  messages.push(...history);
+  if (sysMsg) messages.push(sysMsg);
+  messages.push(...fit.kept);
+  if (fit.dropped > 0) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(上下文接近 L=${L} tokens: 已丢弃最早的 ${fit.dropped} 条历史消息)`;
+    note.bubble.style.opacity = '.65';
+  }
 
   const body = { model:$('model').value, messages, stream:$('stream').checked,
                  temperature:parseFloat($('temp').value) };
-  // 规避 GenieX v0.3.14 的 Qwen3.5 问题: 同一个已加载模型第二次生成会失败(KV/M-RoPE 状态未清)。
-  // 服务端按 (model, nctx, ...) 缓存模型, nctx 不同就重建, 因此每轮传一个随机的 nctx。
-  body.nctx = (CFG.nctx || 4096) + 1 + Math.floor(Math.random() * 1000);
+  const canUseTools = toolsEnabled();
+  if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
+  if (CFG.nctx) body.nctx = CFG.nctx;   // 固定值: 模型只加载一次, 之后复用
+  if (CFG.vit_compute) body.vit_compute = CFG.vit_compute;   // 视觉编码器所用设备(真实 ggml 设备名, 如 HTP0)
   const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
   if (body.stream) body.stream_options = { include_usage:true };
 
   const ui = addMsg('assistant', {});
   ui.body.textContent = '…';
   controller = new AbortController(); setBusy(true);
+  stalled = false;
+  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, STALL_MS); };
+  armStall();
   const t0 = performance.now(); let ttft = null, think = '', answer = '', usage = null, nchunks = 0;
 
-  try {
-    const r = await fetch(base()+'/v1/chat/completions', {
+  // 发一次请求。成功返回 Response; HTTP 失败抛 Error, 其中 e.status / e.bodyText 供上层判断。
+  const doRequest = async (msgs, opts = {}) => {
+    body.messages = msgs;
+    body.stream = opts.stream ?? body.stream;
+    if (body.stream) body.stream_options = { include_usage:true }; else delete body.stream_options;
+    const resp = await fetch(base()+'/v1/chat/completions', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify(body), signal: controller.signal });
+    armStall();
+    if (!resp.ok) {
+      const bt = await resp.text();
+      const err = new Error(`HTTP ${resp.status}: ${bt.slice(0,400)}`);
+      err.status = resp.status; err.bodyText = bt;
+      throw err;
+    }
+    return resp;
+  };
 
-    if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0,400)}`);
+  try {
+    let r;
+    let activeMessages = messages;
+    try {
+      r = await doRequest(activeMessages, {stream: canUseTools ? false : body.stream});
+    } catch (e1) {
+      if (canUseTools && isToolParamUnsupported(e1.status, e1.bodyText)) {
+        delete body.tools; delete body.tool_choice;
+        const tip = addMsg('assistant', {});
+        tip.body.textContent = '当前接口不接受原生 tools 参数，已切换为提示词式工具调用并自动重试一次…';
+        tip.bubble.style.opacity = '.75';
+        r = await doRequest(activeMessages, {stream: false});
+      } else if (!isContextTooLong(e1.status, e1.bodyText)) throw e1;
+      else {
+      // 上下文太长: 先提示, 再多丢几条旧消息, 重试一次
+      const before = history.length;
+      const extra = Math.max(2, Math.ceil(fit.kept.length / 2));          // 至少 2 条, 否则丢掉一半
+      const more = dropMore(fit.kept, extra);
+      const tip = addMsg('assistant', {});
+      tip.body.textContent = more.dropped > 0
+        ? `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens)。已再丢弃最早的 ${more.dropped} 条历史消息, 自动重试一次…`
+        : `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens), 且已没有可丢弃的历史; 请缩短本次输入。`;
+      tip.bubble.style.opacity = '.75';
+      if (more.dropped === 0) throw e1;                                    // 没得丢: 不重试, 走正常错误显示
+      const retryMsgs = (sysMsg ? [sysMsg] : []).concat(more.kept);
+      activeMessages = retryMsgs;
+      // 被丢掉的旧消息也从长期 history 里删掉, 避免下一轮又超
+      const dropFromHistory = more.dropped + (fit.dropped || 0);
+      history.splice(0, Math.min(dropFromHistory, Math.max(0, history.length - 1)));
+      r = await doRequest(activeMessages, {stream: canUseTools ? false : body.stream});                                      // 仅重试一次; 再失败就抛出
+      }
+    }
 
     if (!body.stream) {
       const j = await r.json();
       if (j.error) throw new Error(JSON.stringify(j));
       const msg = j.choices?.[0]?.message || {};
-      answer = msg.content || ''; think = msg.reasoning_content || '';
       usage = j.usage; ttft = performance.now()-t0;
-      paint(ui, think, answer);
+      const calls = canUseTools ? normalizeToolCalls(msg) : [];
+      if (calls.length) {
+        const toolResults = await Promise.all(calls.map(runToolCall));
+        answer = msg.content || '';
+        paint(ui, think, answer || '正在调用工具…');
+        appendToolSummary(ui, toolCallSummary(calls, toolResults));
+        const followMsgs = activeMessages.concat([
+          {role:'assistant', content: msg.content || '', tool_calls: calls},
+          ...calls.map((call, i) => ({role:'tool', tool_call_id:call.id || ('tool_local_' + i), name:call?.function?.name || call?.name, content:String(toolResults[i])}))
+        ]);
+        delete body.tools; delete body.tool_choice;
+        const r2 = await doRequest(followMsgs, {stream: $('stream').checked});
+        if (!body.stream) {
+          const j2 = await r2.json();
+          if (j2.error) throw new Error(JSON.stringify(j2));
+          const msg2 = j2.choices?.[0]?.message || {};
+          answer = msg2.content || ''; think = msg2.reasoning_content || ''; usage = j2.usage || usage;
+          paint(ui, think, answer);
+          appendToolSummary(ui, toolCallSummary(calls, toolResults));
+        } else {
+          answer = ''; think = ''; nchunks = 0;
+          const rd2 = r2.body.getReader(), dec2 = new TextDecoder(); let buf2 = '';
+          while (true) {
+            const {done, value} = await rd2.read(); if (done) break;
+            armStall(); buf2 += dec2.decode(value, {stream:true});
+            const lines2 = buf2.split('\n'); buf2 = lines2.pop();
+            for (const ln of lines2) {
+              if (!ln.startsWith('data:')) continue;
+              const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+              let j2; try { j2 = JSON.parse(s); } catch { continue; }
+              if (j2.error) throw new Error(JSON.stringify(j2));
+              if (j2.usage) usage = j2.usage;
+              const d = j2.choices?.[0]?.delta; if (!d) continue;
+              const rc = d.reasoning_content || '', c = d.content || '';
+              if (rc || c) nchunks++;
+              think += rc; answer += c;
+              paint(ui, think, answer);
+            }
+          }
+          paint(ui, think, answer);
+          appendToolSummary(ui, toolCallSummary(calls, toolResults));
+        }
+      } else {
+        answer = msg.content || ''; think = msg.reasoning_content || '';
+        paint(ui, think, answer);
+      }
     } else {
       const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '';
       while (true) {
         const {done, value} = await rd.read(); if (done) break;
+        armStall();
         buf += dec.decode(value, {stream:true});
         const lines = buf.split('\n'); buf = lines.pop();
         for (const ln of lines) {
@@ -340,8 +652,20 @@ async function send() {
     const tps = ct > 1 && dur > 0 ? ((ct-1)/dur).toFixed(1) : '-';
     ui.stats.textContent = `TTFT ${(ttft/1000).toFixed(2)}s · 总 ${total.toFixed(1)}s · ${ct} tokens · ${tps} tok/s`
       + (usage?.prompt_tokens ? ` · prompt ${usage.prompt_tokens}` : '');
+    // 正常复用已加载模型时首字在 ~1 秒内(带图除外)。明显更久 => 大概率触发了模型重载
+    // (别的客户端/旧标签页用不同参数请求, 把模型挤掉了)。GenieX Server 窗口里会有 [RELOAD] 行说明原因。
+    if (!img && ttft > 15000) {
+      ui.stats.textContent += ' · ⚠ 首字很慢: 这次很可能重新加载了模型, 原因见 GenieX Server 窗口的 [RELOAD] 行';
+    }
   } catch (e) {
-    if (e.name === 'AbortError') {
+    if (e.name === 'AbortError' && stalled) {
+      history.pop();
+      ui.bubble.parentElement.classList.add('error');
+      ui.body.textContent = '服务超过 ' + (STALL_MS/1000) + ' 秒没有响应, 已停止等待。';
+      ui.stats.textContent = '生成线程可能已卡死(状态灯仍是绿色, 因为只检测连通性)。请查看 GenieX Server 窗口, 必要时关闭后重新运行 Start.bat。';
+      $('input').value = text;
+      if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+    } else if (e.name === 'AbortError') {
       ui.stats.textContent = '已停止';
       if (answer) history.push({role:'assistant', content: answer}); else history.pop();
     } else {
@@ -361,11 +685,11 @@ async function send() {
         pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
         $('input').value = text;
       } else if (/Multimodal generation failed|-201201/.test(String(e))) {
-        hint = '提示:Qwen3.5 在同一模型上连续请求会失败。先向另一个模型发一条消息把它挤出显存,再切回来重试。';
+        hint = '模型生成失败(' + String(e.message || e).slice(0, 120) + ')。服务窗口里有详细日志;可直接重发。';
       }
       ui.stats.textContent = hint;
     }
-  } finally { setBusy(false); controller = null; $('input').focus(); }
+  } finally { clearTimeout(stallTimer); setBusy(false); controller = null; $('input').focus(); }
 }
 $('send').onclick = send;
 $('stop').onclick = () => controller?.abort();
@@ -375,10 +699,9 @@ $('input').addEventListener('keydown', e => {
 $('input').addEventListener('input', e => {
   e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 180)+'px';
 });
-$('sysToggle').onclick = () => $('sys').classList.toggle('show');
 $('clear').onclick = () => {
   controller?.abort(); history = [];
-  chat.innerHTML = '<div class="empty" id="empty">选择模型后开始对话。<br>可粘贴 / 上传图片(需 VLM 模型)。</div>';
+  chat.innerHTML = '<div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div>';
 };
 
 (async () => {
