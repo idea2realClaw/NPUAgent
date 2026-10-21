@@ -10,8 +10,163 @@ param(
 # GET  /config.json  -> { model, api, nctx }
 # GET  /memory/soul  -> Memory\Soul.md
 # POST /api/tool     -> execute local tools requested by the LLM
+# POST /api/chat/save -> append finished chat messages to the SQLite database (data\chats.db)
+# GET  /api/chat/list -> list saved conversations
+# GET  /api/chat/get?id=<conversation id> -> one conversation with its messages
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+
+# ---------- SQLite (Windows built-in winsqlite3.dll, no extra install) ----------
+$dbDir  = Join-Path $root 'data'
+$dbPath = Join-Path $dbDir 'chats.db'
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class LMSqlite {
+    const string D = "winsqlite3.dll";
+    [DllImport(D)] static extern int sqlite3_open_v2(byte[] file, out IntPtr db, int flags, IntPtr vfs);
+    [DllImport(D)] static extern int sqlite3_close(IntPtr db);
+    [DllImport(D)] static extern int sqlite3_busy_timeout(IntPtr db, int ms);
+    [DllImport(D)] static extern int sqlite3_prepare_v2(IntPtr db, byte[] sql, int n, out IntPtr stmt, IntPtr tail);
+    [DllImport(D)] static extern int sqlite3_step(IntPtr s);
+    [DllImport(D)] static extern int sqlite3_finalize(IntPtr s);
+    [DllImport(D)] static extern int sqlite3_bind_text(IntPtr s, int i, byte[] v, int n, IntPtr destructor);
+    [DllImport(D)] static extern int sqlite3_bind_int64(IntPtr s, int i, long v);
+    [DllImport(D)] static extern int sqlite3_bind_null(IntPtr s, int i);
+    [DllImport(D)] static extern int sqlite3_column_count(IntPtr s);
+    [DllImport(D)] static extern int sqlite3_column_type(IntPtr s, int i);
+    [DllImport(D)] static extern long sqlite3_column_int64(IntPtr s, int i);
+    [DllImport(D)] static extern IntPtr sqlite3_column_text(IntPtr s, int i);
+    [DllImport(D)] static extern int sqlite3_column_bytes(IntPtr s, int i);
+    [DllImport(D)] static extern IntPtr sqlite3_column_name(IntPtr s, int i);
+    [DllImport(D)] static extern IntPtr sqlite3_errmsg(IntPtr db);
+
+    static readonly IntPtr TRANSIENT = new IntPtr(-1);
+    static byte[] Z(string s) { return Encoding.UTF8.GetBytes((s ?? "") + "\0"); }
+    static string Utf8(IntPtr p, int n) {
+        if (p == IntPtr.Zero || n <= 0) return "";
+        byte[] b = new byte[n]; Marshal.Copy(p, b, 0, n); return Encoding.UTF8.GetString(b);
+    }
+    static Exception Err(IntPtr db, string what) {
+        return new Exception(what + ": " + Marshal.PtrToStringAnsi(sqlite3_errmsg(db)));
+    }
+    public static IntPtr Open(string path) {
+        IntPtr db;
+        // SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        int rc = sqlite3_open_v2(Z(path), out db, 0x2 | 0x4, IntPtr.Zero);
+        if (rc != 0) { var e = Err(db, "sqlite open"); sqlite3_close(db); throw e; }
+        sqlite3_busy_timeout(db, 5000);
+        return db;
+    }
+    public static void Close(IntPtr db) { if (db != IntPtr.Zero) sqlite3_close(db); }
+    // Runs one statement with positional ? parameters (string / null / integer). Returns result rows.
+    public static List<Dictionary<string, object>> Exec(IntPtr db, string sql, object[] args) {
+        IntPtr st;
+        byte[] q = Z(sql);
+        if (sqlite3_prepare_v2(db, q, -1, out st, IntPtr.Zero) != 0) throw Err(db, "sqlite prepare");
+        try {
+            if (args != null) for (int i = 0; i < args.Length; i++) {
+                object a = args[i]; int rc;
+                if (a == null) rc = sqlite3_bind_null(st, i + 1);
+                else if (a is string) { byte[] b = Encoding.UTF8.GetBytes((string)a); rc = sqlite3_bind_text(st, i + 1, b, b.Length, TRANSIENT); }
+                else rc = sqlite3_bind_int64(st, i + 1, Convert.ToInt64(a));
+                if (rc != 0) throw Err(db, "sqlite bind");
+            }
+            var rows = new List<Dictionary<string, object>>();
+            while (true) {
+                int rc = sqlite3_step(st);
+                if (rc == 101) break;                       // SQLITE_DONE
+                if (rc != 100) throw Err(db, "sqlite step"); // SQLITE_ROW = 100
+                var row = new Dictionary<string, object>();
+                int n = sqlite3_column_count(st);
+                for (int c = 0; c < n; c++) {
+                    string name = Marshal.PtrToStringAnsi(sqlite3_column_name(st, c));
+                    int t = sqlite3_column_type(st, c);
+                    if (t == 5) row[name] = null;
+                    else if (t == 1) row[name] = sqlite3_column_int64(st, c);
+                    else row[name] = Utf8(sqlite3_column_text(st, c), sqlite3_column_bytes(st, c));
+                }
+                rows.Add(row);
+            }
+            return rows;
+        } finally { sqlite3_finalize(st); }
+    }
+}
+'@
+
+function Open-ChatDb {
+    if (-not (Test-Path -LiteralPath $dbDir)) { New-Item -ItemType Directory -Path $dbDir -Force | Out-Null }
+    $db = [LMSqlite]::Open($dbPath)
+    try {
+        [void][LMSqlite]::Exec($db, 'PRAGMA foreign_keys = ON', $null)
+        [void][LMSqlite]::Exec($db, 'CREATE TABLE IF NOT EXISTS conversations (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '''', model TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)', $null)
+        [void][LMSqlite]::Exec($db, 'CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, role TEXT NOT NULL, content TEXT NOT NULL DEFAULT '''', thinking TEXT, image TEXT, tool_calls TEXT, stats TEXT, created_at TEXT NOT NULL)', $null)
+        [void][LMSqlite]::Exec($db, 'CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, id)', $null)
+        [void][LMSqlite]::Exec($db, 'CREATE INDEX IF NOT EXISTS idx_conversations_updated ON conversations(updated_at DESC)', $null)
+    } catch { [LMSqlite]::Close($db); throw }
+    return $db
+}
+
+function Convert-DbRows($Rows) {
+    $out = New-Object System.Collections.Generic.List[object]
+    foreach ($r in $Rows) {
+        $o = [ordered]@{}
+        foreach ($k in $r.Keys) { $o[$k] = $r[$k] }
+        $out.Add([pscustomobject]$o)
+    }
+    return ,$out.ToArray()
+}
+
+# Append the messages of one finished exchange to a conversation (created on first save).
+function Save-ChatMessages($Payload) {
+    $cid = [string]$Payload.conversation_id
+    if ([string]::IsNullOrWhiteSpace($cid)) { throw "chat/save: 'conversation_id' is required" }
+    $msgs = @($Payload.messages)
+    if ($msgs.Count -eq 0) { throw "chat/save: 'messages' must not be empty" }
+    $now = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+    $title = [string]$Payload.title
+    $model = [string]$Payload.model
+    $db = Open-ChatDb
+    try {
+        [void][LMSqlite]::Exec($db, 'BEGIN IMMEDIATE', $null)
+        try {
+            [void][LMSqlite]::Exec($db, 'INSERT OR IGNORE INTO conversations (id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', [object[]]@($cid, $title, $model, $now, $now))
+            [void][LMSqlite]::Exec($db, 'UPDATE conversations SET updated_at = ?, model = ? WHERE id = ?', [object[]]@($now, $model, $cid))
+            foreach ($m in $msgs) {
+                $img = if ($m.image) { [string]$m.image } else { $null }
+                $thk = if ($m.thinking) { [string]$m.thinking } else { $null }
+                $tcl = if ($m.tool_calls) { [string]$m.tool_calls } else { $null }
+                $sts = if ($m.stats) { [string]$m.stats } else { $null }
+                [void][LMSqlite]::Exec($db, 'INSERT INTO messages (conversation_id, role, content, thinking, image, tool_calls, stats, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [object[]]@($cid, [string]$m.role, [string]$m.content, $thk, $img, $tcl, $sts, $now))
+            }
+            [void][LMSqlite]::Exec($db, 'COMMIT', $null)
+        } catch {
+            try { [void][LMSqlite]::Exec($db, 'ROLLBACK', $null) } catch {}
+            throw
+        }
+    } finally { [LMSqlite]::Close($db) }
+    return @{ saved = $msgs.Count; conversation_id = $cid }
+}
+
+function Get-ChatList {
+    $db = Open-ChatDb
+    try {
+        $rows = [LMSqlite]::Exec($db, 'SELECT c.id, c.title, c.model, c.created_at, c.updated_at, (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count FROM conversations c ORDER BY c.updated_at DESC LIMIT 200', $null)
+        return ,(Convert-DbRows $rows)
+    } finally { [LMSqlite]::Close($db) }
+}
+
+function Get-ChatById([string]$Id) {
+    $db = Open-ChatDb
+    try {
+        $conv = [LMSqlite]::Exec($db, 'SELECT id, title, model, created_at, updated_at FROM conversations WHERE id = ?', [object[]]@($Id))
+        if ($conv.Count -eq 0) { throw "chat/get: conversation not found: $Id" }
+        $rows = [LMSqlite]::Exec($db, 'SELECT id, role, content, thinking, image, tool_calls, stats, created_at FROM messages WHERE conversation_id = ? ORDER BY id', [object[]]@($Id))
+        return @{ conversation = (Convert-DbRows $conv)[0]; messages = (Convert-DbRows $rows) }
+    } finally { [LMSqlite]::Close($db) }
+}
 
 function Limit-Text([string]$Text, [int]$MaxBytes = 51200) {
     if ($null -eq $Text) { return '' }
@@ -48,6 +203,34 @@ function Get-FilesFiltered([string]$StartPath) {
         } catch { }
     }
     return $results.ToArray()
+}
+
+function Get-SearchTerms([string]$Query) {
+    if ([string]::IsNullOrWhiteSpace($Query)) { return @() }
+    $terms = New-Object System.Collections.Generic.List[string]
+    foreach ($m in [regex]::Matches($Query.ToLowerInvariant(), '[\p{IsCJKUnifiedIdeographs}]{2,}|[a-z0-9][a-z0-9._-]+')) {
+        $v = $m.Value.Trim()
+        if ($v.Length -ge 2 -and -not $terms.Contains($v)) { $terms.Add($v) }
+    }
+    return $terms.ToArray()
+}
+
+function Get-SearchHitScore([string]$Query, [string]$Title, [string]$Url, [string]$Description) {
+    $hay = (($Title + ' ' + $Url + ' ' + $Description).ToLowerInvariant())
+    $terms = @(Get-SearchTerms $Query)
+    if ($terms.Count -eq 0) { return 1 }
+    $score = 0
+    foreach ($t in $terms) {
+        if ($hay.Contains($t)) { $score++ }
+    }
+    # For Chinese names without spaces, also require at least one 2-char substring match.
+    foreach ($m in [regex]::Matches($Query.ToLowerInvariant(), '[\p{IsCJKUnifiedIdeographs}]{3,}')) {
+        $s = $m.Value
+        for ($i = 0; $i -le $s.Length - 2; $i++) {
+            if ($hay.Contains($s.Substring($i, 2))) { $score++; break }
+        }
+    }
+    return $score
 }
 
 function Invoke-LMTool([string]$Name, $ArgsObj) {
@@ -224,12 +407,28 @@ function Invoke-LMTool([string]$Name, $ArgsObj) {
             $count = 5
             if ($ArgsObj.PSObject.Properties.Name -contains 'count' -and $ArgsObj.count) { $count = [Math]::Min([Math]::Max([int]$ArgsObj.count, 1), 10) }
             $q = [Uri]::EscapeDataString($query)
-            $rss = Invoke-WebRequest -Uri "https://www.bing.com/search?format=rss&q=$q" -UseBasicParsing -TimeoutSec 20
+            # Use plain Bing RSS without region/language parameters.
+            # In tests, cc/setlang/mkt parameters can make Chinese name queries drift to unrelated results.
+            $rss = Invoke-WebRequest -Uri "https://www.bing.com/search?q=$q&format=rss" -UseBasicParsing -TimeoutSec 20
             [xml]$xml = $rss.Content
-            $items = @($xml.rss.channel.item | Select-Object -First $count)
-            if ($items.Count -eq 0) { throw "web_search: no results for '$query'" }
-            $lines = for ($i=0; $i -lt $items.Count; $i++) {
-                $it = $items[$i]
+            $rawItems = @($xml.rss.channel.item | Select-Object -First ([Math]::Max($count * 4, 10)))
+            if ($rawItems.Count -eq 0) { throw "web_search: no results for '$query'" }
+            $ranked = @($rawItems | ForEach-Object {
+                [pscustomobject]@{
+                    item = $_
+                    score = Get-SearchHitScore $query ([string]$_.title) ([string]$_.link) ([string]$_.description)
+                }
+            } | Where-Object { $_.score -gt 0 } | Sort-Object -Property score -Descending | Select-Object -First $count)
+            if ($ranked.Count -eq 0) {
+                $sample = @($rawItems | Select-Object -First ([Math]::Min($count, $rawItems.Count)))
+                $sampleLines = for ($i=0; $i -lt $sample.Count; $i++) {
+                    $it = $sample[$i]
+                    "$($i+1). **$($it.title)**`n   $($it.link)`n   $([string]$it.description)"
+                }
+                return "Search results for `"$query`" (Bing RSS) looked unrelated. Raw top results:`n`n" + ($sampleLines -join "`n`n")
+            }
+            $lines = for ($i=0; $i -lt $ranked.Count; $i++) {
+                $it = $ranked[$i].item
                 "$($i+1). **$($it.title)**`n   $($it.link)`n   $([string]$it.description)"
             }
             return "Search results for `"$query`" (Bing RSS):`n`n" + ($lines -join "`n`n")
@@ -247,6 +446,8 @@ try { $listener.Start() } catch {
 }
 $config = @{ model = $Model; api = $Api; nctx = $Nctx; vit_compute = $VitCompute } | ConvertTo-Json -Compress
 Write-Host "WebUI: http://127.0.0.1:$Port/   (model: $Model, api: $Api)"
+try { [LMSqlite]::Close((Open-ChatDb)); Write-Host "Chat history DB: $dbPath" }
+catch { Write-Host "Chat history DB unavailable ($($_.Exception.Message)); chats will not be saved." -ForegroundColor Yellow }
 Write-Host "Close this window to stop the WebUI."
 
 while ($listener.IsListening) {
@@ -263,13 +464,31 @@ while ($listener.IsListening) {
             $bytes = if (Test-Path $soul) { [IO.File]::ReadAllBytes($soul) } else { [byte[]]@() }
             $res.ContentType = 'text/plain; charset=utf-8'
         } elseif ($path -eq '/api/tool' -and $ctx.Request.HttpMethod -eq 'POST') {
-            $reader = [IO.StreamReader]::new($ctx.Request.InputStream, $ctx.Request.ContentEncoding)
+            # Browser fetch sends JSON as UTF-8. HttpListener.Request.ContentEncoding may fall back to
+            # the system ANSI code page when Content-Type does not include charset=utf-8, which turns
+            # Chinese tool arguments into mojibake such as "æµ™å¤§". Always decode tool JSON as UTF-8.
+            $reader = [IO.StreamReader]::new($ctx.Request.InputStream, [Text.Encoding]::UTF8, $true)
             $bodyText = $reader.ReadToEnd()
             $payload = $bodyText | ConvertFrom-Json
             $toolName = [string]$payload.name
             $toolArgs = $payload.arguments
             $result = Invoke-LMTool $toolName $toolArgs
             $json = @{ ok = $true; result = $result } | ConvertTo-Json -Depth 8 -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+            $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/chat/save' -and $ctx.Request.HttpMethod -eq 'POST') {
+            $reader = [IO.StreamReader]::new($ctx.Request.InputStream, [Text.Encoding]::UTF8, $true)
+            $payload = $reader.ReadToEnd() | ConvertFrom-Json
+            $result = Save-ChatMessages $payload
+            $json = @{ ok = $true; result = $result } | ConvertTo-Json -Depth 4 -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+            $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/chat/list' -and $ctx.Request.HttpMethod -eq 'GET') {
+            $json = @{ ok = $true; result = (Get-ChatList) } | ConvertTo-Json -Depth 4 -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+            $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/chat/get' -and $ctx.Request.HttpMethod -eq 'GET') {
+            $json = @{ ok = $true; result = (Get-ChatById ([string]$ctx.Request.QueryString['id'])) } | ConvertTo-Json -Depth 6 -Compress
             $bytes = [Text.Encoding]::UTF8.GetBytes($json)
             $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/' -or $path -eq '/index.html') {
