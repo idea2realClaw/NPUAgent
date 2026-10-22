@@ -9,12 +9,13 @@ param(
 # GET  /             -> index.html
 # GET  /config.json  -> { model, api, nctx }
 # GET  /memory/soul  -> Memory\Soul.md
-# POST /api/tool     -> execute local tools requested by the LLM
+# POST /api/tool     -> execute local tools requested by the LLM (web_search: see websearch.ps1)
 # POST /api/chat/save -> append finished chat messages to the SQLite database (data\chats.db)
 # GET  /api/chat/list -> list saved conversations
 # GET  /api/chat/get?id=<conversation id> -> one conversation with its messages
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+. (Join-Path $PSScriptRoot 'websearch.ps1')   # multi-engine web_search (ported from Zagent)
 
 # ---------- SQLite (Windows built-in winsqlite3.dll, no extra install) ----------
 $dbDir  = Join-Path $root 'data'
@@ -205,34 +206,6 @@ function Get-FilesFiltered([string]$StartPath) {
     return $results.ToArray()
 }
 
-function Get-SearchTerms([string]$Query) {
-    if ([string]::IsNullOrWhiteSpace($Query)) { return @() }
-    $terms = New-Object System.Collections.Generic.List[string]
-    foreach ($m in [regex]::Matches($Query.ToLowerInvariant(), '[\p{IsCJKUnifiedIdeographs}]{2,}|[a-z0-9][a-z0-9._-]+')) {
-        $v = $m.Value.Trim()
-        if ($v.Length -ge 2 -and -not $terms.Contains($v)) { $terms.Add($v) }
-    }
-    return $terms.ToArray()
-}
-
-function Get-SearchHitScore([string]$Query, [string]$Title, [string]$Url, [string]$Description) {
-    $hay = (($Title + ' ' + $Url + ' ' + $Description).ToLowerInvariant())
-    $terms = @(Get-SearchTerms $Query)
-    if ($terms.Count -eq 0) { return 1 }
-    $score = 0
-    foreach ($t in $terms) {
-        if ($hay.Contains($t)) { $score++ }
-    }
-    # For Chinese names without spaces, also require at least one 2-char substring match.
-    foreach ($m in [regex]::Matches($Query.ToLowerInvariant(), '[\p{IsCJKUnifiedIdeographs}]{3,}')) {
-        $s = $m.Value
-        for ($i = 0; $i -le $s.Length - 2; $i++) {
-            if ($hay.Contains($s.Substring($i, 2))) { $score++; break }
-        }
-    }
-    return $score
-}
-
 function Invoke-LMTool([string]$Name, $ArgsObj) {
     if ($null -eq $ArgsObj) { $ArgsObj = [pscustomobject]@{} }
     switch ($Name) {
@@ -406,32 +379,9 @@ function Invoke-LMTool([string]$Name, $ArgsObj) {
             if ([string]::IsNullOrWhiteSpace($query)) { throw "web_search: 'query' argument is required" }
             $count = 5
             if ($ArgsObj.PSObject.Properties.Name -contains 'count' -and $ArgsObj.count) { $count = [Math]::Min([Math]::Max([int]$ArgsObj.count, 1), 10) }
-            $q = [Uri]::EscapeDataString($query)
-            # Use plain Bing RSS without region/language parameters.
-            # In tests, cc/setlang/mkt parameters can make Chinese name queries drift to unrelated results.
-            $rss = Invoke-WebRequest -Uri "https://www.bing.com/search?q=$q&format=rss" -UseBasicParsing -TimeoutSec 20
-            [xml]$xml = $rss.Content
-            $rawItems = @($xml.rss.channel.item | Select-Object -First ([Math]::Max($count * 4, 10)))
-            if ($rawItems.Count -eq 0) { throw "web_search: no results for '$query'" }
-            $ranked = @($rawItems | ForEach-Object {
-                [pscustomobject]@{
-                    item = $_
-                    score = Get-SearchHitScore $query ([string]$_.title) ([string]$_.link) ([string]$_.description)
-                }
-            } | Where-Object { $_.score -gt 0 } | Sort-Object -Property score -Descending | Select-Object -First $count)
-            if ($ranked.Count -eq 0) {
-                $sample = @($rawItems | Select-Object -First ([Math]::Min($count, $rawItems.Count)))
-                $sampleLines = for ($i=0; $i -lt $sample.Count; $i++) {
-                    $it = $sample[$i]
-                    "$($i+1). **$($it.title)**`n   $($it.link)`n   $([string]$it.description)"
-                }
-                return "Search results for `"$query`" (Bing RSS) looked unrelated. Raw top results:`n`n" + ($sampleLines -join "`n`n")
-            }
-            $lines = for ($i=0; $i -lt $ranked.Count; $i++) {
-                $it = $ranked[$i].item
-                "$($i+1). **$($it.title)**`n   $($it.link)`n   $([string]$it.description)"
-            }
-            return "Search results for `"$query`" (Bing RSS):`n`n" + ($lines -join "`n`n")
+            $provider = ''
+            if ($ArgsObj.PSObject.Properties.Name -contains 'provider' -and $ArgsObj.provider) { $provider = [string]$ArgsObj.provider }
+            return Invoke-WebSearch $query $count $provider
         }
         default { throw "Unknown tool: '$Name'. Available tools: read, write, edit, exec, webfetch, web_search, glob, grep, get_current_time, calculator" }
     }
