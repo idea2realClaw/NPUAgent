@@ -56,6 +56,13 @@
   #status.warn { color:var(--warning); border-color:rgba(255,152,0,.45); background:rgba(255,152,0,.10); } #status.warn::before { background:var(--warning); animation:pulse 1s infinite; }
   #status.bad { color:var(--error); border-color:rgba(244,67,54,.45); background:rgba(244,67,54,.10); } #status.bad::before { background:var(--error); }
   @keyframes pulse { 50% { opacity:.35; } }
+  .thinking { display:inline-flex; align-items:baseline; color:var(--text-secondary); font-weight:600; }
+  .thinking-dots { margin-left:2px; }
+  .thinking-dots span { display:inline-block; font-size:1.6em; font-weight:800; line-height:.6; color:var(--accent); animation:thinking-dot 1.4s infinite both; }
+  .thinking-dots span:nth-child(2) { animation-delay:.2s; }
+  .thinking-dots span:nth-child(3) { animation-delay:.4s; }
+  @keyframes thinking-dot { 0%,80%,100% { opacity:.25; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
+  @media (prefers-reduced-motion: reduce) { .thinking-dots span { animation:none; opacity:1; } }
   .main-pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:radial-gradient(circle at top left, rgba(108,99,255,.10), transparent 32%), var(--bg-primary); }
   .top-strip { min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
   .top-title { min-width:0; font-size:15px; font-weight:700; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -293,6 +300,16 @@ function addMsg(role, { text='', image=null, cls='' } = {}) {
   m.appendChild(content);
   chat.appendChild(m); main.scrollTop = main.scrollHeight;
   return { body, stats, bubble: b };
+}
+// 收到命令后立即显示的“Thinking...”动态提示。下一次 paint() 重写 body 时自动移除。
+// append=true: 保留已有内容(如工具调用面板), 把提示追加到末尾。
+function showThinking(ui, append = false) {
+  if (!append) ui.body.textContent = '';
+  const el = document.createElement('div');
+  el.className = 'thinking'; el.setAttribute('role', 'status'); el.setAttribute('aria-label', 'Thinking');
+  el.innerHTML = 'Thinking<span class="thinking-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>';
+  ui.body.appendChild(el);
+  main.scrollTop = main.scrollHeight;
 }
 function paint(ui, think, answer) {
   let h = '';
@@ -604,7 +621,7 @@ async function send() {
   if (body.stream) body.stream_options = { include_usage:true };
 
   const ui = addMsg('assistant', {});
-  ui.body.textContent = '…';
+  showThinking(ui);
   controller = new AbortController(); setBusy(true);
   stalled = false;
   const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, STALL_MS); };
@@ -677,6 +694,7 @@ async function send() {
         answer = msg.content || '';
         paint(ui, think, answer || '正在调用工具…');
         appendToolPanels(ui, calls, toolResults);
+        showThinking(ui, true);     // 工具已执行, 等待模型根据结果生成最终回答
         // Qwen/llama.cpp chat template 要求 system message 必须只出现在最开头。
         // 工具回填后的约束不能追加 role=system，否则会触发：
         // "System message must be at the beginning"，服务端返回 HTTP 500。
@@ -778,6 +796,8 @@ async function send() {
       if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
     } else if (e.name === 'AbortError') {
       ui.stats.textContent = '已停止';
+      ui.body.querySelectorAll('.thinking').forEach(el => el.remove());   // 还没出字就停止: 去掉动态提示
+      if (!ui.body.textContent.trim() && !ui.body.children.length) ui.body.textContent = '(已停止)';
       if (answer) { history.push({role:'assistant', content: answer}); saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: '已停止' }); }
       else history.pop();
     } else {
