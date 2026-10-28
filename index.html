@@ -619,7 +619,7 @@ async function send() {
   const canUseTools = toolsEnabled();
   if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
   if (CFG.nctx) body.nctx = CFG.nctx;   // 固定值: 模型只加载一次, 之后复用
-  if (CFG.vit_compute && $('model').value.trim() === CFG.model) body.vit_compute = CFG.vit_compute;   // 视觉编码器所用设备(真实 ggml 设备名, 如 HTP0)
+  if (CFG.vit_compute && !noVision.has($('model').value.trim())) body.vit_compute = CFG.vit_compute;   // 视觉编码器所用设备(真实 ggml 设备名, 如 HTP0)
   const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
   if (body.stream) body.stream_options = { include_usage:true };
 
