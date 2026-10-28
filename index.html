@@ -260,23 +260,53 @@ $('refresh').onclick = loadModels;
 $('endpoint').addEventListener('change', loadModels);
 
 // ---------- 图片 ----------
-function setImage(file) {
-  if (!file || !file.type.startsWith('image/')) return;
-  const fr = new FileReader();
-  fr.onload = () => {
-    // 缩放到最长边 1024,减少传输与视觉编码耗时
-    const im = new Image();
-    im.onload = () => {
-      const s = Math.min(1, 1024 / Math.max(im.width, im.height));
-      const c = document.createElement('canvas');
-      c.width = Math.round(im.width*s); c.height = Math.round(im.height*s);
-      c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-      pendingImage = c.toDataURL('image/jpeg', 0.9);
-      $('previewImg').src = pendingImage; $('preview').classList.add('show');
+// 读取图片 -> 缩放到最长边 1024(JPEG data URI), 返回 Promise<string|null>
+function fileToDataUri(file) {
+  return new Promise(resolve => {
+    if (!file || !file.type.startsWith('image/')) return resolve(null);
+    const fr = new FileReader();
+    fr.onerror = () => resolve(null);
+    fr.onload = () => {
+      const im = new Image();
+      im.onerror = () => resolve(null);
+      im.onload = () => {
+        const s = Math.min(1, 1024 / Math.max(im.width, im.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(im.width*s); c.height = Math.round(im.height*s);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.9));
+      };
+      im.src = fr.result;
     };
-    im.src = fr.result;
-  };
-  fr.readAsDataURL(file);
+    fr.readAsDataURL(file);
+  });
+}
+function setImage(file) {
+  fileToDataUri(file).then(uri => {
+    if (!uri) return;
+    pendingImage = uri;
+    $('previewImg').src = pendingImage; $('preview').classList.add('show');
+  });
+}
+// 按文件名/路径读取图片: 从消息文本里找 xxx.png / C:\dir\a b.jpg 之类, 请求服务端 /api/image 读取本地文件
+const IMG_NAME_RE = /[A-Za-z]:[\\\/][^"'<>|*?\r\n]*?\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])|[^\s"'<>|*?:，。,;；()（）\u201c\u201d]+\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])/gi;
+async function loadImageByName(text) {
+  const tried = new Set();
+  for (const m of (text || '').match(IMG_NAME_RE) || []) {
+    // 中文紧贴文件名时("识别cat.png"), 再试一次去掉开头非 ASCII 字符的名字
+    for (const name of [m, m.replace(/^[^\x00-\x7f]+/, '')]) {
+      if (!name || tried.has(name)) continue;
+      tried.add(name);
+      try {
+        const r = await fetch('/api/image?name=' + encodeURIComponent(name), { cache:'no-store' });
+        if (!r.ok) continue;
+        const blob = await r.blob();
+        const uri = await fileToDataUri(new File([blob], name, { type: blob.type }));
+        if (uri) return uri;
+      } catch {}
+    }
+  }
+  return null;
 }
 $('attach').onclick = () => $('file').click();
 $('file').onchange = e => { setImage(e.target.files[0]); e.target.value=''; };
@@ -557,10 +587,14 @@ async function send() {
   if (!modelReady && modelChecked) return;
   if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
 
-  const img = pendingImage;
+  let img = pendingImage;
+  if (!img && text) img = await loadImageByName(text);   // 消息里写了图片文件名/路径 -> 自动读取
   if (img && noVision.has($('model').value)) {
     addMsg('assistant', {text:'当前模型不支持图片输入(服务端只对 VLM 模型接受 image_url)。请切换到 VLM 模型,例如 Qwen3.5-4B。', cls:'error'});
     return;
+  }
+  if (img && !pendingImage) {   // 按文件名读到的图片也当作附件: 显示预览, 并让 toolsEnabled() 关闭工具
+    pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
   }
   const content = img
     ? [{type:'image_url', image_url:{url:img}}, {type:'text', text: text || '请描述这张图片。'}]

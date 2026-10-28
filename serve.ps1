@@ -9,6 +9,7 @@ param(
 # GET  /             -> index.html
 # GET  /config.json  -> { model, api, nctx }
 # GET  /memory/soul  -> Memory\Soul.md
+# GET  /api/image?name=<path or file name> -> image bytes (looked up in .\images, project root, Pictures, Desktop, Downloads, Documents)
 # POST /api/tool     -> execute local tools requested by the LLM (web_search: see websearch.ps1)
 # POST /api/chat/save -> append finished chat messages to the SQLite database (data\chats.db)
 # GET  /api/chat/list -> list saved conversations
@@ -204,6 +205,31 @@ function Get-FilesFiltered([string]$StartPath) {
         } catch { }
     }
     return $results.ToArray()
+}
+
+# ---------- Image by file name ----------
+# Resolves a path or bare file name to an existing image file. Search order for relative names:
+# <root>\images, <root>, Pictures, Desktop, Downloads, Documents. Only image extensions are served.
+$script:ImageExt = @('.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif')
+function Resolve-ImageFile([string]$Name) {
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
+    $n = $Name.Trim().Trim('"', "'")
+    if ($script:ImageExt -notcontains [IO.Path]::GetExtension($n).ToLowerInvariant()) { return $null }
+    $cands = @()
+    if ([IO.Path]::IsPathRooted($n)) { $cands += $n }
+    else {
+        $rel = $n -replace '/', '\'
+        if ($rel -match '(^|\\)\.\.(\\|$)') { return $null }   # no parent-dir escapes for relative names
+        foreach ($d in @((Join-Path $root 'images'), $root,
+                         [Environment]::GetFolderPath('MyPictures'), [Environment]::GetFolderPath('Desktop'),
+                         (Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('MyDocuments'))) {
+            if ($d) { $cands += (Join-Path $d $rel) }
+        }
+    }
+    foreach ($c in $cands) {
+        try { if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).ProviderPath } } catch {}
+    }
+    return $null
 }
 
 function Invoke-LMTool([string]$Name, $ArgsObj) {
@@ -408,6 +434,18 @@ while ($listener.IsListening) {
         if ($path -eq '/config.json') {
             $bytes = [Text.Encoding]::UTF8.GetBytes($config)
             $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/image' -and $ctx.Request.HttpMethod -eq 'GET') {
+            # GET /api/image?name=<path or file name> -> raw image bytes (404 if not found / not an image)
+            $file = Resolve-ImageFile ([string]$ctx.Request.QueryString['name'])
+            if ($file) {
+                $bytes = [IO.File]::ReadAllBytes($file)
+                $res.ContentType = switch ([IO.Path]::GetExtension($file).ToLowerInvariant()) {
+                    '.png' { 'image/png' } '.webp' { 'image/webp' } '.bmp' { 'image/bmp' } '.gif' { 'image/gif' } default { 'image/jpeg' }
+                }
+            } else {
+                $res.StatusCode = 404
+                $bytes = [Text.Encoding]::UTF8.GetBytes('Image not found')
+            }
         } elseif ($path -eq '/memory/soul') {
             # Long-term memory: re-read on every request so edits to Memory\Soul.md apply without a restart.
             $soul = Join-Path (Join-Path $root 'Memory') 'Soul.md'
