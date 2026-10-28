@@ -792,7 +792,8 @@ async function send() {
     const ct = usage?.completion_tokens ?? nchunks;
     const dur = total - (ttft||0)/1000;
     const tps = ct > 1 && dur > 0 ? ((ct-1)/dur).toFixed(1) : '-';
-    ui.stats.textContent = `TTFT ${(ttft/1000).toFixed(2)}s · 总 ${total.toFixed(1)}s · ${ct} tokens · ${tps} tok/s`
+    const pp = usage?.prompt_tokens, prefill = pp > 0 && ttft > 0 ? Math.round(pp/(ttft/1000)) : 0;
+    ui.stats.textContent = `TTFT ${(ttft/1000).toFixed(2)}s` + (prefill ? ` · Prefill ${prefill} tok/s` : '') + ` · 总 ${total.toFixed(1)}s · ${ct} tokens · ${tps} tok/s`
       + (usage?.prompt_tokens ? ` · prompt ${usage.prompt_tokens}` : '');
     // 正常复用已加载模型时首字在 ~1 秒内(带图除外)。明显更久 => 大概率触发了模型重载
     // (别的客户端/旧标签页用不同参数请求, 把模型挤掉了)。GenieX Server 窗口里会有 [RELOAD] 行说明原因。
