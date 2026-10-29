@@ -530,6 +530,17 @@ while ($listener.IsListening) {
             # Skills (skills\*\SKILL.md) are re-read on every request so edits apply without a restart.
             $bytes = [Text.Encoding]::UTF8.GetBytes((Get-SkillsText))
             $res.ContentType = 'text/plain; charset=utf-8'
+        } elseif ($path -eq '/api/rag/warmup' -and $ctx.Request.HttpMethod -eq 'GET') {
+            # Used by Start.bat: bring the NPU search service up and run one query so the first real search is instant.
+            # No index on this machine (data\ is git-ignored) -> report rag=disabled instead of failing the launch.
+            if (-not (Test-Path (Join-Path $root 'data\ershisi\ershisi.db'))) {
+                $out = '{"ok":true,"rag":"disabled"}'
+            } else {
+                $j = (Invoke-RagSearch 'warmup' 1 '') | ConvertFrom-Json
+                $out = @{ ok = $true; rag = 'ready'; backend = $j.backend; ms = $j.ms } | ConvertTo-Json -Compress
+            }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($out)
+            $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/api/rag/search' -and $ctx.Request.HttpMethod -eq 'GET') {
             # HttpListener decodes QueryString with the ANSI code page; parse RawUrl as UTF-8 ourselves.
             $rq = @{}
