@@ -1,4 +1,4 @@
-"""24 histories RAG search (hybrid dense + FTS5, RRF) with selectable query-encoder backend.
+"""24 histories RAG search (hybrid dense + char-level FTS5, RRF) with selectable query-encoder backend.
 
 Library:  from rag.search_ershisi import Searcher;  Searcher('npu').search('赤壁之战', k=5)
 CLI    :  python rag/search_ershisi.py "查询" [-k 5] [--book 三国志] [--backend npu|cpu] [--json]
@@ -9,6 +9,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from encoder import Encoder, DATA
+from ftsutil import phrase
 
 QP = '为这个句子生成表示以用于检索相关文章：'  # bge-zh query instruction
 _PUNCT = str.maketrans({c: ' ' for c in '，。、；：！？,.;:!?（）()「」“”"\'《》'})
@@ -18,7 +19,8 @@ class Searcher:
     def __init__(self, backend='npu'):
         self.enc = Encoder(backend)
         self.con = sqlite3.connect(os.path.join(DATA, 'ershisi.db'), check_same_thread=False)  # callers serialise (rag_server LOCK)
-        self.emb = np.load(os.path.join(DATA, 'embeddings.npy')).astype(np.float32)
+        # stay float16 + mmap (77 MB, paged on demand) instead of a 155 MB float32 copy; scored chunk-wise
+        self.emb = np.load(os.path.join(DATA, 'embeddings.npy'), mmap_mode='r')
         self.book_ids = {}
 
     def _book_mask(self, book):
@@ -26,28 +28,26 @@ class Searcher:
             self.book_ids[book] = np.array([r[0] - 1 for r in self.con.execute('SELECT id FROM chunks WHERE book=?', (book,))])
         return self.book_ids[book]
 
+    def _scores(self, q, chunk=2048):  # small blocks stay in cache: fp16->fp32 conversion is the slow part on ARM
+        out = np.empty(len(self.emb), np.float32)
+        for i in range(0, len(out), chunk):
+            out[i:i + chunk] = self.emb[i:i + chunk].astype(np.float32) @ q
+        return out
+
     def search(self, query, k=5, book=None, dense_k=50):
         q = self.enc.encode([QP + query])[0]
-        sims = self.emb @ q
+        sims = self._scores(q)
         if book:
             ids = self._book_mask(book)
             m = np.full(len(sims), -9.0, np.float32); m[ids] = sims[ids]; sims = m
         dense = (np.argsort(-sims)[:dense_k] + 1).tolist()
-        # FTS5 trigram only indexes >=3-char terms; 2-char names/events use the bigrams table (rag/add_bigram_index.py).
+        # Char-level contentless FTS5 (rag/ftsutil.py): any term of >=2 chars is a phrase query (rag/slim_ershisi.py builds it).
         terms = [t for t in query.translate(_PUNCT).split() if len(t) >= 2]
         sparse = []
-        long_t = [t for t in terms if len(t) >= 3]; short_t = [t for t in terms if len(t) == 2]
         hits = {}  # id -> number of query terms it contains (more terms = better)
-        if long_t:
-            sql = 'SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id=f.rowid WHERE chunks_fts MATCH ?'
-            args = [' OR '.join('"%s"' % t.replace('"', '') for t in long_t)]
-            if book: sql += ' AND c.book=?'; args.append(book)
-            for r in self.con.execute(sql + ' ORDER BY rank LIMIT ?', args + [200]):
-                hits[r[0]] = hits.get(r[0], 0) + 1
-        for t in short_t:
-            args = [t] + ([book] if book else [])
-            sql2 = 'SELECT b.id FROM bigrams b' + (' JOIN chunks c ON c.id=b.id' if book else '') + ' WHERE b.bg=?' + (' AND c.book=?' if book else '') + ' LIMIT 400'
-            for r in self.con.execute(sql2, args):
+        for t in terms:
+            sql = 'SELECT f.rowid FROM cfts f' + (' JOIN chunks c ON c.id=f.rowid' if book else '') + ' WHERE cfts MATCH ?' + (' AND c.book=?' if book else '')
+            for r in self.con.execute(sql + ' ORDER BY rank LIMIT 400', [phrase(t)] + ([book] if book else [])):
                 hits[r[0]] = hits.get(r[0], 0) + 1
         if hits:
             # rank keyword candidates by #terms matched, then by dense similarity

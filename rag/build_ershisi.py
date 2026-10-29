@@ -2,7 +2,7 @@
 
 Source : daizhigev20 (殆知阁) 史藏/正史/*.txt  (copied to data/ershisi/raw)
 Model  : BAAI/bge-small-zh-v1.5 (CLS pooling, L2-normalised, 512-d), local torch CPU
-Output : data/ershisi/ershisi.db      SQLite: books, chunks (+ FTS5 trigram index)
+Output : data/ershisi/ershisi.db      SQLite: books, chunks (+ char-level contentless FTS5 index `cfts`)
          data/ershisi/embeddings.npy  float16 [N,512], row i == chunks.id i+1
 
 Usage  : python rag/build_ershisi.py --raw <dir with the 24 txt> --model <bge dir>
@@ -102,9 +102,9 @@ def main():
     ''')
     con.executemany('INSERT INTO books VALUES (?,?,?)', books)
     con.executemany('INSERT INTO chunks(book,section,text) VALUES (?,?,?)', rows)
-    con.execute("CREATE VIRTUAL TABLE chunks_fts USING fts5(text, content='chunks', content_rowid='id', tokenize='trigram')")
-    con.execute("INSERT INTO chunks_fts(rowid,text) SELECT id,text FROM chunks")
     con.commit()
+    from ftsutil import build_fts
+    build_fts(con, con.execute('SELECT id, text FROM chunks').fetchall())
 
     from transformers import AutoTokenizer
     import onnxruntime as ort

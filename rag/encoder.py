@@ -13,7 +13,7 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, '..', 'data', 'ershisi')
-MODEL_DIR = os.environ.get('BGE_MODEL', r'C:\Temp\ershisi\model')
+MODEL_DIR = os.environ.get('BGE_MODEL', os.path.join(DATA, 'tokenizer'))  # query time only needs tokenizer.json
 CPU_ONNX = os.path.join(DATA, 'bge-small-zh-v1.5.onnx')
 NPU_DIR = os.path.join(DATA, 'npu')
 NPU_B = 8  # batch of the b8 binaries
@@ -31,10 +31,13 @@ def _bins():
 
 
 class Encoder:
-    def __init__(self, backend='npu'):
-        from transformers import AutoTokenizer
+    def __init__(self, backend='npu', lazy=True):
+        # `tokenizers` alone (Rust) instead of transformers, which drags in torch (~260 MB RSS); identical WordPiece ids.
+        from tokenizers import Tokenizer
         self.backend = backend
-        self.tok = AutoTokenizer.from_pretrained(MODEL_DIR)
+        self.tok = Tokenizer.from_file(os.path.join(MODEL_DIR, 'tokenizer.json'))
+        self.tok.enable_padding(pad_id=0, pad_token='[PAD]')
+        self.tok.enable_truncation(512)
         if backend == 'npu':
             from qai_appbuilder import QNNContext, QNNConfig, Runtime, LogLevel, ProfilingLevel, PerfProfile
             QNNConfig.Config(Runtime.HTP, LogLevel.ERROR, ProfilingLevel.OFF)
@@ -42,12 +45,22 @@ class Encoder:
             self.bins = _bins()
             if not self.bins:
                 raise FileNotFoundError(f'no NPU binaries in {NPU_DIR}')
-            self.ctx = {k: QNNContext(f'bge_b{k[0]}_s{k[1]}', p) for k, p in sorted(self.bins.items())}
+            self._QNNContext = QNNContext
+            self.ctx = {}
+            # lazy: each QNN context costs ~50 MB RSS; queries normally only need b1_s64, the b8 ones load on demand.
+            for k in sorted(self.bins):
+                if not lazy or k == (1, 64):
+                    self._load(k)
             PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST)
         else:
             import onnxruntime as ort
             so = ort.SessionOptions(); so.intra_op_num_threads = os.cpu_count()
             self.sess = ort.InferenceSession(CPU_ONNX, so, providers=['CPUExecutionProvider'])
+
+    def _load(self, key):
+        if key not in self.ctx:
+            self.ctx[key] = self._QNNContext(f'bge_b{key[0]}_s{key[1]}', self.bins[key])
+        return self.ctx[key]
 
     def close(self):
         if self.backend == 'npu':
@@ -62,16 +75,16 @@ class Encoder:
             b_ids = np.zeros((b, S), np.int32); b_am = np.zeros((b, S), np.float32)
             b_ids[:k, :s] = ids[i:i + k]; b_am[:k, :s] = am[i:i + k]
             b_am[k:, 0] = 1.0  # keep padded rows well-defined
-            r = self.ctx[key].Inference([b_ids, b_am])[0]
+            r = self._load(key).Inference([b_ids, b_am])[0]
             out[i:i + k] = np.asarray(r, np.float32).reshape(b, 512)[:k]
         return out
 
     def _run_npu(self, ids, am):
         n, s = ids.shape
         # a lone short query -> the batch-1 binary; everything else -> smallest batch-8 seq bucket that fits
-        if n == 1 and (1, 64) in self.ctx and s <= 64:
+        if n == 1 and (1, 64) in self.bins and s <= 64:
             return self._call((1, 64), ids, am)
-        seqs = sorted(S for (b, S) in self.ctx if b == NPU_B)
+        seqs = sorted(S for (b, S) in self.bins if b == NPU_B)
         S = next(x for x in seqs if x >= s)
         return self._call((NPU_B, S), ids, am)
 
@@ -81,7 +94,8 @@ class Encoder:
         return r.astype(np.float32)
 
     def encode(self, texts, max_len=512):
-        enc = self.tok(list(texts), padding=True, truncation=True, max_length=max_len, return_tensors='np')
-        ids, am = enc['input_ids'], enc['attention_mask']
+        self.tok.enable_truncation(max_len)
+        enc = self.tok.encode_batch(list(texts))
+        ids = np.array([e.ids for e in enc], dtype=np.int64); am = np.array([e.attention_mask for e in enc], dtype=np.int64)
         v = self._run_npu(ids, am.astype(np.float32)) if self.backend == 'npu' else self._run_cpu(ids, am)
         return v / np.linalg.norm(v, axis=1, keepdims=True)

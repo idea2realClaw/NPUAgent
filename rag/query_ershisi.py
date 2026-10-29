@@ -1,8 +1,9 @@
-"""Query the 24-histories RAG index (hybrid: bge dense + FTS5 trigram, RRF fusion).
+"""Query the 24-histories RAG index (hybrid: bge dense + char-level FTS5, RRF fusion).
 
   python rag/query_ershisi.py "赤壁之战 周瑜 黄盖" [-k 5] [--book 三国志]
 """
 import argparse, os, sqlite3, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -35,10 +36,11 @@ def main():
     dense = (np.argsort(-sims)[:50] + 1).tolist()
 
     sparse = []
-    terms = [t for t in a.query.replace('，', ' ').replace('、', ' ').split() if len(t) >= 3]
+    terms = [t for t in a.query.replace('，', ' ').replace('、', ' ').split() if len(t) >= 2]
     if terms:
-        m = ' OR '.join('"%s"' % t.replace('"', '') for t in terms)
-        sql = 'SELECT c.id FROM chunks_fts f JOIN chunks c ON c.id=f.rowid WHERE chunks_fts MATCH ?'
+        from ftsutil import phrase
+        m = ' OR '.join(phrase(t) for t in terms)
+        sql = 'SELECT c.id FROM cfts f JOIN chunks c ON c.id=f.rowid WHERE cfts MATCH ?'
         args = [m]
         if a.book: sql += ' AND c.book=?'; args.append(a.book)
         sparse = [r[0] for r in con.execute(sql + ' ORDER BY rank LIMIT 50', args)]
