@@ -434,6 +434,14 @@ async function loadSoul() {
     return (await r.text()).trim();
   } catch { return ''; }
 }
+// 技能: 每次发送前重新读取 skills\*\SKILL.md (如 24 史检索), 改文件即时生效。
+async function loadSkills() {
+  try {
+    const r = await fetch('/skills', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
 const TOOL_DEFS = [
   {type:'function', function:{name:'read', description:'Read the contents of a file. Output is truncated to 2000 lines or 50KB. Use offset/limit for large files.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'write', description:'Write content to a file (complete overwrite only). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
@@ -444,7 +452,8 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}}
+  {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'history_search', description:'检索《二十四史》原文(史记到明史共24部,约7.6万段文言文)。混合检索:NPU 向量语义 + 关键词全文。回答任何中国历史、人物、事件、典章制度问题时先调用它,并依据返回原文作答。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词。用人名/事件名/官职等关键词,可加几个相关词,例如 "赤壁之战 周瑜 黄盖 火攻"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"。'}}, additionalProperties:false}, strict:false}}
 ];
 const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);
 function toolsEnabled() { return $('tools')?.checked && !pendingImage; }
@@ -535,10 +544,11 @@ function appendToolPanels(ui, calls, results) {
 }
 
 // 系统消息 = 工具说明 + 长期记忆(Soul.md)
-function buildSystem(soul) {
+function buildSystem(soul, skills) {
   const parts = [];
   const ti = toolInstructions();
   if (ti) parts.push(ti);
+  if (skills && toolsEnabled()) parts.push('# 技能 (skills)\n' + skills);
   if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
   return parts.join('\n\n');
 }
@@ -618,7 +628,8 @@ async function send() {
 
   // 长期记忆(每次都读最新的 Soul.md)+ 上下文预算检查
   const soul = await loadSoul();
-  const sysText = buildSystem(soul);
+  const skills = await loadSkills();
+  const sysText = buildSystem(soul, skills);
   const sysMsg = sysText ? {role:'system', content: sysText} : null;
   const newUser = {role:'user', content};
   const L = CTX_L();

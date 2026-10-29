@@ -14,6 +14,8 @@ param(
 # POST /api/chat/save -> append finished chat messages to the SQLite database (data\chats.db)
 # GET  /api/chat/list -> list saved conversations
 # GET  /api/chat/get?id=<conversation id> -> one conversation with its messages
+# GET  /api/rag/search?q=<query>&k=5&book=<name> -> 24-histories RAG search (NPU query encoder, see rag\rag_server.py)
+# GET  /skills       -> concatenated skills\*\SKILL.md (injected into the system prompt by index.html)
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'websearch.ps1')   # multi-engine web_search (ported from Zagent)
@@ -232,9 +234,87 @@ function Resolve-ImageFile([string]$Name) {
     return $null
 }
 
+# ---------- 24 histories RAG (resident Python service, NPU query encoder) ----------
+# rag\rag_server.py loads the QNN context once (~3 s) and then answers in ~40 ms; it is started on first use.
+$script:RagPort = 18691
+$script:RagPy = $null
+function Get-RagPython {
+    if ($script:RagPy) { return $script:RagPy }
+    $cands = @()
+    $env_ = Join-Path $env:LOCALAPPDATA 'QAIModelBuilder\envs\.venv_arm64_313\Scripts\python.exe'
+    $cands += $env_
+    foreach ($c in $cands) { if (Test-Path $c) { $script:RagPy = $c; return $c } }
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd) { $script:RagPy = $cmd.Source; return $script:RagPy }
+    throw 'rag: no Python interpreter found (need the ARM64 venv with qai_appbuilder for NPU)'
+}
+function Test-RagUp {
+    try { $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($script:RagPort)/health" -TimeoutSec 2; return [bool]$r.ok } catch { return $false }
+}
+function Start-RagServer {
+    if (Test-RagUp) { return }
+    if (-not (Test-Path (Join-Path $root 'data\ershisi\ershisi.db'))) { throw 'rag: data\ershisi\ershisi.db is missing; run rag\build_ershisi.py first' }
+    $py = Get-RagPython
+    $script = Join-Path $root 'rag\rag_server.py'
+    $backend = if ($env:RAG_BACKEND) { $env:RAG_BACKEND } else { 'npu' }
+    $log = Join-Path $root 'logs\rag_server.log'
+    New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
+    $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONWARNINGS = 'ignore'
+    Start-Process -FilePath $py -ArgumentList @("`"$script`"", '--port', $script:RagPort, '--backend', $backend) -WindowStyle Hidden `
+        -RedirectStandardOutput $log -RedirectStandardError ("$log.err") | Out-Null
+    $t0 = Get-Date
+    while (((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep -Milliseconds 500; if (Test-RagUp) { return } }
+    throw "rag: server did not become ready within 90 s (see $log)"
+}
+function Invoke-RagSearch([string]$Query, [int]$K = 5, [string]$Book = '') {
+    Start-RagServer
+    $u = "http://127.0.0.1:$($script:RagPort)/search?q=$([uri]::EscapeDataString($Query))&k=$K"
+    if ($Book) { $u += "&book=$([uri]::EscapeDataString($Book))" }
+    $raw = (Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 60).RawContentStream
+    return [Text.Encoding]::UTF8.GetString($raw.ToArray())
+}
+function Format-RagResult([string]$Json) {
+    # Chinese labels built from code points: serve.ps1 has no UTF-8 BOM, PowerShell 5.1 would read literals as ANSI.
+    $HEAD = -join ([char]0x3010,[char]0x4E8C,[char]0x5341,[char]0x56DB,[char]0x53F2,[char]0x68C0,[char]0x7D22,[char]0x3011)
+    $TIAO = [string][char]0x6761
+    $LQ = [string][char]0x300A; $RQ = [string][char]0x300B
+    $KW = -join ([char]0x5173,[char]0x952E,[char]0x8BCD,[char]0x547D,[char]0x4E2D)
+    $o = $Json | ConvertFrom-Json
+    $sb = New-Object Text.StringBuilder
+    [void]$sb.AppendLine("$HEAD backend=$($o.backend) $($o.ms) ms, $(@($o.results).Count) $TIAO")
+    $i = 0
+    foreach ($r in $o.results) {
+        $i++
+        [void]$sb.AppendLine("[$i] $LQ$($r.book)$RQ$($r.section)  (cos=$([math]::Round($r.cos,3))$(if($r.keyword_hit){", $KW"}))")
+        [void]$sb.AppendLine($r.text)
+        [void]$sb.AppendLine('')
+    }
+    return $sb.ToString().TrimEnd()
+}
+
+function Get-SkillsText {
+    $dir = Join-Path $root 'skills'
+    if (-not (Test-Path $dir)) { return '' }
+    $parts = foreach ($f in Get-ChildItem $dir -Recurse -Filter SKILL.md | Sort-Object FullName) {
+        $t = [IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)
+        $t = [regex]::Replace($t, '^---[\s\S]*?---\s*', '')   # drop YAML front matter
+        $t.Trim()
+    }
+    return ($parts -join "`n`n")
+}
+
 function Invoke-LMTool([string]$Name, $ArgsObj) {
     if ($null -eq $ArgsObj) { $ArgsObj = [pscustomobject]@{} }
     switch ($Name) {
+        'history_search' {
+            $query = [string]$ArgsObj.query
+            if ([string]::IsNullOrWhiteSpace($query)) { throw "history_search: 'query' argument is required" }
+            $k = 5
+            if ($ArgsObj.PSObject.Properties.Name -contains 'k' -and $ArgsObj.k) { $k = [Math]::Min([Math]::Max([int]$ArgsObj.k, 1), 10) }
+            $book = ''
+            if ($ArgsObj.PSObject.Properties.Name -contains 'book' -and $ArgsObj.book) { $book = [string]$ArgsObj.book }
+            return Format-RagResult (Invoke-RagSearch $query $k $book)
+        }
         'get_current_time' {
             return (@{ now = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'); timezone = [TimeZoneInfo]::Local.Id } | ConvertTo-Json -Compress)
         }
@@ -409,7 +489,7 @@ function Invoke-LMTool([string]$Name, $ArgsObj) {
             if ($ArgsObj.PSObject.Properties.Name -contains 'provider' -and $ArgsObj.provider) { $provider = [string]$ArgsObj.provider }
             return Invoke-WebSearch $query $count $provider
         }
-        default { throw "Unknown tool: '$Name'. Available tools: read, write, edit, exec, webfetch, web_search, glob, grep, get_current_time, calculator" }
+        default { throw "Unknown tool: '$Name'. Available tools: read, write, edit, exec, webfetch, web_search, glob, grep, get_current_time, calculator, history_search" }
     }
 }
 
@@ -446,6 +526,18 @@ while ($listener.IsListening) {
                 $res.StatusCode = 404
                 $bytes = [Text.Encoding]::UTF8.GetBytes('Image not found')
             }
+        } elseif ($path -eq '/skills') {
+            # Skills (skills\*\SKILL.md) are re-read on every request so edits apply without a restart.
+            $bytes = [Text.Encoding]::UTF8.GetBytes((Get-SkillsText))
+            $res.ContentType = 'text/plain; charset=utf-8'
+        } elseif ($path -eq '/api/rag/search' -and $ctx.Request.HttpMethod -eq 'GET') {
+            # HttpListener decodes QueryString with the ANSI code page; parse RawUrl as UTF-8 ourselves.
+            $rq = @{}
+            $rawq = $ctx.Request.RawUrl; $qi = $rawq.IndexOf('?')
+            if ($qi -ge 0) { foreach ($pair in $rawq.Substring($qi + 1).Split('&')) { $kv = $pair.Split('=', 2); if ($kv.Count -eq 2) { $rq[$kv[0]] = [uri]::UnescapeDataString($kv[1].Replace('+', ' ')) } } }
+            $kk = 5; if ($rq['k']) { $kk = [Math]::Min([Math]::Max([int]$rq['k'], 1), 10) }
+            $bytes = [Text.Encoding]::UTF8.GetBytes((Invoke-RagSearch ([string]$rq['q']) $kk ([string]$rq['book'])))
+            $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/memory/soul') {
             # Long-term memory: re-read on every request so edits to Memory\Soul.md apply without a restart.
             $soul = Join-Path (Join-Path $root 'Memory') 'Soul.md'
