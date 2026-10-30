@@ -16,11 +16,12 @@ _PUNCT = str.maketrans({c: ' ' for c in '，。、；：！？,.;:!?（）()「�
 
 
 class Searcher:
-    def __init__(self, backend='npu'):
+    def __init__(self, backend='npu', data_dir=DATA, db_name='ershisi.db'):
         self.enc = Encoder(backend)
-        self.con = sqlite3.connect(os.path.join(DATA, 'ershisi.db'), check_same_thread=False)  # callers serialise (rag_server LOCK)
+        self.data_dir = os.path.abspath(data_dir)
+        self.con = sqlite3.connect(os.path.join(self.data_dir, db_name), check_same_thread=False)  # callers serialise (rag_server LOCK)
         # stay float16 + mmap (77 MB, paged on demand) instead of a 155 MB float32 copy; scored chunk-wise
-        self.emb = np.load(os.path.join(DATA, 'embeddings.npy'), mmap_mode='r')
+        self.emb = np.load(os.path.join(self.data_dir, 'embeddings.npy'), mmap_mode='r')
         self.book_ids = {}
 
     def _book_mask(self, book):
@@ -71,8 +72,10 @@ def main():
     ap.add_argument('query'); ap.add_argument('-k', type=int, default=5); ap.add_argument('--book')
     ap.add_argument('--backend', default=os.environ.get('RAG_BACKEND', 'npu'), choices=['npu', 'cpu'])
     ap.add_argument('--json', action='store_true')
+    ap.add_argument('--data', default=DATA, help='directory containing db and embeddings')
+    ap.add_argument('--db', default='ershisi.db', help='SQLite index filename')
     a = ap.parse_args()
-    s = Searcher(a.backend)
+    s = Searcher(a.backend, a.data, a.db)
     try:
         res = s.search(a.query, a.k, a.book)
     finally:

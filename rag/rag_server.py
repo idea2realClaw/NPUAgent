@@ -1,9 +1,9 @@
-"""Resident RAG search service for the 24 histories (NPU query encoder).
+"""Resident hybrid RAG search service (NPU query encoder).
 
-  python rag/rag_server.py [--port 18691] [--backend npu|cpu]
+  python rag/rag_server.py [--port 18691] [--backend npu|cpu] [--data data/ershisi] [--db ershisi.db]
 GET /search?q=...&k=5&book=...  -> {"backend","ms","results":[{book,section,text,cos,keyword_hit}]}
 GET /health                     -> {"ok":true,"backend":...}
-Binds 127.0.0.1 only. serve.ps1 starts it on demand and proxies /api/rag/search + the history_search tool to it.
+Binds 127.0.0.1 only. `--data data/Biographs --db biographs.db` serves the PDF biography index.
 """
 import argparse, json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,11 +14,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ap = argparse.ArgumentParser()
 ap.add_argument('--port', type=int, default=18691)
 ap.add_argument('--backend', default='npu', choices=['npu', 'cpu'])
+ap.add_argument('--data', default=os.path.join(os.path.dirname(__file__), '..', 'data', 'ershisi'), help='index directory')
+ap.add_argument('--db', default='ershisi.db', help='SQLite index filename')
 A = ap.parse_args()
 
 from search_ershisi import Searcher
 try:
-    S = Searcher(A.backend)
+    S = Searcher(A.backend, A.data, A.db)
     BACKEND = A.backend
 except Exception as e:  # NPU unavailable -> fall back so search still works
     print('NPU init failed, falling back to CPU:', repr(e)[:200], flush=True)
