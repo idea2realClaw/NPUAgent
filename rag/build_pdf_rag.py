@@ -2,8 +2,8 @@
 
 The PDF text should first be extracted as UTF-8 (e.g. pdftotext -layout -enc UTF-8 input.pdf output.txt).
 Example:
-  python rag/build_pdf_rag.py --text C:/Temp/book.txt --out data/Biographs --title '竺可桢传' --source-pdf C:/path/book.pdf
-Creates <out>/biographs.db, embeddings.npy, source.txt, and metadata.json.
+  python rag/build_pdf_rag.py --text C:/Temp/book.txt --out data/Biographies --title '竺可桢传' --source-pdf C:/path/book.pdf
+Creates <out>/Biographies.db, embeddings.npy, source.txt, and metadata.json.
 """
 import argparse
 import json
@@ -83,7 +83,7 @@ def split_page(text):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--text', required=True, help='UTF-8 text extracted from the PDF')
-    ap.add_argument('--out', required=True, help='output directory, e.g. data/Biographs')
+    ap.add_argument('--out', required=True, help='output directory, e.g. data/Biographies')
     ap.add_argument('--title', default='PDF', help='book/title shown in search results')
     ap.add_argument('--source-pdf', default='', help='original PDF path (metadata only)')
     ap.add_argument('--batch', type=int, default=8)
@@ -110,7 +110,7 @@ def main():
         raise RuntimeError('No text chunks were extracted; check the PDF-to-text output.')
     print(f'Extracted {len(rows)} chunks from {nonempty_pages} non-empty pages ({sum(len(r[2]) for r in rows):,} chars).', flush=True)
 
-    db_path = os.path.join(outdir, 'biographs.db')
+    db_path = os.path.join(outdir, 'Biographies.db')
     if os.path.exists(db_path):
         os.remove(db_path)
     con = sqlite3.connect(db_path)

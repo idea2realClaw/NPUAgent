@@ -3,7 +3,7 @@
   python rag/rag_server.py [--port 18691] [--backend npu|cpu] [--data data/ershisi] [--db ershisi.db]
 GET /search?q=...&k=5&book=...  -> {"backend","ms","results":[{book,section,text,cos,keyword_hit}]}
 GET /health                     -> {"ok":true,"backend":...}
-Binds 127.0.0.1 only. `--data data/Biographs --db biographs.db` serves the PDF biography index.
+Binds 127.0.0.1 only. `--data data/Biographies --db Biographies.db` serves the PDF biography index.
 """
 import argparse, json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
