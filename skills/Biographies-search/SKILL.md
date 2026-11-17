@@ -1,24 +1,46 @@
 ---
 name: Biographies-search
-description: Search the local Biographies RAG for near-modern and modern people (late Qing onward), especially 竺可桢. Prefer this over history24-search for modern biographies. The current local corpus contains 竺可桢传; report when it does not cover another person.
+description: 对本地近现代人物传记语料进行证据优先的检索；先最小充分拆解，再逐项串行搜索并引用原文。当前语料主要是《竺可桢传》。
 mode: both
-tags: rag, Biographies, NPU, biography, 竺可桢
+tags: rag, biographies, evidence, 竺可桢
 ---
 
-# Biographies-search
+# 传记 RAG 检索
 
-## When to use
+## 语料路由与接口
 
-For a person-related question, first determine whether the person is near-modern or modern (late Qing onward). Prefer this skill for those people, especially 竺可桢. The current local index is specifically 《竺可桢传》; if the corpus does not cover another person or results do not support the answer, say so instead of silently switching to 二十四史. Only use history24-search when the person is ancient or the user explicitly requests 二十四史/正史 sources.
+先判断用户要回答的事实、时代和目标来源。只有近现代传记问题且本地传记库确实覆盖，或用户明确指定该语料时，才使用本 Skill。当前 LocalLLMTest 的本地传记库主要是《竺可桢传》；其他人物没有覆盖时，明确说明，不要静默改查二十四史或假称检索到。古代中国史及用户明确要求二十四史/正史原文时，改用 `history24-search`。
 
-## Search command
-
-Run from the LocalLLMTest project root with the `exec` tool:
+本项目没有通用 `RAG_search` 工具：使用 `exec` 在 LocalLLMTest 项目根目录运行 `rag/search_ershisi.py`，并用 `--data data/Biographies --db Biographies.db` 指定传记索引。不要误用 `history_search`（它检索二十四史），也不要运行 MyAgent 专用脚本。可按当前脚本接口执行，例如：
 
 ```powershell
-python rag/search_ershisi.py "竺可桢 子女 家庭" -k 5 --backend npu --data data/Biographies --db Biographies.db --json
+python rag/search_ershisi.py "竺可桢 子女" -k 5 --backend npu --data data/Biographies --db Biographies.db --json
 ```
 
-Use relevant query terms and inspect the returned passages before answering. Cite the returned book and section/page. Do not invent information when no supporting passage is found.
+CLI 支持查询文本、`-k`、`--backend npu|cpu`、`--data`、`--db` 和 `--json`；日常用 `-k 5`，不要假设该脚本有 MyAgent 的索引参数或 MyAgent 的检索守卫。JSON 输出包含 `backend` 和 `results`（书名、篇章、原文、相似度、关键词命中等）；该脚本的 JSON 不包含回显的 `query` 字段，因此应确认命令参数本身未乱码，并检查返回原文是否可读。
 
-`Biographies-search` is a skill, not a tool. Read and follow this file, then run the search command with `exec`.
+## 检索前原子拆解
+
+在任何 `exec` 搜索前，先声明所选语料，并向用户展示一次按依赖顺序排列的**最小充分**原子问题列表；后续轮次不得重复已经展示的列表。简单事实只拆一个原子。只有多个事实能独立为真/假、需要独立证据，或存在必要的前后依赖时才拆开；同义改写、解释术语和检索动作不另立原子。不要擅自增加用户未问的条件。
+
+总数、亲属关系与完整名单要区分“成员事实”和“是否穷尽”。特别是问“竺可桢有几个孩子”时，列两个原子：竺可桢有几个儿子？竺可桢有几个女儿？逐项检索，只有两项均由原文确认、时间范围一致且没有后续新增的反证，才相加回答。原文“至此/当时/截至某年”只支持该时点；后文没命中不等于证明没有新增。子女数默认指孩子，不把死产/流产悄悄计入；若涉及夭折、序数（如“四子”）或互相矛盾的记载，明确统计口径并并列未解决的证据。问“所有/完整名单”时，已发现的候选人不证明名单完整。
+
+## 串行检索与证据门槛
+
+- 每次只为当前未解决原子设计并运行一个查询；使用问题原词及已由用户或先前成功原文确认的人名/称谓。不得凭记忆猜测姓名后放进查询，也不得预先批量或并行执行查询。
+- 命令示例将查询以原始 Unicode 作为参数传给 Python。若自行构造直接 HTTP/程序 JSON 请求，使用 `json.dumps(payload, ensure_ascii=False).encode("utf-8")`，设置 `Content-Type: application/json; charset=utf-8` 并用 UTF-8 解码；若参数或返回原文乱码，丢弃该结果并修正编码，不以乱码命中作证。不要把普通结构化/命令行 Unicode 参数先转成问号或重复编码。
+- 检查本次 JSON 中每一段原文，核对主语、关系、时序、篇章与范围。`cos` 和关键词命中只反映检索相关性，不是事实置信度。只有直接、上下文匹配的证据使当前原子置信度 **>60%**，才标为确认并进入依赖原子；否则留在当前原子，指出具体缺口。
+- 若置信度仍 ≤60%，只允许基于已见原文提出实质不同的查询，不要只换同义词或别名反复搜。整条传记问题最多 12 次检索；若已无新的有效角度、超出预算或语料无法检索，停止并明确标为证据不足。未找到不是“证明不存在”。
+- 已发现若干亲属候选不等于完整名单。多跳关系必须逐环确认；姓名只可来自用户问题或此前成功返回的传记原文。对“所有/完整”问题，只有明确的完整名册/数量或足以穷尽的来源才可称完整。
+
+## UTF-8 与证据保真
+
+脚本通过 UTF-8 编码输出 JSON。结构化工具/进程参数直接传原始 Unicode 中文；不经 Windows 当前代码页。如果自行发出直接 HTTP/程序 JSON 请求，按前述方法显式 UTF-8 编码、解码。不得改写原文冒充引文，亦不得把相似度当作事实依据。
+
+## 作答与引用
+
+只据实际返回的原文回答。注明返回中实际出现的书名及篇章；页码只有在原文结果/章节明确给出时才能引用，绝不编造页码。对矛盾记载并列展示，不自行调和；证据不足时列出确认部分与未确认环节。
+
+只要本次使用了传记检索，最终回答必须以 **“检索原文证据”** 为最后一节：按确认的原子逐条引用脚本实际返回的原文摘录，注明实际返回的书名、篇章/页码。没有页码就不造页码；未确认的原子不配造证据。未运行搜索时不暗示检索已完成，也不伪造本地引文。
+
+`Biographies-search` 是 Skill，不是工具；按本文件使用 LocalLLMTest 的 `exec` 调用本地传记脚本，不能把该命令说成 `history_search` 或 MyAgent 的 `RAG_search`。
