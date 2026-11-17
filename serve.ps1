@@ -2,7 +2,7 @@ param(
     [int]$Port = 18690,
     [string]$Model = '',
     [string]$Api = 'http://127.0.0.1:18181',
-    [int]$Nctx = 16384,
+    [int]$Nctx = 32000,
     [string]$VitCompute = ''
 )
 # Minimal local WebUI server for index.html.

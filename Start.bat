@@ -9,7 +9,7 @@ set "PRECISION=Q4_0"
 set "MODEL_ID=%MODEL_REPO%:%PRECISION%"
 if not defined API_PORT set "API_PORT=18181"
 if not defined WEB_PORT set "WEB_PORT=18690"
-set "NCTX=16384"
+set "NCTX=32000"
 rem Device for the vision encoder (mmproj). Must be a real ggml device name: HTP0 (share the text model's NPU session).
 rem Leave empty for GenieX's default (a 2nd NPU session HTP1), which hangs/crashes on image input in v0.9.1.
 set "VIT_COMPUTE=HTP0"

@@ -397,7 +397,7 @@ function setBusy(b) {
 // 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
 const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
 const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
-const CTX_L = () => (CFG.nctx || 16384);
+const CTX_L = () => (CFG.nctx || 32000);
 function estTokens(str) {
   if (!str) return 0;
   const cjk = (str.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g) || []).length;
