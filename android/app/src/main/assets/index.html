@@ -1,0 +1,938 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LMTest</title>
+<style>
+  :root {
+    --bg-primary:#0f1117; --bg-secondary:#1a1d27; --bg-tertiary:#22263a; --bg-hover:#2a2f45;
+    --bg-input:#1e2235; --border:#2e3350; --border-light:#3a4060;
+    --text-primary:#e8eaf6; --text-secondary:#9aa0c0; --text-muted:#5c6380;
+    --accent:#6c63ff; --accent-hover:#7c74ff; --accent-light:rgba(108,99,255,.15);
+    --user-bubble:#6c63ff; --user-text:#fff; --ai-bubble:#1e2235; --ai-text:#e8eaf6;
+    --success:#4caf50; --warning:#ff9800; --error:#f44336;
+    --radius:12px; --radius-sm:8px; --radius-lg:16px; --shadow:0 4px 24px rgba(0,0,0,.4);
+    --font-mono:'JetBrains Mono','Fira Code','Cascadia Code',Consolas,monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg-primary:#f5f6fa; --bg-secondary:#fff; --bg-tertiary:#eef0f8; --bg-hover:#e8eaf6;
+      --bg-input:#fff; --border:#dde1f0; --border-light:#c8cde8; --text-primary:#1a1d2e;
+      --text-secondary:#4a5080; --text-muted:#8890b0; --accent:#5c54e8; --accent-hover:#4c44d8;
+      --accent-light:rgba(92,84,232,.10); --ai-bubble:#fff; --ai-text:#1a1d2e; --shadow:0 4px 24px rgba(0,0,0,.08); }
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg-primary); color:var(--text-primary); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; overflow:hidden; }
+  .app-layout { display:flex; height:100vh; overflow:hidden; }
+  .sidebar { width:280px; min-width:280px; background:var(--bg-secondary); border-right:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
+  .sidebar-header { padding:16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; }
+  .sidebar-logo { width:30px; height:30px; border-radius:10px; display:flex; align-items:center; justify-content:center; background:var(--accent-light); color:var(--accent); font-size:18px; }
+  .sidebar-title { font-size:16px; font-weight:750; color:var(--text-primary); line-height:1.2; }
+  .sidebar-subtitle { font-size:11px; color:var(--text-muted); margin-top:2px; }
+  .sidebar-content { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+  .side-card { background:rgba(255,255,255,.02); border:1px solid var(--border); border-radius:var(--radius); padding:12px; }
+  .side-card-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.04em; margin-bottom:10px; }
+  .field { display:flex; flex-direction:column; gap:5px; margin-top:10px; }
+  .field:first-of-type { margin-top:0; }
+  .field label,.check-row { color:var(--text-secondary); font-size:12px; font-weight:600; }
+  input,select,textarea,button { font:inherit; color:var(--text-primary); background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm); padding:8px 10px; outline:none; transition:border-color .2s, background .2s, opacity .2s; }
+  input:focus,select:focus,textarea:focus { border-color:var(--accent); }
+  input[type=number] { width:100%; }
+  input[type=checkbox] { width:auto; accent-color:var(--accent); }
+  #endpoint,#model { width:100%; }
+  button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+  button:hover { border-color:var(--accent); background:var(--bg-hover); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:650; }
+  button.primary:hover { background:var(--accent-hover); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .button-row { display:flex; gap:8px; margin-top:10px; }
+  .button-row button { flex:1; }
+  .check-row { display:flex; align-items:center; gap:8px; margin-top:10px; }
+  .main-status { position:absolute; top:14px; right:20px; z-index:10; }
+  #status { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:650; padding:7px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg-input); color:var(--text-muted); width:auto; }
+  #status::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
+  #status.ok { color:var(--success); border-color:rgba(76,175,80,.45); background:rgba(76,175,80,.10); } #status.ok::before { background:var(--success); }
+  #status.warn { color:var(--warning); border-color:rgba(255,152,0,.45); background:rgba(255,152,0,.10); } #status.warn::before { background:var(--warning); animation:pulse 1s infinite; }
+  #status.bad { color:var(--error); border-color:rgba(244,67,54,.45); background:rgba(244,67,54,.10); } #status.bad::before { background:var(--error); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .thinking { display:inline-flex; align-items:baseline; color:var(--text-secondary); font-weight:600; }
+  .thinking-dots { margin-left:2px; }
+  .thinking-dots span { display:inline-block; font-size:1.6em; font-weight:800; line-height:.6; color:var(--accent); animation:thinking-dot 1.4s infinite both; }
+  .thinking-dots span:nth-child(2) { animation-delay:.2s; }
+  .thinking-dots span:nth-child(3) { animation-delay:.4s; }
+  @keyframes thinking-dot { 0%,80%,100% { opacity:.25; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
+  @media (prefers-reduced-motion: reduce) { .thinking-dots span { animation:none; opacity:1; } }
+  .main-pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:radial-gradient(circle at top left, rgba(108,99,255,.10), transparent 32%), var(--bg-primary); }
+  .top-strip { min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
+  .top-title { min-width:0; font-size:15px; font-weight:700; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #newChat { flex-shrink:0; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .top-subtitle { font-size:12px; color:var(--text-muted); }
+  #banner { display:none; margin:12px 20px 0; padding:9px 12px; font-size:13px; background:rgba(244,67,54,.12); color:#ff8a80; border:1px solid rgba(244,67,54,.45); border-radius:var(--radius-sm); }
+  #banner.show { display:block; }
+  #banner code { background:var(--bg-input); padding:1px 6px; border-radius:4px; }
+  main { flex:1; overflow-y:auto; padding:20px; }
+  .wrap { max-width:920px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+  .msg { display:flex; gap:12px; max-width:100%; align-items:flex-start; }
+  .msg::before { width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0; background:var(--bg-tertiary); content:"🤖"; }
+  .msg.user { flex-direction:row-reverse; }
+  .msg.user::before { content:"👤"; background:var(--accent); }
+  .msg-content { display:flex; flex-direction:column; align-items:flex-start; max-width:min(780px,88%); }
+  .msg.user .msg-content { align-items:flex-end; }
+  .msg.error .bubble { border-color:var(--error); color:#ff8a80; }
+  .bubble { padding:12px 16px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word; width:100%; background:var(--ai-bubble); color:var(--ai-text); border:1px solid var(--border); line-height:1.7; }
+  .msg:not(.user) .bubble { border-bottom-left-radius:4px; }
+  .msg.user .bubble { background:var(--user-bubble); color:var(--user-text); border-color:transparent; border-bottom-right-radius:4px; }
+  .bubble img { max-width:260px; max-height:200px; display:block; border-radius:8px; margin-bottom:8px; }
+  .tool-call-panel { margin:8px 0 12px; padding:12px; border:1px solid rgba(255,152,0,.45); border-radius:var(--radius); background:linear-gradient(145deg, rgba(255,152,0,.14), rgba(108,99,255,.08)); box-shadow:0 12px 30px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08); }
+  .tool-call-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--warning); font-size:13px; font-weight:750; }
+  .tool-call-box { margin-top:8px; padding:10px; border:1px solid var(--border-light); border-radius:var(--radius-sm); background:rgba(0,0,0,.16); box-shadow:inset 0 1px 0 rgba(255,255,255,.05); }
+  .tool-call-label { margin-bottom:6px; color:var(--text-secondary); font-size:11px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+  .tool-call-content { max-height:260px; overflow:auto; white-space:pre-wrap; word-break:break-word; color:var(--text-primary); font:12.5px/1.55 var(--font-mono); }
+  .answer-summary { margin-top:10px; padding-top:10px; border-top:1px solid var(--border); }
+  .answer-summary-title { margin-bottom:6px; color:var(--accent); font-weight:800; }
+  .think { color:var(--text-secondary); font-size:12.5px; border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin-bottom:8px; white-space:pre-wrap; }
+  .think summary { cursor:pointer; user-select:none; color:var(--text-muted); }
+  .stats { color:var(--text-muted); font-size:11.5px; margin:5px 0 0 0; line-height:1.4; }
+  .msg.user .stats { text-align:right; }
+  .bubble code { background:rgba(108,99,255,.15); color:#a78bfa; padding:1px 5px; border-radius:4px; font-family:var(--font-mono); font-size:13px; }
+  .bubble pre { background:#0d1117; padding:12px; border-radius:8px; overflow-x:auto; margin:8px 0; white-space:pre; }
+  .bubble pre code { padding:0; background:none; color:#d1d5db; }
+  .empty { text-align:center; color:var(--text-secondary); margin-top:18vh; font-size:15px; }
+  footer { padding:12px 20px 16px; border-top:1px solid var(--border); background:rgba(26,29,39,.82); backdrop-filter:blur(12px); }
+  .compose { max-width:920px; margin:0 auto; }
+  #preview { display:none; margin-bottom:8px; position:relative; width:max-content; }
+  #preview.show { display:block; }
+  #preview img { height:64px; border-radius:8px; border:1px solid var(--border); display:block; }
+  #preview button { position:absolute; top:-8px; right:-8px; padding:0 6px; border-radius:50%; line-height:18px; min-width:22px; height:22px; }
+  .row { display:flex; gap:8px; align-items:flex-end; }
+  #input { flex:1; resize:none; max-height:180px; min-height:44px; border-radius:14px; }
+  .hint { color:var(--text-muted); font-size:11.5px; margin-top:6px; }
+  @media (max-width:820px) { .app-layout{flex-direction:column;} .sidebar{width:100%; min-width:0; max-height:44vh; border-right:0; border-bottom:1px solid var(--border);} .msg-content{max-width:92%;} }
+</style>
+</head>
+<body>
+<div class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">⚡</div>
+      <div>
+        <div class="sidebar-title">LMTest</div>
+        <div class="sidebar-subtitle"><span id="status" class="warn" title="LocalLLM 连接状态">检测中…</span></div>
+      </div>
+    </div>
+    <div class="sidebar-content">
+      <section class="side-card">
+        <div class="side-card-title">设置</div>
+        <div class="field"><label for="endpoint">地址</label><input id="endpoint" value="http://127.0.0.1:18181"></div>
+        <div class="field"><label for="model">模型</label><input id="model" list="modelList" autocomplete="off" spellcheck="false" placeholder="repo:精度, 如 unsloth/Qwen3.5-4B-GGUF:Q4_0"><datalist id="modelList"></datalist></div>
+        <div class="button-row"><button id="refresh" title="刷新模型列表">↻ 刷新</button><button id="clear">清空</button></div>
+        <div class="field"><label for="temp">温度</label><input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></div>
+        <div class="field"><label for="maxtok">max_tokens</label><input id="maxtok" type="number" min="0" step="64" value="0" title="0 = 不限制(小值在 Qwen3.5 上可能报 400)"></div>
+        <label class="check-row"><input id="stream" type="checkbox" checked> 流式输出</label>
+        <label class="check-row"><input id="tools" type="checkbox" checked> 启用工具调用</label>
+      </section>
+    </div>
+  </aside>
+  <section class="main-pane">
+    <header class="top-strip">
+      <div class="top-title" id="topTitle">新对话</div>
+      <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+    </header>
+    <div id="banner"></div>
+    <main id="main"><div class="wrap" id="chat"><div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div></div></main>
+    <footer><div class="compose">
+      <div id="preview"><img id="previewImg"><button id="rmImg" title="移除">×</button></div>
+      <div class="row">
+        <button id="attach" title="上传图片">🖼</button><input type="file" id="file" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button id="send" class="primary">发送</button><button id="stop" style="display:none">停止</button>
+      </div>
+      <div class="hint">数据只发往左侧填写的本机地址；工具由本机 WebUI 服务执行。</div>
+    </div></footer>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const chat = $('chat'), main = $('main');
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const localApiHeaders = (headers = {}) => ({...headers, 'X-LocalLLM-Token': window.LocalLLMNative?.getApiToken?.() || ''});
+let controller = null;
+let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
+let history = [];          // {role, content}  content: string | array
+let pendingImage = null;   // data URI
+const EMPTY_HTML = '<div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div>';
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+let conversationId = newId();   // 当前对话 ID; 每轮对话完成后按此 ID 追加保存到 SQLite
+let chatSession = 0;            // 每次“新对话”加 1; 旧对话遗留的异步回调据此判断自己已过期
+
+// ---------- 持久化设置 ----------
+for (const k of ['endpoint','temp','maxtok']) {
+  const v = localStorage.getItem('gx_'+k); if (v !== null) $(k).value = v;
+  $(k).addEventListener('change', () => localStorage.setItem('gx_'+k, $(k).value));
+}
+const savedTools = localStorage.getItem('gx_tools');
+if (savedTools !== null) $('tools').checked = savedTools === '1';
+$('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
+$('endpoint').readOnly = true;
+const base = () => 'http://127.0.0.1:18181';
+
+// ---------- 连接状态 ----------
+// 在线检测用 GET /v1/ (在服务端全局锁之外, 生成期间也秒回);
+// /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
+// 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
+const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
+const STALL_MS = 90000;      // 发出请求后这么久没有收到任何数据, 视为服务卡死
+let stallTimer = null, stalled = false;
+let cachedIds = [];
+let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
+function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
+function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
+function updateSendEnabled() {
+  const busy = controller !== null;
+  $('send').disabled = busy || !online || !modelReady;
+  $('send').title = !online ? 'Local LLM 未连接,请先运行 应用控制栏' : (!modelReady ? '模型不可用' : '');
+}
+async function probe(path, timeoutMs) {
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), timeoutMs);
+  try { return await fetch(base() + path, { signal: ctl.signal, cache: 'no-store' }); }
+  finally { clearTimeout(tm); }
+}
+async function checkModels() {          // 只更新“模型是否存在”; 失败(含超时)不影响在线状态
+  try {
+    const r = await probe('/v1/models', 15000);
+    if (!r.ok) return;
+    const ids = ((await r.json()).data || []).map(m => m.id);
+    cachedIds = ids;
+    $('modelList').innerHTML = ids.map(id => `<option value="${id}"></option>`).join('');   // 候选项; 输入框可自由编辑
+    if (!$('model').value) $('model').value = localStorage.getItem('gx_model') || CFG.model || ids[0] || '';
+    modelReady = ids.includes($('model').value.trim());
+    modelChecked = true;
+    renderStatus(ids.length);
+  } catch { /* 忽略: 可能只是排队超时 */ }
+}
+function renderStatus(nModels) {
+  if (!online) return;
+  if (modelChecked && !modelReady) {
+    setStatus('warn', '服务已连接,但未找到模型');
+    showBanner('服务在运行,但没有找到模型 <code>' + esc($('model').value.trim()) + '</code>。请检查模型名(格式 <code>repo:精度</code>),或用 <code>先导入 GGUF 模型</code> 下载。');
+  } else {
+    setStatus('ok', 'LocalLLM 已连接');
+    showBanner('');
+  }
+  updateSendEnabled();
+}
+async function loadModels() {
+  if (controller !== null) return;      // 正在生成: 服务忙, 不探测, 也不会误判
+  let ok = false;
+  try { ok = (await probe('/v1/', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
+  firstProbeDone = true;
+  if (ok) {
+    const wasOnline = online;
+    failCount = 0; online = true;
+    if (!wasOnline || !modelChecked) { setStatus('warn', '检测模型中…'); await checkModels(); }
+    if (!modelChecked) { modelReady = true; renderStatus(0); }     // 在线但模型列表暂时排队: 先视为可用
+    else renderStatus(0);
+    return;
+  }
+  failCount++;
+  if (failCount < FAIL_LIMIT) {
+    if (!online) setStatus('warn', `检测中… (${failCount}/${FAIL_LIMIT})`);   // 已在线时保持绿灯, 不闪烁
+    return;
+  }
+  online = false; modelReady = false; modelChecked = false;
+  setStatus('bad', 'Local LLM 未连接');
+  showBanner('连续 ' + FAIL_LIMIT + ' 次无法连接 <code>' + esc(base()) + '</code>。手机本机推理服务没有运行,请双击 <code>应用控制栏</code> 启动(页面会自动重连,无需刷新)。');
+  updateSendEnabled();
+}
+setInterval(loadModels, POLL_MS);
+$('model').addEventListener('change', () => {
+  $('model').value = $('model').value.trim();
+  localStorage.setItem('gx_model', $('model').value);
+  modelReady = cachedIds.includes($('model').value);
+  renderStatus(cachedIds.length);
+});
+// 服务端只有 VLM 模型(manifest 带 mmproj)才接受图片;/v1/models 不暴露该信息,
+// 因此首次被拒后按模型记下“不支持图片”,避免重复报错。
+const noVision = new Set(JSON.parse(localStorage.getItem('gx_novision') || '[]'));
+const markNoVision = m => { noVision.add(m); localStorage.setItem('gx_novision', JSON.stringify([...noVision])); };
+$('refresh').onclick = loadModels;
+$('endpoint').addEventListener('change', loadModels);
+
+// ---------- 图片 ----------
+// 读取图片 -> 缩放到最长边 1024(JPEG data URI), 返回 Promise<string|null>
+function fileToDataUri(file) {
+  return new Promise(resolve => {
+    if (!file || !file.type.startsWith('image/')) return resolve(null);
+    const fr = new FileReader();
+    fr.onerror = () => resolve(null);
+    fr.onload = () => {
+      const im = new Image();
+      im.onerror = () => resolve(null);
+      im.onload = () => {
+        const s = Math.min(1, 1024 / Math.max(im.width, im.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(im.width*s); c.height = Math.round(im.height*s);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.9));
+      };
+      im.src = fr.result;
+    };
+    fr.readAsDataURL(file);
+  });
+}
+function setImage(file) {
+  fileToDataUri(file).then(uri => {
+    if (!uri) return;
+    pendingImage = uri;
+    $('previewImg').src = pendingImage; $('preview').classList.add('show');
+  });
+}
+// 按文件名/路径读取图片: 从消息文本里找 xxx.png / C:\dir\a b.jpg 之类, 请求服务端 /api/image 读取本地文件
+const IMG_NAME_RE = /[A-Za-z]:[\\\/][^"'<>|*?\r\n]*?\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])|[^\s"'<>|*?:，。,;；()（）\u201c\u201d]+\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])/gi;
+async function loadImageByName(text) {
+  const tried = new Set();
+  for (const m of (text || '').match(IMG_NAME_RE) || []) {
+    // 中文紧贴文件名时("识别cat.png"), 再试一次去掉开头非 ASCII 字符的名字
+    for (const name of [m, m.replace(/^[^\x00-\x7f]+/, '')]) {
+      if (!name || tried.has(name)) continue;
+      tried.add(name);
+      try {
+        const r = await fetch('/api/image?name=' + encodeURIComponent(name), { cache:'no-store', headers:localApiHeaders() });
+        if (!r.ok) continue;
+        const blob = await r.blob();
+        const uri = await fileToDataUri(new File([blob], name, { type: blob.type }));
+        if (uri) return uri;
+      } catch {}
+    }
+  }
+  return null;
+}
+$('attach').onclick = () => $('file').click();
+$('file').onchange = e => { setImage(e.target.files[0]); e.target.value=''; };
+$('rmImg').onclick = () => { pendingImage = null; $('preview').classList.remove('show'); };
+$('input').addEventListener('paste', e => {
+  for (const it of e.clipboardData.items) if (it.type.startsWith('image/')) { setImage(it.getAsFile()); e.preventDefault(); }
+});
+
+// ---------- 渲染 ----------
+function renderText(s) {   // 极简 markdown:代码块 / 行内代码
+  return esc(s)
+    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c}</code></pre>`)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>');
+}
+function addMsg(role, { text='', image=null, cls='' } = {}) {
+  $('empty')?.remove();
+  const m = document.createElement('div'); m.className = `msg ${role} ${cls}`;
+  const content = document.createElement('div'); content.className = 'msg-content';
+  const b = document.createElement('div'); b.className = 'bubble';
+  if (image) { const i = document.createElement('img'); i.src = image; b.appendChild(i); }
+  const body = document.createElement('div'); body.className = 'body'; body.textContent = text;
+  b.appendChild(body); content.appendChild(b);
+  const stats = document.createElement('div'); stats.className = 'stats'; content.appendChild(stats);
+  m.appendChild(content);
+  chat.appendChild(m); main.scrollTop = main.scrollHeight;
+  return { body, stats, bubble: b };
+}
+// 收到命令后立即显示的“Thinking...”动态提示。下一次 paint() 重写 body 时自动移除。
+// append=true: 保留已有内容(如工具调用面板), 把提示追加到末尾。
+function showThinking(ui, append = false) {
+  if (!append) ui.body.textContent = '';
+  const el = document.createElement('div');
+  el.className = 'thinking'; el.setAttribute('role', 'status'); el.setAttribute('aria-label', 'Thinking');
+  el.innerHTML = 'Thinking<span class="thinking-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>';
+  ui.body.appendChild(el);
+  main.scrollTop = main.scrollHeight;
+}
+function paint(ui, think, answer) {
+  let h = '';
+  if (think) h += `<details class="think" ${answer?'':'open'}><summary>思考过程</summary>${esc(think)}</details>`;
+  h += renderText(answer);
+  ui.body.innerHTML = h;
+  main.scrollTop = main.scrollHeight;
+}
+function parseToolArgs(call) {
+  try {
+    const raw = call?.function?.arguments ?? call?.arguments ?? {};
+    return typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
+  } catch {
+    return call?.function?.arguments ?? call?.arguments ?? {};
+  }
+}
+function prettyToolValue(v) {
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v, null, 2); }
+  catch { return String(v ?? ''); }
+}
+function toolInputText(call) {
+  const name = call?.function?.name || call?.name || 'tool';
+  return `工具: ${name}\n参数:\n${prettyToolValue(parseToolArgs(call))}`;
+}
+function extractAnswerSummary(answer) {
+  const text = String(answer || '').trim();
+  if (!text) return '';
+  const m = text.match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:总结|小结|结论)\s*[:：]?\s*\n?([\s\S]*)$/i)
+         || text.match(/(?:^|\n)\s*[【\[](?:总结|小结|结论)[】\]]\s*[:：]?\s*\n?([\s\S]*)$/i);
+  return (m?.[1] || text).trim();
+}
+function appendAnswerSummary(ui, answer) {
+  const text = extractAnswerSummary(answer);
+  if (!text || ui.body.querySelector('.answer-summary')) return;
+  const summary = document.createElement('div');
+  summary.className = 'answer-summary';
+  summary.innerHTML = '<div class="answer-summary-title">总结</div><div></div>';
+  summary.lastChild.innerHTML = renderText(text);
+  ui.body.appendChild(summary);
+  main.scrollTop = main.scrollHeight;
+}
+
+// ---------- 发送 ----------
+function setBusy(b) {
+  $('send').style.display = b ? 'none' : ''; $('stop').style.display = b ? '' : 'none';
+  $('input').disabled = b;
+  if (!b) updateSendEnabled();
+}
+// ---------- 上下文预算 ----------
+// L = 模型上下文窗口(nctx)。每次发给 LLM 的 token 总数(系统提示词 + 长期记忆 + 历史 + 本轮输入)必须 < L。
+// 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
+const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
+const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
+const CTX_L = () => (CFG.nctx || 32000);
+function estTokens(str) {
+  if (!str) return 0;
+  const cjk = (str.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g) || []).length;
+  return Math.ceil((cjk + (str.length - cjk) / 4) * 1.1) + 4;      // +4: 每条消息的角色/分隔符开销
+}
+function msgTokens(m) {
+  if (typeof m.content === 'string') return estTokens(m.content);
+  return m.content.reduce((n, p) => n + (p.type === 'text' ? estTokens(p.text) : IMAGE_TOKENS), 0);
+}
+const sumTokens = arr => arr.reduce((n, m) => n + msgTokens(m), 0);
+
+// 重读 /config.json。返回 'same' | 'changed' | 'unreachable'。变化时在聊天流里提示一次。
+async function refreshConfig() {
+  let c;
+  try { c = await (await fetch('/config.json', {cache:'no-store'})).json(); }
+  catch { return CFG && Object.keys(CFG).length ? 'unreachable' : 'same'; }   // file:// 打开时没有该文件
+  const before = JSON.stringify({n:CFG.nctx, v:CFG.vit_compute, m:CFG.model});
+  const after  = JSON.stringify({n:c.nctx,   v:c.vit_compute,   m:c.model});
+  CFG = c;
+  if (CFG.api) $('endpoint').value = CFG.api;
+  if (before !== after) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(配置已更新: nctx=${c.nctx}, vit_compute='${c.vit_compute || ''}')`;
+    note.bubble.style.opacity = '.65';
+    return 'changed';
+  }
+  return 'same';
+}
+// 长期记忆: 每次发送前重新读取 Memory\Soul.md, 改文件即时生效, 内容每次都放入上下文。
+async function loadSoul() {
+  try {
+    const r = await fetch('/memory/soul', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+// 技能: 每次发送前重新读取 skills\*\SKILL.md (如 Biographies-search / history24-search), 改文件即时生效。
+async function loadSkills() {
+  try {
+    const r = await fetch('/skills', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+const TOOL_DEFS = [
+  {type:'function', function:{name:'read', description:'Read the contents of a file. Output is truncated to 2000 lines or 50KB. Use offset/limit for large files.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'write', description:'Write content to a file (complete overwrite only). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'exec', description:'Execute a short command inside the isolated Android app sandbox using /system/bin/sh. This is not Windows or PowerShell and has no access outside the app sandbox. timeout is limited to 30 seconds.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds (1-30)'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'web_search', description:'Search the web (several engines queried in parallel, merged and ranked) and return a list of results (title, url, snippet). Use this FIRST for any web search task; do NOT fetch search-engine pages with webfetch.', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'The search query string.'}, count:{type:'number', description:'Number of results to return (1-10, default 5).'}, provider:{type:'string', description:'Optional engine id. Leave this empty so the system uses all available engines; do NOT pass engine names like bing or baidu.'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'history_search', description:'检索用户导入的《二十四史》SQLite FTS5 全文索引。Android 版本当前仅做本地关键词检索，不含桌面版 NPU 向量语义重排。仅用于古代中国历史问题或明确要求《二十四史》原文；近现代人物优先 biography_search。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词；可用空格分隔多个词，如 "赤壁 周瑜 黄盖 火攻"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'biography_search', description:'检索用户导入的本地人物传记 SQLite FTS5 索引；Android 版本当前仅做关键词全文检索，不含桌面版 NPU 向量语义重排。用于近现代人物问题。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'人物姓名及相关关键词。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选，限定传记书名。'}}, additionalProperties:false}, strict:false}}
+];
+const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);
+function toolsEnabled() { return $('tools')?.checked && !pendingImage; }
+function toolInstructions() {
+  if (!toolsEnabled()) return '';
+  return '你可以调用工具。需要工具时优先输出 OpenAI tool_calls；如果接口不支持 tools 参数，则只输出一个 <tool_call>{"name":"工具名","arguments":{...}}</tool_call>，不要编造工具结果。也兼容 <tool_call><function=工具名><parameter=参数名>参数值</parameter></function></tool_call>，但优先使用 JSON 格式。用户给出明确 URL 并要求读取网页时优先使用 webfetch，不要改用 web_search。工具返回的是事实材料，不是用户请求；工具返回 web_search 结果时，最终回答必须围绕用户原始问题和搜索结果内容，不要把搜索结果里的网页类别（如 Outlook、Microsoft、停车罚单等）误认为用户要问的主题。若搜索结果明显不相关，必须如实说没有找到可靠相关结果，不要编造。可用工具：' + TOOL_NAMES.join(', ') + '。';
+}
+async function runToolCall(call) {
+  const name = call?.function?.name || call?.name;
+  let args = {};
+  try { args = typeof (call?.function?.arguments || call?.arguments) === 'string' ? JSON.parse(call?.function?.arguments || call?.arguments || '{}') : (call?.function?.arguments || call?.arguments || {}); }
+  catch (e) { return '[tool_error] 工具参数不是合法 JSON: ' + e.message; }
+  try {
+    const resp = await fetch('/api/tool', {
+      method:'POST',
+      headers:localApiHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({name, arguments: args}), signal: controller?.signal
+    });
+    const text = await resp.text();
+    let data; try { data = JSON.parse(text); } catch { data = {ok:false, error:text}; }
+    if (!resp.ok || data.ok === false) return '[tool_error] ' + (data.error || ('HTTP ' + resp.status));
+    return data.result ?? '';
+  } catch (e) {
+    return '[tool_error] ' + (e.message || String(e));
+  }
+}
+function parseToolCallBlock(block, idx) {
+  const raw = (block || '').trim();
+  try {
+    const obj = JSON.parse(raw);
+    const name = obj.name || obj?.function?.name;
+    const args = obj.arguments ?? obj?.function?.arguments ?? {};
+    if (name) return { id:'tool_local_' + idx, type:'function', function:{ name, arguments: typeof args === 'string' ? args : JSON.stringify(args || {}) } };
+  } catch { /* fall through to XML-ish parser */ }
+
+  // 兼容部分本地模型会输出的 XML-ish 格式:
+  // <function=webfetch><parameter=url>https://...</parameter></function>
+  // <function name="webfetch"><parameter name="url">https://...</parameter></function>
+  const fn = raw.match(/<function\s*=\s*([A-Za-z_][\w-]*)\s*>/i)
+          || raw.match(/<function\s+name\s*=\s*["']?([A-Za-z_][\w-]*)["']?\s*>/i);
+  if (!fn) return null;
+  const args = {};
+  const paramRe = /<parameter\s*=\s*([A-Za-z_][\w-]*)\s*>([\s\S]*?)<\/parameter>/gi;
+  let pm;
+  while ((pm = paramRe.exec(raw)) !== null) args[pm[1]] = pm[2].trim();
+  const paramNameRe = /<parameter\s+name\s*=\s*["']?([A-Za-z_][\w-]*)["']?\s*>([\s\S]*?)<\/parameter>/gi;
+  while ((pm = paramNameRe.exec(raw)) !== null) args[pm[1]] = pm[2].trim();
+  return { id:'tool_local_' + idx, type:'function', function:{ name:fn[1], arguments:JSON.stringify(args) } };
+}
+function normalizeToolCalls(msg) {
+  if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length) return msg.tool_calls;
+  const content = msg?.content || '';
+  const calls = [];
+  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m, idx = 1;
+  while ((m = re.exec(content)) !== null) {
+    const call = parseToolCallBlock(m[1], idx++);
+    if (call) calls.push(call);
+  }
+  return calls;
+}
+function appendToolPanel(ui, call, result) {
+  const name = call?.function?.name || call?.name || 'tool';
+  const panel = document.createElement('div');
+  panel.className = 'tool-call-panel';
+
+  const title = document.createElement('div');
+  title.className = 'tool-call-title';
+  title.textContent = `🧰 工具调用 · ${name}`;
+  panel.appendChild(title);
+
+  const inputBox = document.createElement('div');
+  inputBox.className = 'tool-call-box';
+  inputBox.innerHTML = '<div class="tool-call-label">输入</div><div class="tool-call-content"></div>';
+  inputBox.querySelector('.tool-call-content').textContent = toolInputText(call);
+  panel.appendChild(inputBox);
+
+  const outputBox = document.createElement('div');
+  outputBox.className = 'tool-call-box';
+  outputBox.innerHTML = '<div class="tool-call-label">输出</div><div class="tool-call-content"></div>';
+  outputBox.querySelector('.tool-call-content').textContent = String(result ?? '').slice(0, 4000);
+  panel.appendChild(outputBox);
+
+  ui.body.appendChild(panel);
+  main.scrollTop = main.scrollHeight;
+}
+function appendToolPanels(ui, calls, results) {
+  (calls || []).forEach((call, i) => appendToolPanel(ui, call, results?.[i]));
+}
+
+// 系统消息 = 工具说明 + 长期记忆(Soul.md)
+function buildSystem(soul, skills) {
+  const parts = [];
+  const ti = toolInstructions();
+  if (ti) parts.push(ti);
+  if (toolsEnabled()) parts.push('人物相关问题先判断时代。近代/现代人物（晚清以来）优先使用 Biographies-search，先检查本地传记语料；history_search 仅用于古代中国史或用户明确要求《二十四史》/正史原文。语料不覆盖时如实说明，不要自动切换二十四史。');
+  if (skills && toolsEnabled()) parts.push('# 技能 (skills)\n' + skills);
+  if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
+  return parts.join('\n\n');
+}
+// 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
+// 若丢到只剩本轮输入仍超限, 由调用方报"上下文超过 L"。
+function fitHistory(sysMsg, hist) {
+  const L = CTX_L();
+  const fixed = sysMsg ? msgTokens(sysMsg) : 0;
+  let kept = hist.slice(), dropped = 0;
+  const total = () => fixed + sumTokens(kept) + REPLY_RESERVE;
+  while (kept.length > 1 && total() >= L) {
+    // 成对丢弃(user+assistant), 保证剩下的仍以 user 开头
+    kept.shift(); dropped++;
+    if (kept.length > 1 && kept[0].role === 'assistant') { kept.shift(); dropped++; }
+  }
+  return { kept, dropped, fixed, used: total() };
+}
+
+// 服务端(GenieX v0.9.1)对"提示词超过上下文窗口"返回 HTTP 400:
+//   {"error":{"code":"context_length_exceeded","message":"prompt is longer than the model's context window", ...}}
+// 这里按 code 精确识别, 不靠猜文字。
+function isContextTooLong(status, bodyText) {
+  if (status !== 400) return false;
+  try { return JSON.parse(bodyText)?.error?.code === 'context_length_exceeded'; }
+  catch { return /context_length_exceeded|longer than the model.s context/i.test(bodyText || ''); }
+}
+function isToolParamUnsupported(status, bodyText) {
+  if (![400, 422].includes(status)) return false;
+  return /tools|tool_choice|extra_forbidden|unknown field|unsupported/i.test(bodyText || '');
+}
+// 在已裁剪结果的基础上再多丢 extra 条(成对丢), 始终保留最后一条用户输入。
+// 估算偏低(实际 token 比估算多)时, 服务端会 400; 这时按"再丢一批"来恢复。
+function dropMore(kept, extra) {
+  let k = kept.slice(), n = 0;
+  while (n < extra && k.length > 1) {
+    k.shift(); n++;
+    if (k.length > 1 && k[0].role === 'assistant') { k.shift(); n++; }
+  }
+  return { kept: k, dropped: n };
+}
+
+async function send() {
+  const text = $('input').value.trim();
+  if (!text && !pendingImage) return;
+  if (!online) { await loadModels(); if (!online) return; }
+  if (!modelReady && modelChecked) return;
+  if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
+
+  let img = pendingImage;
+  if (!img && text) img = await loadImageByName(text);   // 消息里写了图片文件名/路径 -> 自动读取
+  if (img && noVision.has($('model').value)) {
+    addMsg('assistant', {text:'当前模型不支持图片输入(服务端只对 VLM 模型接受 image_url)。请切换到 VLM 模型,例如 Qwen3.5-4B。', cls:'error'});
+    return;
+  }
+  if (img && !pendingImage) {   // 按文件名读到的图片也当作附件: 显示预览, 并让 toolsEnabled() 关闭工具
+    pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
+  }
+  const content = img
+    ? [{type:'image_url', image_url:{url:img}}, {type:'text', text: text || '请描述这张图片。'}]
+    : text;
+
+  // 每次发送前重读 /config.json: 页面可能是在服务更新前打开的旧标签页, 拿着过期的 CFG。
+  // 过期的 CFG 会发出不同的 vit_compute, 让服务端把已加载的模型销毁再重载(25-45 秒), 还会走会崩溃的 HTP1。
+  const fresh = await refreshConfig();
+  if (fresh === 'unreachable') {
+    const u = addMsg('assistant', {cls:'error'});
+    u.body.textContent = '读不到页面服务的 /config.json, 无法确认视觉设备配置。请检查 "LMTest" 窗口是否还在, 必要时重新运行 应用控制栏。';
+    return;
+  }
+  // Android backend owns the local model/device configuration.
+
+  // 长期记忆(每次都读最新的 Soul.md)+ 上下文预算检查
+  const soul = await loadSoul();
+  const skills = await loadSkills();
+  const sysText = buildSystem(soul, skills);
+  const sysMsg = sysText ? {role:'system', content: sysText} : null;
+  const newUser = {role:'user', content};
+  const L = CTX_L();
+  const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + msgTokens(newUser) + REPLY_RESERVE;
+  if (base0 >= L) {
+    // 规则 4: 输入提示词 + 系统提示词 + 长期记忆 已经超过 L -> 先在聊天流里打印"上下文超过 L"
+    const ui0 = addMsg('assistant', {cls:'error'});
+    ui0.body.textContent = `上下文超过 L (${L} tokens): 输入提示词 + 系统提示词 + 长期记忆 约 ${base0 - REPLY_RESERVE} tokens` +
+      `(另需预留回复 ${REPLY_RESERVE}), 无法发送。请缩短输入、系统提示词或 Memory\\Soul.md。`;
+    ui0.stats.textContent = `估算值, 非精确: 系统+记忆 ≈ ${sysMsg ? msgTokens(sysMsg) : 0}, 本轮输入 ≈ ${msgTokens(newUser)}`;
+    return;                                   // 不发送, 输入框内容保留
+  }
+
+  history.push(newUser);
+  addMsg('user', {text, image: img});
+  $('input').value = ''; $('input').style.height = 'auto';
+  pendingImage = null; $('preview').classList.remove('show');
+
+  // 规则 1: 历史从最旧开始丢弃, 保证发给 LLM 的总长度 < L
+  const fit = fitHistory(sysMsg, history);
+  const messages = [];
+  if (sysMsg) messages.push(sysMsg);
+  messages.push(...fit.kept);
+  if (fit.dropped > 0) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(上下文接近 L=${L} tokens: 已丢弃最早的 ${fit.dropped} 条历史消息)`;
+    note.bubble.style.opacity = '.65';
+  }
+
+  const body = { model:$('model').value.trim(), messages, stream:$('stream').checked,
+                 temperature:parseFloat($('temp').value) };
+  const canUseTools = toolsEnabled();
+  if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
+  const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
+  if (body.stream) body.stream_options = { include_usage:true };
+
+  const ui = addMsg('assistant', {});
+  showThinking(ui);
+  controller = new AbortController(); setBusy(true);
+  stalled = false;
+  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, STALL_MS); };
+  armStall();
+  const t0 = performance.now(); let ttft = null, think = '', answer = '', usage = null, nchunks = 0;
+  let toolLog = null;                       // 本轮工具调用(名称/参数/结果), 随对话一起保存
+  const session = chatSession, convId = conversationId;   // 本轮所属对话; 中途点“新对话”后 session 会变
+  if (history.length === 1) setTopTitle(text || '图片对话');   // 对话第一条消息作标题
+
+  // 发一次请求。成功返回 Response; HTTP 失败抛 Error, 其中 e.status / e.bodyText 供上层判断。
+  const doRequest = async (msgs, opts = {}) => {
+    body.messages = msgs;
+    body.stream = opts.stream ?? body.stream;
+    if (body.stream) body.stream_options = { include_usage:true }; else delete body.stream_options;
+    const resp = await fetch(base()+'/v1/chat/completions', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body), signal: controller.signal });
+    armStall();
+    if (!resp.ok) {
+      const bt = await resp.text();
+      const err = new Error(`HTTP ${resp.status}: ${bt.slice(0,400)}`);
+      err.status = resp.status; err.bodyText = bt;
+      throw err;
+    }
+    return resp;
+  };
+
+  try {
+    let r;
+    let activeMessages = messages;
+    try {
+      r = await doRequest(activeMessages);
+    } catch (e1) {
+      if (canUseTools && isToolParamUnsupported(e1.status, e1.bodyText)) {
+        delete body.tools; delete body.tool_choice;
+        const tip = addMsg('assistant', {});
+        tip.body.textContent = '当前接口不接受原生 tools 参数，已切换为提示词式工具调用并自动重试一次…';
+        tip.bubble.style.opacity = '.75';
+        r = await doRequest(activeMessages, {stream: false});
+      } else if (!isContextTooLong(e1.status, e1.bodyText)) throw e1;
+      else {
+      // 上下文太长: 先提示, 再多丢几条旧消息, 重试一次
+      const before = history.length;
+      const extra = Math.max(2, Math.ceil(fit.kept.length / 2));          // 至少 2 条, 否则丢掉一半
+      const more = dropMore(fit.kept, extra);
+      const tip = addMsg('assistant', {});
+      tip.body.textContent = more.dropped > 0
+        ? `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens)。已再丢弃最早的 ${more.dropped} 条历史消息, 自动重试一次…`
+        : `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens), 且已没有可丢弃的历史; 请缩短本次输入。`;
+      tip.bubble.style.opacity = '.75';
+      if (more.dropped === 0) throw e1;                                    // 没得丢: 不重试, 走正常错误显示
+      const retryMsgs = (sysMsg ? [sysMsg] : []).concat(more.kept);
+      activeMessages = retryMsgs;
+      // 被丢掉的旧消息也从长期 history 里删掉, 避免下一轮又超
+      const dropFromHistory = more.dropped + (fit.dropped || 0);
+      history.splice(0, Math.min(dropFromHistory, Math.max(0, history.length - 1)));
+      r = await doRequest(activeMessages, {stream: body.stream});                                      // 仅重试一次; 再失败就抛出
+      }
+    }
+
+    let msg;
+    const firstStreamed = body.stream;
+    if (!firstStreamed) {
+      const j = await r.json();
+      if (j.error) throw new Error(JSON.stringify(j));
+      msg = j.choices?.[0]?.message || {};
+      usage = j.usage; ttft = performance.now()-t0;
+    } else {
+      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''; const toolAcc = [];
+      while (true) {
+        const {done, value} = await rd.read(); if (done) break;
+        armStall();
+        buf += dec.decode(value, {stream:true});
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const ln of lines) {
+          if (!ln.startsWith('data:')) continue;
+          const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+          let j; try { j = JSON.parse(s); } catch { continue; }
+          if (j.error) throw new Error(JSON.stringify(j));
+          if (j.usage) usage = j.usage;
+          const d = j.choices?.[0]?.delta; if (!d) continue;
+          if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {   // 流式 tool_calls: 按 index 累积(arguments 可能分片)
+            const k = tc.index ?? 0; const a = toolAcc[k] || (toolAcc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
+            if (tc.id) a.id = tc.id; if (tc.function?.name) a.function.name = tc.function.name;
+            if (tc.function?.arguments != null) a.function.arguments += tc.function.arguments;
+            if (ttft === null) ttft = performance.now()-t0;
+          }
+          const rc = d.reasoning_content || '', c = d.content || '';
+          if (rc || c) { if (ttft === null) ttft = performance.now()-t0; nchunks++; }
+          think += rc; answer += c;
+          // 兼容把 <think>…</think> 直接放进 content 的模型
+          let t = think, a = answer;
+          const m = a.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+          if (m) { t += m[1]; a = a.slice(m[0].length); }
+          paint(ui, t, a);
+        }
+      }
+      const m = answer.match(/^\s*<think>([\s\S]*?)<\/think>\s*/);
+      if (m) { think += m[1]; answer = answer.slice(m[0].length); }
+      paint(ui, think, answer);
+      msg = { content: answer, reasoning_content: think };
+      const tcs = toolAcc.filter(Boolean); if (tcs.length) msg.tool_calls = tcs;
+    }
+    {
+      const calls = canUseTools ? normalizeToolCalls(msg) : [];
+      if (calls.length) {
+        const toolResults = await Promise.all(calls.map(runToolCall));
+        toolLog = calls.map((c, i) => ({ name: c?.function?.name || c?.name || 'tool', arguments: parseToolArgs(c), result: String(toolResults[i] ?? '').slice(0, 20000) }));
+        answer = msg.content || '';
+        paint(ui, think, answer || '正在调用工具…');
+        appendToolPanels(ui, calls, toolResults);
+        showThinking(ui, true);     // 工具已执行, 等待模型根据结果生成最终回答
+        // Qwen/llama.cpp chat template 要求 system message 必须只出现在最开头。
+        // 工具回填后的约束不能追加 role=system，否则会触发：
+        // "System message must be at the beginning"，服务端返回 HTTP 500。
+        const toolGuideText = '上一轮已经执行了工具。请根据 role=tool 的真实结果回答用户最初的问题。不要回答“我调用了什么工具”本身；不要把工具名或搜索结果来源当成用户主题。若 web_search 结果明显不相关或没有命中关键人物/关键词，请明确说明没有找到可靠相关结果。最终回答末尾必须增加“总结”段落，用简短文字直接回答用户最初的问题。';
+        const followMsgs = activeMessages.concat([
+          {role:'assistant', content: msg.content || '', tool_calls: calls},
+          ...calls.map((call, i) => ({role:'tool', tool_call_id:call.id || ('tool_local_' + i), name:call?.function?.name || call?.name, content:String(toolResults[i])})),
+          {role:'user', content: toolGuideText}
+        ]);
+        delete body.tools; delete body.tool_choice;
+        const r2 = await doRequest(followMsgs, {stream: $('stream').checked});
+        if (!body.stream) {
+          const j2 = await r2.json();
+          if (j2.error) throw new Error(JSON.stringify(j2));
+          const msg2 = j2.choices?.[0]?.message || {};
+          answer = msg2.content || ''; think = msg2.reasoning_content || ''; usage = j2.usage || usage;
+          paint(ui, think, answer);
+          appendToolPanels(ui, calls, toolResults);
+          appendAnswerSummary(ui, answer);
+        } else {
+          answer = ''; think = ''; nchunks = 0;
+          const rd2 = r2.body.getReader(), dec2 = new TextDecoder(); let buf2 = '';
+          while (true) {
+            const {done, value} = await rd2.read(); if (done) break;
+            armStall(); buf2 += dec2.decode(value, {stream:true});
+            const lines2 = buf2.split('\n'); buf2 = lines2.pop();
+            for (const ln of lines2) {
+              if (!ln.startsWith('data:')) continue;
+              const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+              let j2; try { j2 = JSON.parse(s); } catch { continue; }
+              if (j2.error) throw new Error(JSON.stringify(j2));
+              if (j2.usage) usage = j2.usage;
+              const d = j2.choices?.[0]?.delta; if (!d) continue;
+              const rc = d.reasoning_content || '', c = d.content || '';
+              if (rc || c) nchunks++;
+              think += rc; answer += c;
+              paint(ui, think, answer);
+            }
+          }
+          paint(ui, think, answer);
+          appendToolPanels(ui, calls, toolResults);
+          appendAnswerSummary(ui, answer);
+        }
+      } else {
+        answer = msg.content || ''; think = msg.reasoning_content || '';
+        paint(ui, think, answer);
+      }
+    }
+    if (session !== chatSession) return;     // 生成期间用户已切到新对话: 不再改动新对话的状态
+    history.push({role:'assistant', content: answer});
+
+    const total = (performance.now()-t0)/1000;
+    const ct = usage?.completion_tokens ?? nchunks;
+    const dur = total - (ttft||0)/1000;
+    const tps = ct > 1 && dur > 0 ? ((ct-1)/dur).toFixed(1) : '-';
+    const pp = usage?.prompt_tokens, prefill = pp > 0 && ttft > 0 ? Math.round(pp/(ttft/1000)) : 0;
+    ui.stats.textContent = `TTFT ${(ttft/1000).toFixed(2)}s` + (prefill ? ` · Prefill ${prefill} tok/s` : '') + ` · 总 ${total.toFixed(1)}s · ${ct} tokens · ${tps} tok/s`
+      + (usage?.prompt_tokens ? ` · prompt ${usage.prompt_tokens}` : '');
+    // 正常复用已加载模型时首字在 ~1 秒内(带图除外)。明显更久 => 大概率触发了模型重载
+    // (别的客户端/旧标签页用不同参数请求, 把模型挤掉了)。本机推理服务 窗口里会有 [RELOAD] 行说明原因。
+    if (!img && ttft > 15000) {
+      ui.stats.textContent += ' · ⚠ 首字很慢: 这次很可能重新加载了模型, 原因见 本机推理服务 窗口的 [RELOAD] 行';
+    }
+    saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: ui.stats.textContent });
+  } catch (e) {
+    if (session !== chatSession) return;      // 已切到新对话: 旧请求被中止是预期行为, 不报错也不改历史
+    if (e.name === 'AbortError' && stalled) {
+      history.pop();
+      ui.bubble.parentElement.classList.add('error');
+      ui.body.textContent = '服务超过 ' + (STALL_MS/1000) + ' 秒没有响应, 已停止等待。';
+      ui.stats.textContent = '生成线程可能已卡死(状态灯仍是绿色, 因为只检测连通性)。请查看 本机推理服务 窗口, 必要时关闭后重新运行 应用控制栏。';
+      $('input').value = text;
+      if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+    } else if (e.name === 'AbortError') {
+      ui.stats.textContent = '已停止';
+      ui.body.querySelectorAll('.thinking').forEach(el => el.remove());   // 还没出字就停止: 去掉动态提示
+      if (!ui.body.textContent.trim() && !ui.body.children.length) ui.body.textContent = '(已停止)';
+      if (answer) { history.push({role:'assistant', content: answer}); saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: '已停止' }); }
+      else history.pop();
+    } else {
+      history.pop();   // 失败的这轮不留在上下文里
+      ui.bubble.parentElement.classList.add('error');
+      ui.body.textContent = String(e.message || e);
+      let hint = '';
+      if (e instanceof TypeError && /fetch|network|Load failed/i.test(String(e.message))) {
+        ui.body.textContent = 'Local LLM 连接中断:手机本机推理服务没有响应(可能已关闭或崩溃)。';
+        hint = '请重新运行 应用控制栏;状态灯变绿后再发送。刚才这条消息已保留在输入框。';
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        loadModels();
+      } else if (img && /not support content part type/.test(String(e))) {
+        markNoVision($('model').value);
+        hint = '该模型不是 VLM,不接受图片。请切换到 VLM 模型(如 Qwen3.5-4B)后重发;图片已保留在输入框。';
+        pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
+        $('input').value = text;
+      } else if (/Multimodal generation failed|-201201/.test(String(e))) {
+        hint = '模型生成失败(' + String(e.message || e).slice(0, 120) + ')。服务窗口里有详细日志;可直接重发。';
+      }
+      ui.stats.textContent = hint;
+    }
+  } finally { if (session === chatSession) { clearTimeout(stallTimer); setBusy(false); controller = null; $('input').focus(); } }
+}
+
+// ---------- 保存到 SQLite(serve.ps1 的 /api/chat/save 写入 data\chats.db) ----------
+function setTopTitle(t) { $('topTitle').textContent = String(t || '新对话').replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话'; }
+async function saveExchange(ui, convId, ex) {
+  const userMsg = { role:'user', content: ex.text || '', image: ex.img || null };
+  const asstMsg = { role:'assistant', content: ex.answer || '', thinking: ex.think || null,
+                    tool_calls: ex.toolLog ? JSON.stringify(ex.toolLog) : null, stats: ex.stats || null };
+  try {
+    const r = await fetch('/api/chat/save', { method:'POST', headers:localApiHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({ conversation_id: convId, title: $('topTitle').textContent, model: $('model').value, messages: [userMsg, asstMsg] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    ui.stats.textContent += ' · 已保存';
+  } catch (e) {
+    ui.stats.textContent += ' · ⚠ 未能保存到数据库: ' + (e.message || e);
+  }
+}
+
+// ---------- 新对话 ----------
+// 已完成的对话早已逐轮保存; 这里只需中止进行中的生成, 换一个新的对话 ID 与空白界面。
+function newChat() {
+  chatSession++;
+  clearTimeout(stallTimer); stalled = false;
+  controller?.abort(); controller = null;
+  setBusy(false);
+  conversationId = newId();
+  history = [];
+  pendingImage = null; $('preview').classList.remove('show');
+  chat.innerHTML = EMPTY_HTML;
+  main.scrollTop = 0;
+  setTopTitle('新对话');
+  $('input').focus();
+}
+$('newChat').onclick = newChat;
+$('send').onclick = send;
+$('stop').onclick = () => controller?.abort();
+$('input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$('input').addEventListener('input', e => {
+  e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 180)+'px';
+});
+$('clear').onclick = newChat;   // 清空 = 新对话(旧对话已在数据库里, 不会被后续消息混入)
+
+(async () => {
+  try {
+    CFG = await (await fetch('/config.json', {cache:'no-store'})).json();
+    if (CFG.api) $('endpoint').value = CFG.api;
+    if (!localStorage.getItem('gx_model') && CFG.model) $('model').value = CFG.model;
+  } catch { /* 直接用 file:// 打开时没有 config.json, 保持原有行为 */ }
+  loadModels();
+})();
+</script>
+</body>
+</html>

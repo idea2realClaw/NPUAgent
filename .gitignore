@@ -9,6 +9,10 @@ __pycache__/
 # Distribution / packaging
 .Python
 build/
+.gradle/
+**/.cxx/
+local.properties
+*.apk
 develop-eggs/
 dist/
 downloads/

@@ -1,0 +1,482 @@
+package com.qualcomm.localllmtest
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.Spinner
+import android.widget.TextView
+import android.widget.Toast
+import androidx.documentfile.provider.DocumentFile
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class MainActivity : Activity() {
+    private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
+    private val nativeBridge by lazy { NativeBridge() }
+    private val apiToken = java.util.UUID.randomUUID().toString()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private lateinit var status: TextView
+    private lateinit var modelInfo: TextView
+    private lateinit var progress: ProgressBar
+    private lateinit var loadButton: Button
+    private lateinit var webView: WebView
+    private var helperServer: LocalWebServer? = null
+    private var imageCallback: android.webkit.ValueCallback<Array<Uri>>? = null
+    private var serverReady = false
+    private var contextSize = 16_384
+    private var workspaceUri: Uri? = null
+
+    private companion object {
+        const val REQ_MODEL = 100
+        const val REQ_MMPROJ = 101
+        const val REQ_IMAGE = 102
+        const val REQ_HISTORY_DB = 103
+        const val REQ_BIOGRAPHY_DB = 104
+        const val REQ_WORKSPACE = 105
+        const val UI_PORT = 18690
+        const val API_PORT = 18181
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        contextSize = prefs.getInt("context_size", 16_384).coerceIn(16_384, 32_768)
+        workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xff101318.toInt())
+        }
+        status = TextView(this).apply {
+            text = "准备本机推理服务…"
+            setTextColor(0xffe7eaf0.toInt())
+            textSize = 13f
+            setPadding(dp(12), dp(8), dp(12), dp(6))
+        }
+        root.addView(status, LinearLayout.LayoutParams(-1, -2))
+
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(6), dp(2), dp(6), dp(4))
+        }
+        val scroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(controls)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+
+        addButton(controls, "导入 GGUF") { chooseDocument(REQ_MODEL) }
+        addButton(controls, "导入 mmproj") { chooseDocument(REQ_MMPROJ) }
+        loadButton = addButton(controls, "加载模型") { loadModel() }
+
+        val contextSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("16K 上下文", "32K 上下文")
+            )
+            setSelection(if (contextSize >= 32_768) 1 else 0)
+        }
+        controls.addView(contextSpinner, LinearLayout.LayoutParams(dp(128), dp(44)))
+        contextSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            private var initial = true
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (initial) { initial = false; return }
+                val requested = if (position == 1) 32_768 else 16_384
+                if (requested == contextSize) return
+                if (serverReady) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("更改上下文长度")
+                        .setMessage("更改上下文需要重新加载模型，8GB 设备使用 32K 可能内存不足。继续吗？")
+                        .setNegativeButton("取消") { _, _ -> contextSpinner.setSelection(if (contextSize >= 32_768) 1 else 0) }
+                        .setPositiveButton("重新加载") { _, _ -> contextSize = requested; prefs.edit().putInt("context_size", contextSize).apply(); loadModel() }
+                        .show()
+                } else {
+                    contextSize = requested
+                    prefs.edit().putInt("context_size", contextSize).apply()
+                    updateConfigStatus()
+                }
+            }
+        }
+
+        addButton(controls, "工作目录") { chooseWorkspace() }
+        addButton(controls, "导入二十四史库") { chooseDocument(REQ_HISTORY_DB) }
+        addButton(controls, "导入传记库") { chooseDocument(REQ_BIOGRAPHY_DB) }
+        val shellToggle = CheckBox(this).apply {
+            text = "允许沙盒 Shell 工具"
+            textSize = 12f
+            setTextColor(0xffe7eaf0.toInt())
+            isChecked = prefs.getBoolean("shell_enabled", false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("shell_enabled", checked).apply() }
+        }
+        controls.addView(shellToggle, LinearLayout.LayoutParams(-2, dp(44)))
+
+        modelInfo = TextView(this).apply {
+            setTextColor(0xffadb6c5.toInt())
+            textSize = 12f
+            setPadding(dp(12), dp(3), dp(12), dp(7))
+        }
+        root.addView(modelInfo, LinearLayout.LayoutParams(-1, -2))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            visibility = View.GONE
+            max = 100
+        }
+        root.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+
+        webView = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+            addJavascriptInterface(object {
+                @JavascriptInterface
+                fun getApiToken(): String = apiToken
+            }, "LocalLLMNative")
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                    val url = request?.url ?: return false
+                    return url.host != "127.0.0.1" && url.host != "localhost"
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
+                    android.util.Log.d("LocalLLM-Web", "${consoleMessage.message()} (${consoleMessage.lineNumber()})")
+                    return true
+                }
+
+                override fun onShowFileChooser(
+                    view: WebView?,
+                    filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    imageCallback?.onReceiveValue(null)
+                    imageCallback = filePathCallback
+                    startActivityForResult(
+                        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        },
+                        REQ_IMAGE
+                    )
+                    return true
+                }
+            }
+        }
+        root.addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(root)
+
+        try {
+            helperServer = LocalWebServer(applicationContext, prefs, apiToken).also { it.start() }
+        } catch (e: Exception) {
+            setStatus("本机 Web 服务启动失败：${e.message}")
+        }
+        webView.loadUrl("http://127.0.0.1:$UI_PORT/")
+        updateModelInfo()
+        updateConfigStatus()
+    }
+
+    private fun addButton(parent: LinearLayout, title: String, action: () -> Unit): Button {
+        return Button(this).apply {
+            text = title
+            textSize = 12f
+            isAllCaps = false
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnClickListener { action() }
+            parent.addView(this, LinearLayout.LayoutParams(-2, dp(44)))
+        }
+    }
+
+    private fun chooseDocument(requestCode: Int) {
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            },
+            requestCode
+        )
+    }
+
+    private fun chooseWorkspace() {
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            },
+            REQ_WORKSPACE
+        )
+    }
+
+    @Deprecated("Activity result API kept dependency-free for the lightweight shell")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        val uri = data?.data
+        if (requestCode == REQ_IMAGE) {
+            imageCallback?.onReceiveValue(if (resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+            imageCallback = null
+            return
+        }
+        if (resultCode != RESULT_OK || uri == null) return
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                data.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            )
+        } catch (_: Exception) { }
+
+        when (requestCode) {
+            REQ_MODEL -> importSelectedFile(uri, "model")
+            REQ_MMPROJ -> importSelectedFile(uri, "mmproj")
+            REQ_HISTORY_DB -> importSelectedFile(uri, "history_db")
+            REQ_BIOGRAPHY_DB -> importSelectedFile(uri, "biography_db")
+            REQ_WORKSPACE -> {
+                workspaceUri = uri
+                prefs.edit().putString("workspace_uri", uri.toString()).apply()
+                setStatus("工作目录已授权：${DocumentFile.fromTreeUri(this, uri)?.name ?: "已选择"}")
+            }
+        }
+    }
+
+    private fun importSelectedFile(uri: Uri, kind: String) {
+        val displayName = queryDisplayName(uri) ?: "import.gguf"
+        val allowed = when (kind) {
+            "model", "mmproj" -> displayName.endsWith(".gguf", true)
+            else -> displayName.endsWith(".db", true) || displayName.endsWith(".sqlite", true)
+        }
+        if (!allowed) {
+            Toast.makeText(this, "请选择 ${if (kind.endsWith("db")) "SQLite 数据库" else "GGUF 文件"}", Toast.LENGTH_LONG).show()
+            return
+        }
+        progress.visibility = View.VISIBLE
+        progress.isIndeterminate = true
+        setStatus("正在导入 $displayName …")
+        Thread {
+            try {
+                val destinationDir = when (kind) {
+                    "history_db", "biography_db" -> File(filesDir, "data").apply { mkdirs() }
+                    else -> File(filesDir, "models").apply { mkdirs() }
+                }
+                val destinationName = when (kind) {
+                    "history_db" -> "ershisi.db"
+                    "biography_db" -> "Biographies.db"
+                    else -> displayName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                }
+                val destination = File(destinationDir, destinationName)
+                val temp = File(destinationDir, "$destinationName.importing")
+                val total = querySize(uri)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(temp).use { output ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            output.write(buffer, 0, read)
+                            copied += read
+                            if (total > 0) {
+                                val pct = (copied * 100 / total).toInt().coerceIn(0, 100)
+                                mainHandler.post { progress.isIndeterminate = false; progress.progress = pct }
+                            }
+                        }
+                        output.fd.sync()
+                    }
+                } ?: error("无法打开所选文件")
+
+                if (kind.endsWith("_db")) validateRagDatabase(temp)
+                if (destination.exists()) destination.delete()
+                if (!temp.renameTo(destination)) error("无法保存导入文件")
+
+                val key = when (kind) {
+                    "model" -> "model_path"
+                    "mmproj" -> "mmproj_path"
+                    "history_db" -> "history_db_path"
+                    else -> "biography_db_path"
+                }
+                prefs.edit().putString(key, destination.absolutePath).apply()
+                if (kind == "model") {
+                    prefs.edit().putString("model_id", makeModelId(destination.name)).apply()
+                }
+                if ((kind == "model" || kind == "mmproj") && nativeBridge.isRunning()) stopModel()
+                mainHandler.post {
+                    progress.visibility = View.GONE
+                    progress.isIndeterminate = false
+                    updateModelInfo()
+                    updateConfigStatus()
+                    setStatus("已导入 $displayName")
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    progress.visibility = View.GONE
+                    progress.isIndeterminate = false
+                    setStatus("导入失败：${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun validateRagDatabase(file: File) {
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(
+            file.absolutePath,
+            null,
+            android.database.sqlite.SQLiteDatabase.OPEN_READONLY
+        )
+        try {
+            db.rawQuery("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('chunks','cfts')", null).use { c ->
+                val names = mutableSetOf<String>()
+                while (c.moveToNext()) names.add(c.getString(0))
+                require(names.containsAll(setOf("chunks", "cfts"))) { "数据库不是 LocalLLMTest 的 RAG 索引" }
+            }
+        } finally { db.close() }
+    }
+
+    private fun startModelLoad() {
+        val modelPath = prefs.getString("model_path", null)
+        if (modelPath.isNullOrBlank() || !File(modelPath).isFile) {
+            chooseDocument(REQ_MODEL)
+            return
+        }
+        progress.visibility = View.VISIBLE
+        progress.isIndeterminate = true
+        loadButton.isEnabled = false
+        setStatus("正在加载模型到手机内存；首次载入可能需要数分钟…")
+        Thread {
+            try {
+                if (nativeBridge.isRunning()) nativeBridge.stopServer()
+                serverReady = false
+                val mmproj = prefs.getString("mmproj_path", "") ?: ""
+                val modelId = prefs.getString("model_id", "local/qwen3.5-4b") ?: "local/qwen3.5-4b"
+                check(nativeBridge.startServer(modelPath, mmproj, contextSize, modelId)) { "推理服务未能启动" }
+                var ready = false
+                var attempt = 0
+                while (attempt++ < 900) {
+                    if (!nativeBridge.isRunning()) error("模型载入失败。检查 GGUF 与 mmproj 是否匹配、存储空间及可用内存。")
+                    if (probeModels()) { ready = true; break }
+                    Thread.sleep(1000)
+                }
+                check(ready) { "等待模型加载超时（15分钟）" }
+                serverReady = true
+                mainHandler.post {
+                    progress.visibility = View.GONE
+                    loadButton.isEnabled = true
+                    loadButton.text = "停止模型"
+                    setStatus("模型已在本机就绪 · 上下文 ${contextSize / 1024}K")
+                    webView.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
+                }
+            } catch (e: Exception) {
+                serverReady = false
+                mainHandler.post {
+                    progress.visibility = View.GONE
+                    loadButton.isEnabled = true
+                    loadButton.text = "加载模型"
+                    setStatus("加载失败：${e.message}")
+                }
+            }
+        }.start()
+    }
+
+    private fun loadModel() {
+        if (serverReady) {
+            AlertDialog.Builder(this)
+                .setTitle("重新加载本机模型")
+                .setMessage("这会释放当前模型并按所选上下文重新载入。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("继续") { _, _ -> startModelLoad() }
+                .show()
+        } else startModelLoad()
+    }
+
+    private fun stopModel() {
+        Thread {
+            try { if (nativeBridge.isRunning()) nativeBridge.stopServer() } catch (_: Exception) { }
+            serverReady = false
+            mainHandler.post {
+                loadButton.text = "加载模型"
+                loadButton.isEnabled = true
+                setStatus("本机模型已停止")
+            }
+        }.start()
+    }
+
+    private fun probeModels(): Boolean = try {
+        val connection = (URL("http://127.0.0.1:$API_PORT/v1/models").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 700
+            readTimeout = 700
+            requestMethod = "GET"
+        }
+        try {
+            connection.responseCode == 200
+        } finally {
+            connection.disconnect()
+        }
+    } catch (_: Exception) { false }
+
+    private fun updateModelInfo() {
+        val model = prefs.getString("model_path", null)?.let(::File)
+        val mmproj = prefs.getString("mmproj_path", null)?.let(::File)
+        val modelLabel = model?.takeIf { it.isFile }?.let { "GGUF：${it.name}" } ?: "尚未导入 GGUF 模型"
+        val visionLabel = mmproj?.takeIf { it.isFile }?.let { " · mmproj：${it.name}" } ?: " · 未导入视觉投影文件"
+        modelInfo.text = modelLabel + visionLabel
+    }
+
+    private fun updateConfigStatus() {
+        if (!::status.isInitialized) return
+        if (!serverReady) setStatus("本机推理未加载 · 默认 ${contextSize / 1024}K；8GB 设备优先使用 16K")
+    }
+
+    private fun setStatus(value: String) {
+        if (::status.isInitialized) status.text = value
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (cursor.moveToFirst() && index >= 0) cursor.getString(index) else null
+    }
+
+    private fun querySize(uri: Uri): Long = contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+        val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+        if (cursor.moveToFirst() && index >= 0 && !cursor.isNull(index)) cursor.getLong(index) else -1L
+    } ?: -1L
+
+    private fun makeModelId(name: String): String {
+        val stem = File(name).nameWithoutExtension.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9._-]+"), "-").trim('-').take(48)
+        return "local/${stem.ifBlank { "gguf-model" }}"
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    override fun onDestroy() {
+        imageCallback?.onReceiveValue(null)
+        webView.stopLoading()
+        webView.destroy()
+        helperServer?.stop()
+        if (try { nativeBridge.isRunning() } catch (_: Exception) { false }) {
+            Thread { try { nativeBridge.stopServer() } catch (_: Exception) { } }.start()
+        }
+        super.onDestroy()
+    }
+}
