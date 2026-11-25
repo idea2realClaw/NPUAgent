@@ -30,7 +30,7 @@ android {
                     "-DLLAMA_BUILD_EXAMPLES=OFF",
                     "-DLLAMA_OPENSSL=OFF",
                     "-DGGML_NATIVE=OFF",
-                    "-DGGML_OPENMP=ON",
+                    "-DGGML_OPENMP=OFF",
                     "-DGGML_CPU_KLEIDIAI=ON",
                     "-DGGML_BACKEND_DL=OFF",
                     "-DGGML_VULKAN=OFF"
