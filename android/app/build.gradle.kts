@@ -69,6 +69,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("androidx.core:core:1.15.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jsoup:jsoup:1.18.3")

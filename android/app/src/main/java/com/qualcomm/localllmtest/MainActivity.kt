@@ -26,6 +26,9 @@ import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import java.io.FileOutputStream
@@ -64,12 +67,21 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         contextSize = prefs.getInt("context_size", 16_384).coerceIn(16_384, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xff101318.toInt())
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
+            val navigationBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
+            val keyboardBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val extraSpace = dp(20)
+            view.setPadding(0, statusTop + extraSpace, 0, maxOf(navigationBottom, keyboardBottom) + extraSpace)
+            insets
         }
         status = TextView(this).apply {
             text = "准备本机推理服务…"
@@ -190,6 +202,7 @@ class MainActivity : Activity() {
         }
         root.addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
 
         try {
             helperServer = LocalWebServer(applicationContext, prefs, apiToken).also { it.start() }
