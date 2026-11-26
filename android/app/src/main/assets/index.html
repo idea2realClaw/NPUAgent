@@ -67,6 +67,12 @@
   .top-strip { min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
   .top-title { min-width:0; font-size:15px; font-weight:700; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #newChat { flex-shrink:0; }
+  #collapseToggle { flex-shrink:0; min-width:40px; min-height:40px; padding:0; font-size:18px; }
+  .focus-mode .sidebar { display:none; }
+  .focus-mode .top-strip { min-height:44px; padding:2px 12px; border-bottom:0; background:transparent; justify-content:flex-end; }
+  .focus-mode .top-title, .focus-mode #newChat { display:none; }
+  .focus-mode #banner, .focus-mode .hint { display:none !important; }
+  .focus-mode main { padding-top:8px; }
   button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .top-subtitle { font-size:12px; color:var(--text-muted); }
   #banner { display:none; margin:12px 20px 0; padding:9px 12px; font-size:13px; background:rgba(244,67,54,.12); color:#ff8a80; border:1px solid rgba(244,67,54,.45); border-radius:var(--radius-sm); }
@@ -139,6 +145,7 @@
     <header class="top-strip">
       <div class="top-title" id="topTitle">新对话</div>
       <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+      <button id="collapseToggle" type="button" aria-label="收起 LMTest 和设置" aria-expanded="true" title="收起 LMTest 和设置">⌃</button>
     </header>
     <div id="banner"></div>
     <main id="main"><div class="wrap" id="chat"><div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div></div></main>
@@ -157,6 +164,20 @@
 <script>
 const $ = id => document.getElementById(id);
 const chat = $('chat'), main = $('main');
+const FOCUS_MODE_KEY = 'gx_focus_mode';
+function setFocusMode(collapsed) {
+  document.body.classList.toggle('focus-mode', collapsed);
+  const button = $('collapseToggle');
+  const label = collapsed ? '展开 LMTest 和设置' : '收起 LMTest 和设置';
+  button.textContent = collapsed ? '⌄' : '⌃';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-expanded', String(!collapsed));
+  localStorage.setItem(FOCUS_MODE_KEY, collapsed ? '1' : '0');
+  requestAnimationFrame(() => { main.scrollTop = main.scrollHeight; });
+}
+$('collapseToggle').addEventListener('click', () => setFocusMode(!document.body.classList.contains('focus-mode')));
+if (localStorage.getItem(FOCUS_MODE_KEY) === '1') setFocusMode(true);
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 const localApiHeaders = (headers = {}) => ({...headers, 'X-LocalLLM-Token': window.LocalLLMNative?.getApiToken?.() || ''});
 let controller = null;
@@ -180,7 +201,7 @@ $('endpoint').readOnly = true;
 const base = () => 'http://127.0.0.1:18181';
 
 // ---------- 连接状态 ----------
-// 在线检测用 GET /v1/ (在服务端全局锁之外, 生成期间也秒回);
+// 在线检测用 llama.cpp 的 GET /health; /v1/ 根路径不是有效探测端点。
 // /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
 // 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
 const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
@@ -227,7 +248,7 @@ function renderStatus(nModels) {
 async function loadModels() {
   if (controller !== null) return;      // 正在生成: 服务忙, 不探测, 也不会误判
   let ok = false;
-  try { ok = (await probe('/v1/', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
+  try { ok = (await probe('/health', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
   firstProbeDone = true;
   if (ok) {
     const wasOnline = online;
