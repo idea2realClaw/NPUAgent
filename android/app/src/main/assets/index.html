@@ -167,6 +167,7 @@ const chat = $('chat'), main = $('main');
 const FOCUS_MODE_KEY = 'gx_focus_mode';
 function setFocusMode(collapsed) {
   document.body.classList.toggle('focus-mode', collapsed);
+  try { window.LocalLLMNative?.setFocusMode?.(collapsed); } catch {}
   const button = $('collapseToggle');
   const label = collapsed ? '展开 LMTest 和设置' : '收起 LMTest 和设置';
   button.textContent = collapsed ? '⌄' : '⌃';

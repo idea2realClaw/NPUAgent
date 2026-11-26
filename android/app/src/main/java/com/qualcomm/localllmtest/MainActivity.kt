@@ -47,6 +47,7 @@ class MainActivity : Activity() {
     private lateinit var modelInfo: TextView
     private lateinit var progress: ProgressBar
     private lateinit var loadButton: Button
+    private lateinit var nativeHeader: LinearLayout
     private lateinit var webView: WebView
     private var helperServer: LocalWebServer? = null
     private var imageCallback: android.webkit.ValueCallback<Array<Uri>>? = null
@@ -75,6 +76,9 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xff101318.toInt())
         }
+        nativeHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val statusTop = insets.getInsets(WindowInsetsCompat.Type.statusBars()).top
             val navigationBottom = insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom
@@ -89,7 +93,7 @@ class MainActivity : Activity() {
             textSize = 13f
             setPadding(dp(12), dp(8), dp(12), dp(6))
         }
-        root.addView(status, LinearLayout.LayoutParams(-1, -2))
+        nativeHeader.addView(status, LinearLayout.LayoutParams(-1, -2))
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -99,7 +103,7 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(controls)
         }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        nativeHeader.addView(scroll, LinearLayout.LayoutParams(-1, -2))
 
         addButton(controls, "导入 GGUF") { chooseDocument(REQ_MODEL) }
         addButton(controls, "导入 mmproj") { chooseDocument(REQ_MMPROJ) }
@@ -153,12 +157,13 @@ class MainActivity : Activity() {
             textSize = 12f
             setPadding(dp(12), dp(3), dp(12), dp(7))
         }
-        root.addView(modelInfo, LinearLayout.LayoutParams(-1, -2))
+        nativeHeader.addView(modelInfo, LinearLayout.LayoutParams(-1, -2))
         progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             visibility = View.GONE
             max = 100
         }
-        root.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+        nativeHeader.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+        root.addView(nativeHeader, LinearLayout.LayoutParams(-1, -2))
 
         webView = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -169,6 +174,13 @@ class MainActivity : Activity() {
             addJavascriptInterface(object {
                 @JavascriptInterface
                 fun getApiToken(): String = apiToken
+
+                @JavascriptInterface
+                fun setFocusMode(collapsed: Boolean) {
+                    runOnUiThread {
+                        nativeHeader.visibility = if (collapsed) View.GONE else View.VISIBLE
+                    }
+                }
             }, "LocalLLMNative")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
