@@ -180,7 +180,12 @@ function setFocusMode(collapsed) {
 $('collapseToggle').addEventListener('click', () => setFocusMode(!document.body.classList.contains('focus-mode')));
 if (localStorage.getItem(FOCUS_MODE_KEY) === '1') setFocusMode(true);
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-const localApiHeaders = (headers = {}) => ({...headers, 'X-LocalLLM-Token': window.LocalLLMNative?.getApiToken?.() || ''});
+const localApiHeaders = (headers = {}) => {
+  const bridgeToken = window.LocalLLMNative?.getApiToken?.();
+  const token = bridgeToken || window.__LOCAL_LLM_API_TOKEN || '';
+  if (!token) console.error('[local-api-auth] native token unavailable');
+  return {...headers, 'X-LocalLLM-Token': token};
+};
 let controller = null;
 let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
 let history = [];          // {role, content}  content: string | array

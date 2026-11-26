@@ -70,10 +70,20 @@ internal class LocalWebServer(
     }
 
     private fun authorized(session: IHTTPSession): Boolean {
-        val supplied = session.headers["x-local-llm-token"] ?: return false
-        return java.security.MessageDigest.isEqual(
+        val supplied = session.headers.entries
+            .firstOrNull { (name, _) -> name.equals("x-local-llm-token", ignoreCase = true) }
+            ?.value
+        val matches = supplied != null && java.security.MessageDigest.isEqual(
             supplied.toByteArray(Charsets.UTF_8), apiToken.toByteArray(Charsets.UTF_8)
         )
+        if (!matches) {
+            android.util.Log.w(
+                "LocalLLM-Web",
+                "Local API auth rejected ${session.method} ${session.uri}; " +
+                    "tokenHeaderPresent=${supplied != null}, tokenLength=${supplied?.length ?: 0}"
+            )
+        }
+        return matches
     }
 
     private fun ragWarmup(): Response {

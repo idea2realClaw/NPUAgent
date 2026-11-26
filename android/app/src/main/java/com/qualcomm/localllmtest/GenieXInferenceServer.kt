@@ -1,0 +1,486 @@
+package com.qualcomm.localllmtest
+
+import android.content.Context
+import android.net.Uri
+import android.system.Os
+import android.util.Base64
+import android.util.Log
+import com.geniex.sdk.GenieXSdk
+import com.geniex.sdk.ModelManagerWrapper
+import com.geniex.sdk.VlmWrapper
+import com.geniex.sdk.bean.GenerationConfig
+import com.geniex.sdk.bean.HubSource
+import com.geniex.sdk.bean.LlmStreamResult
+import com.geniex.sdk.bean.ModelConfig
+import com.geniex.sdk.ModelManagerWrapper.PullEvent
+import com.geniex.sdk.bean.ModelPullInput
+import com.geniex.sdk.bean.ModelType
+import com.geniex.sdk.bean.SamplerConfig
+import com.geniex.sdk.bean.VlmChatMessage
+import com.geniex.sdk.bean.VlmContent
+import com.geniex.sdk.bean.VlmCreateInput
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * GenieX-backed local inference runtime with the OpenAI-compatible loopback
+ * surface expected by the existing WebView. No llama.cpp libraries are built
+ * by this app; the native runtime comes from the GenieX Android AAR.
+ */
+internal class GenieXInferenceServer(
+    private val context: Context,
+    private val port: Int
+) : NanoHTTPD("127.0.0.1", port), AutoCloseable {
+    private val generationMutex = Mutex()
+    private val serverStarted = AtomicBoolean(false)
+    @Volatile private var wrapper: VlmWrapper? = null
+    @Volatile private var modelId = "local/model"
+
+    fun loadModel(modelPath: String, mmprojPath: String?, contextSize: Int, requestedModelId: String) {
+        val modelFile = File(modelPath).canonicalFile
+        require(modelFile.isFile) { "GGUF 模型文件不存在" }
+        val mmprojFile = mmprojPath?.takeIf { it.isNotBlank() }?.let(::File)?.canonicalFile
+        require(mmprojFile == null || mmprojFile.isFile) { "mmproj 文件不存在" }
+
+        runBlocking(Dispatchers.IO) {
+            initializeSdk()
+            val safeModelId = requestedModelId.ifBlank { "local/${modelFile.nameWithoutExtension}" }
+            val cacheModelName = "$safeModelId-${contentFingerprint(modelFile, mmprojFile)}"
+            val localSource = prepareLocalSource(modelFile, mmprojFile, cacheModelName)
+            val managerDir = File(context.filesDir, "geniex")
+            ModelManagerWrapper.init(managerDir.absolutePath).getOrThrow()
+
+            val cached = ModelManagerWrapper.getPaths(cacheModelName)
+            val cacheMatches = cached?.let { paths ->
+                File(paths.model_path).isFile && File(paths.model_path).length() == modelFile.length() &&
+                    (mmprojFile == null || paths.mmproj_path?.let(::File)?.let { it.isFile && it.length() == mmprojFile.length() } == true)
+            } == true
+            val paths = if (cacheMatches) {
+                cached
+            } else {
+                if (cached != null) ModelManagerWrapper.remove(cacheModelName)
+                var completed = false
+                ModelManagerWrapper.pullFlow(
+                    ModelPullInput(
+                        model_name = cacheModelName,
+                        hub = HubSource.LOCALFS,
+                        local_path = localSource.absolutePath,
+                        model_type = ModelType.VLM
+                    )
+                ).collect { event ->
+                    when (event) {
+                        is PullEvent.Progress -> Unit
+                        PullEvent.Completed -> completed = true
+                        is PullEvent.Error -> error("GenieX LOCALFS 导入失败 (${event.code}): ${event.message}")
+                    }
+                }
+                check(completed) { "GenieX LOCALFS 导入未完成" }
+                ModelManagerWrapper.getPaths(cacheModelName)
+                    ?: error("GenieX 已导入模型，但未能解析模型路径")
+            }
+
+            require(File(paths.model_path).isFile) { "GenieX 返回的模型路径无效" }
+            val resolvedMmproj = paths.mmproj_path?.takeIf { it.isNotBlank() }
+            if (mmprojFile != null) require(resolvedMmproj?.let(::File)?.isFile == true) {
+                "GenieX LOCALFS 未解析到 mmproj 文件"
+            }
+
+            wrapper?.close()
+            wrapper = VlmWrapper.builder()
+                .vlmCreateInput(
+                    VlmCreateInput(
+                        model_path = paths.model_path,
+                        mmproj_path = resolvedMmproj,
+                        config = ModelConfig(nCtx = contextSize),
+                        runtime_id = "llama_cpp",
+                        compute_unit = "npu"
+                    )
+                )
+                .dispatcher(Dispatchers.IO)
+                .build()
+                .getOrThrow()
+            modelId = safeModelId
+        }
+
+        if (serverStarted.compareAndSet(false, true)) {
+            try {
+                start(SOCKET_READ_TIMEOUT, false)
+            } catch (e: IOException) {
+                serverStarted.set(false)
+                wrapper?.close()
+                wrapper = null
+                throw e
+            }
+        }
+    }
+
+    fun isModelLoaded(): Boolean = wrapper != null
+
+    fun stopModel() {
+        wrapper?.close()
+        wrapper = null
+        if (serverStarted.compareAndSet(true, false)) stop()
+    }
+
+    override fun serve(session: IHTTPSession): Response {
+        if (session.method == Method.OPTIONS) return withCors(newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
+        return try {
+            when {
+                session.uri == "/health" && session.method == Method.GET -> json(Response.Status.OK, JSONObject().put("status", "ok"))
+                session.uri == "/v1/models" && session.method == Method.GET -> modelsResponse()
+                session.uri == "/v1/chat/completions" && session.method == Method.POST -> chatCompletion(session)
+                else -> json(Response.Status.NOT_FOUND, errorBody("Not found"))
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Inference request failed", e)
+            json(Response.Status.INTERNAL_ERROR, errorBody(e.message ?: "Inference request failed"))
+        }
+    }
+
+    private fun modelsResponse(): Response {
+        if (wrapper == null) return json(Response.Status.SERVICE_UNAVAILABLE, errorBody("No model loaded"))
+        val data = JSONArray().put(
+            JSONObject()
+                .put("id", modelId)
+                .put("object", "model")
+                .put("owned_by", "local")
+        )
+        return json(Response.Status.OK, JSONObject().put("object", "list").put("data", data))
+    }
+
+    private fun chatCompletion(session: IHTTPSession): Response {
+        val loaded = wrapper ?: return json(Response.Status.SERVICE_UNAVAILABLE, errorBody("No model loaded"))
+        val files = HashMap<String, String>()
+        session.parseBody(files)
+        val rawBody = files["postData"] ?: error("Missing JSON request body")
+        val body = JSONObject(rawBody)
+        val request = prepareRequest(body)
+        val stream = body.optBoolean("stream", false)
+        return if (stream) streamCompletion(loaded, request) else complete(loaded, request)
+    }
+
+    private fun complete(loaded: VlmWrapper, request: PreparedRequest): Response {
+        try {
+            val text = StringBuilder()
+            val profile = runBlocking(Dispatchers.IO) {
+                generate(loaded, request) { token -> text.append(token) }
+            }
+            val usage = usage(profile)
+            val choice = JSONObject()
+                .put("index", 0)
+                .put("message", JSONObject().put("role", "assistant").put("content", text.toString()))
+                .put("finish_reason", "stop")
+            val response = JSONObject()
+                .put("id", request.requestId)
+                .put("object", "chat.completion")
+                .put("created", System.currentTimeMillis() / 1000)
+                .put("model", modelId)
+                .put("choices", JSONArray().put(choice))
+            if (usage != null) response.put("usage", usage)
+            return json(Response.Status.OK, response)
+        } finally {
+            request.imageFiles.forEach { it.delete() }
+        }
+    }
+
+    private fun streamCompletion(loaded: VlmWrapper, request: PreparedRequest): Response {
+        val input = PipedInputStream(64 * 1024)
+        val output = PipedOutputStream(input)
+        val response = newChunkedResponse(Response.Status.OK, "text/event-stream; charset=utf-8", input)
+        withCors(response)
+        response.addHeader("Cache-Control", "no-cache")
+        response.addHeader("X-Accel-Buffering", "no")
+
+        Thread({
+            output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                fun emit(value: JSONObject) {
+                    writer.write("data: ${value}\n\n")
+                    writer.flush()
+                }
+                try {
+                    emit(streamChunk(request.requestId, JSONObject().put("role", "assistant"), null))
+                    val profile = runBlocking(Dispatchers.IO) {
+                        generate(loaded, request) { token ->
+                            emit(streamChunk(request.requestId, JSONObject().put("content", token), null))
+                        }
+                    }
+                    emit(streamChunk(request.requestId, JSONObject(), "stop"))
+                    usage(profile)?.let { usage ->
+                        emit(
+                            JSONObject()
+                                .put("id", request.requestId)
+                                .put("object", "chat.completion.chunk")
+                                .put("created", System.currentTimeMillis() / 1000)
+                                .put("model", modelId)
+                                .put("choices", JSONArray())
+                                .put("usage", usage)
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Streaming inference failed", e)
+                    runCatching {
+                        emit(
+                            JSONObject().put(
+                                "error",
+                                JSONObject()
+                                    .put("message", e.message ?: "Inference request failed")
+                                    .put("type", "server_error")
+                            )
+                        )
+                    }
+                } finally {
+                    request.imageFiles.forEach { it.delete() }
+                    runCatching { writer.write("data: [DONE]\n\n"); writer.flush() }
+                }
+            }
+        }, "geniex-openai-stream").apply { isDaemon = true }.start()
+        return response
+    }
+
+    private suspend fun generate(
+        loaded: VlmWrapper,
+        request: PreparedRequest,
+        onToken: (String) -> Unit
+    ) = generationMutex.withLock {
+        val formatted = loaded.applyChatTemplate(request.messages, null, request.enableThinking)
+            .getOrElse { throw it }
+        val config = loaded.injectMediaPathsToConfig(request.messages, request.generationConfig)
+        var profile: com.geniex.sdk.bean.ProfilingData? = null
+        loaded.generateStreamFlow(formatted.formattedText, config).collect { result ->
+            when (result) {
+                is LlmStreamResult.Token -> onToken(result.text)
+                is LlmStreamResult.Completed -> profile = result.profile
+                is LlmStreamResult.Error -> throw result.throwable
+            }
+        }
+        profile
+    }
+
+    private fun prepareRequest(body: JSONObject): PreparedRequest {
+        val requestId = "chatcmpl-${UUID.randomUUID()}"
+        val imageFiles = mutableListOf<File>()
+        try {
+            val rawMessages = body.optJSONArray("messages") ?: JSONArray()
+            val messages = Array(rawMessages.length()) { index ->
+                val raw = rawMessages.optJSONObject(index) ?: JSONObject()
+                val role = raw.optString("role", "user")
+                val contents = mutableListOf<VlmContent>()
+                val content = raw.opt("content")
+                if (content is JSONArray) {
+                    for (i in 0 until content.length()) {
+                        val part = content.optJSONObject(i) ?: continue
+                        when (part.optString("type")) {
+                            "text", "input_text" -> contents += VlmContent("text", part.optString("text"))
+                            "image_url", "input_image" -> {
+                                val imageUrl = if (part.opt("image_url") is JSONObject) {
+                                    part.getJSONObject("image_url").optString("url")
+                                } else part.optString("image_url", part.optString("url"))
+                                val image = materializeImage(imageUrl)
+                                if (imageUrl.startsWith("data:image/")) imageFiles += image
+                                contents += VlmContent("image", image.absolutePath)
+                            }
+                        }
+                    }
+                } else if (content != null && content != JSONObject.NULL) {
+                    contents += VlmContent("text", content.toString())
+                }
+                if (role == "tool") {
+                    val toolName = raw.optString("name", "tool")
+                    val toolText = contents.joinToString("\n") { it.text.orEmpty() }
+                    contents.clear()
+                    contents += VlmContent("text", "[$toolName result]\n$toolText")
+                }
+                val calls = raw.optJSONArray("tool_calls")
+                if (calls != null && calls.length() > 0) {
+                    val serialized = (0 until calls.length()).mapNotNull { calls.optJSONObject(it) }
+                        .joinToString("\n") { call -> "<tool_call>${call.optJSONObject("function") ?: call}</tool_call>" }
+                    contents += VlmContent("text", serialized)
+                }
+                if (contents.isEmpty()) contents += VlmContent("text", "")
+                VlmChatMessage(role, contents)
+            }
+            val toolDefinitions = body.optJSONArray("tools")?.takeIf { it.length() > 0 }
+            val toolDirective = toolDefinitions?.let {
+                "\n\n工具调用协议：需要调用工具时，只输出 <tool_call>{\"name\":\"工具名\",\"arguments\":{...}}</tool_call>；不要输出原生 OpenAI tool_calls 或其他格式。工具定义 JSON：$it"
+            }
+            val normalizedMessages = if (toolDirective == null) messages else {
+                val adjusted = messages.toMutableList()
+                if (adjusted.firstOrNull()?.role == "system") {
+                    val first = adjusted[0]
+                    adjusted[0] = first.copy(contents = first.contents + VlmContent("text", toolDirective))
+                } else {
+                    adjusted.add(0, VlmChatMessage("system", listOf(VlmContent("text", toolDirective))))
+                }
+                adjusted.toTypedArray()
+            }
+            val sampler = SamplerConfig(
+                temperature = body.optDouble("temperature", 0.7).toFloat().coerceIn(0f, 2f),
+                topP = body.optDouble("top_p", 0.9).toFloat().coerceIn(0f, 1f),
+                topK = body.optInt("top_k", 40).coerceIn(0, 200),
+                presencePenalty = body.optDouble("presence_penalty", 0.0).toFloat().coerceIn(-2f, 2f),
+                frequencyPenalty = body.optDouble("frequency_penalty", 0.0).toFloat().coerceIn(-2f, 2f)
+            )
+            val generationConfig = GenerationConfig(
+                maxTokens = body.optInt("max_tokens", 1024).coerceIn(1, 8192),
+                samplerConfig = sampler
+            )
+            return PreparedRequest(
+                requestId = requestId,
+                messages = normalizedMessages,
+                enableThinking = body.optBoolean("enable_thinking", true),
+                generationConfig = generationConfig,
+                imageFiles = imageFiles
+            )
+        } catch (e: Exception) {
+            imageFiles.forEach { it.delete() }
+            throw e
+        }
+    }
+
+    private fun materializeImage(imageUrl: String): File {
+        require(imageUrl.isNotBlank()) { "图片 URL 为空" }
+        if (imageUrl.startsWith("file://")) {
+            val file = Uri.parse(imageUrl).path?.let(::File)
+            require(file?.isFile == true) { "无法读取本地图片" }
+            return file
+        }
+        if (!imageUrl.startsWith("data:image/")) {
+            val localFile = File(imageUrl)
+            require(localFile.isFile) { "GenieX 本地推理只接受 data:image 或本地图片路径" }
+            return localFile
+        }
+        val comma = imageUrl.indexOf(',')
+        require(comma > 0 && imageUrl.substring(0, comma).contains(";base64", ignoreCase = true)) {
+            "图片必须是 base64 data URI"
+        }
+        val mime = imageUrl.substring(5, imageUrl.indexOf(';')).lowercase()
+        val extension = when (mime) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            else -> error("不支持的图片格式：$mime")
+        }
+        val bytes = Base64.decode(imageUrl.substring(comma + 1), Base64.DEFAULT)
+        require(bytes.size <= 20 * 1024 * 1024) { "单张图片超过 20MB 限制" }
+        val dir = File(context.cacheDir, "geniex-images").apply { mkdirs() }
+        return File(dir, "${UUID.randomUUID()}.$extension").apply { writeBytes(bytes) }
+    }
+
+    private fun prepareLocalSource(model: File, mmproj: File?, id: String): File {
+        val sourceRoot = File(context.filesDir, "geniex-local-source")
+        val safeName = id.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
+        val dir = File(sourceRoot, safeName)
+        dir.deleteRecursively()
+        check(dir.mkdirs()) { "无法创建 GenieX LOCALFS 源目录" }
+        try {
+            Os.link(model.absolutePath, File(dir, model.name).absolutePath)
+            if (mmproj != null) Os.link(mmproj.absolutePath, File(dir, mmproj.name).absolutePath)
+        } catch (e: Exception) {
+            dir.deleteRecursively()
+            throw IllegalStateException(
+                "无法为 LOCALFS 建立模型文件链接；请确认模型已通过应用导入到其私有存储。为避免额外复制数 GB 文件，未执行复制。",
+                e
+            )
+        }
+        return dir
+    }
+
+    private fun contentFingerprint(model: File, mmproj: File?): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        listOfNotNull(model, mmproj).forEach { file ->
+            digest.update(file.name.toByteArray(Charsets.UTF_8))
+            val length = file.length()
+            digest.update("$length:${file.lastModified()}".toByteArray(Charsets.UTF_8))
+            if (length > 0L) {
+                RandomAccessFile(file, "r").use { input ->
+                    val sampleSize = minOf(64L * 1024, length).toInt()
+                    val lastOffset = (length - sampleSize).coerceAtLeast(0L)
+                    val offsets = listOf(
+                        0L,
+                        (length / 3 - sampleSize / 2).coerceIn(0L, lastOffset),
+                        (2 * length / 3 - sampleSize / 2).coerceIn(0L, lastOffset),
+                        lastOffset
+                    ).distinct()
+                    val sample = ByteArray(sampleSize)
+                    offsets.forEach { offset ->
+                        input.seek(offset)
+                        input.readFully(sample)
+                        digest.update(sample)
+                    }
+                }
+            }
+        }
+        return digest.digest().take(12).joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+    }
+
+    private fun initializeSdk() {
+        var failure: String? = null
+        GenieXSdk.getInstance().init(context, object : GenieXSdk.InitCallback {
+            override fun onSuccess() = Unit
+            override fun onFailure(reason: String) { failure = reason }
+        })
+        check(failure == null) { "GenieX SDK 初始化失败：$failure" }
+    }
+
+    private fun usage(profile: com.geniex.sdk.bean.ProfilingData?): JSONObject? = profile?.let {
+        JSONObject()
+            .put("prompt_tokens", it.promptTokens)
+            .put("completion_tokens", it.generatedTokens)
+            .put("total_tokens", it.promptTokens + it.generatedTokens)
+    }
+
+    private fun streamChunk(id: String, delta: JSONObject, finishReason: String?): JSONObject =
+        JSONObject()
+            .put("id", id)
+            .put("object", "chat.completion.chunk")
+            .put("created", System.currentTimeMillis() / 1000)
+            .put("model", modelId)
+            .put("choices", JSONArray().put(
+                JSONObject()
+                    .put("index", 0)
+                    .put("delta", delta)
+                    .put("finish_reason", finishReason ?: JSONObject.NULL)
+            ))
+
+    private fun json(status: Response.Status, body: JSONObject): Response =
+        withCors(newFixedLengthResponse(status, "application/json; charset=utf-8", body.toString()))
+
+    private fun errorBody(message: String) = JSONObject().put(
+        "error", JSONObject().put("message", message).put("type", "server_error")
+    )
+
+    private fun withCors(response: Response): Response = response.apply {
+        addHeader("Access-Control-Allow-Origin", "*")
+        addHeader("Access-Control-Allow-Headers", "Content-Type")
+        addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    }
+
+    override fun close() = stopModel()
+
+    private data class PreparedRequest(
+        val requestId: String,
+        val messages: Array<VlmChatMessage>,
+        val enableThinking: Boolean,
+        val generationConfig: GenerationConfig,
+        val imageFiles: List<File>
+    )
+
+    private companion object {
+        const val TAG = "GenieXInference"
+    }
+}

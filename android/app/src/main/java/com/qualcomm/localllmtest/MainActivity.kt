@@ -1,5 +1,6 @@
 package com.qualcomm.localllmtest
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -39,8 +40,7 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
-    private val nativeBridge by lazy { NativeBridge() }
-    private val apiToken = java.util.UUID.randomUUID().toString()
+    private val inference by lazy { GenieXInferenceServer(applicationContext, API_PORT) }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var status: TextView
@@ -56,6 +56,8 @@ class MainActivity : Activity() {
     private var workspaceUri: Uri? = null
 
     private companion object {
+        // Keep it process-scoped so a recreated Activity cannot disagree with the local server.
+        private val apiToken = java.util.UUID.randomUUID().toString()
         const val REQ_MODEL = 100
         const val REQ_MMPROJ = 101
         const val REQ_IMAGE = 102
@@ -187,6 +189,16 @@ class MainActivity : Activity() {
                     val url = request?.url ?: return false
                     return url.host != "127.0.0.1" && url.host != "localhost"
                 }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    if (view == null || url?.startsWith("http://127.0.0.1:$UI_PORT/") != true) return
+                    // The bridge should already expose this; inject the same process token as a fallback.
+                    view.evaluateJavascript("window.__LOCAL_LLM_API_TOKEN = '$apiToken'; true;", null)
+                    val probe = "JSON.stringify({bridge:!!window.LocalLLMNative,getter:typeof window.LocalLLMNative?.getApiToken,directLength:(window.LocalLLMNative?.getApiToken?.()||'').length,injectedLength:(window.__LOCAL_LLM_API_TOKEN||'').length})"
+                    view.evaluateJavascript(probe) { result ->
+                        android.util.Log.d("LocalLLM-Web", "API token bridge probe=$result")
+                    }
+                }
             }
             webChromeClient = object : WebChromeClient() {
                 override fun onConsoleMessage(consoleMessage: ConsoleMessage): Boolean {
@@ -256,6 +268,7 @@ class MainActivity : Activity() {
         )
     }
 
+    @SuppressLint("WrongConstant")
     @Deprecated("Activity result API kept dependency-free for the lightweight shell")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -345,7 +358,7 @@ class MainActivity : Activity() {
                 if (kind == "model") {
                     prefs.edit().putString("model_id", makeModelId(destination.name)).apply()
                 }
-                if ((kind == "model" || kind == "mmproj") && nativeBridge.isRunning()) stopModel()
+                if ((kind == "model" || kind == "mmproj") && inference.isModelLoaded()) stopModel()
                 mainHandler.post {
                     progress.visibility = View.GONE
                     progress.isIndeterminate = false
@@ -390,17 +403,16 @@ class MainActivity : Activity() {
         setStatus("正在加载模型到手机内存；首次载入可能需要数分钟…")
         Thread {
             try {
-                if (nativeBridge.isRunning()) nativeBridge.stopServer()
+                if (inference.isModelLoaded()) inference.stopModel()
                 serverReady = false
                 val mmproj = prefs.getString("mmproj_path", "") ?: ""
                 val modelId = prefs.getString("model_id", "local/qwen3.5-4b") ?: "local/qwen3.5-4b"
-                check(nativeBridge.startServer(modelPath, mmproj, contextSize, modelId)) { "推理服务未能启动" }
+                inference.loadModel(modelPath, mmproj, contextSize, modelId)
                 var ready = false
                 var attempt = 0
-                while (attempt++ < 900) {
-                    if (!nativeBridge.isRunning()) error("模型载入失败。检查 GGUF 与 mmproj 是否匹配、存储空间及可用内存。")
+                while (attempt++ < 30) {
                     if (probeModels()) { ready = true; break }
-                    Thread.sleep(1000)
+                    Thread.sleep(250)
                 }
                 check(ready) { "等待模型加载超时（15分钟）" }
                 serverReady = true
@@ -436,7 +448,7 @@ class MainActivity : Activity() {
 
     private fun stopModel() {
         Thread {
-            try { if (nativeBridge.isRunning()) nativeBridge.stopServer() } catch (_: Exception) { }
+            try { inference.stopModel() } catch (_: Exception) { }
             serverReady = false
             mainHandler.post {
                 loadButton.text = "加载模型"
@@ -499,9 +511,7 @@ class MainActivity : Activity() {
         webView.stopLoading()
         webView.destroy()
         helperServer?.stop()
-        if (try { nativeBridge.isRunning() } catch (_: Exception) { false }) {
-            Thread { try { nativeBridge.stopServer() } catch (_: Exception) { } }.start()
-        }
+        Thread { try { inference.close() } catch (_: Exception) { } }.start()
         super.onDestroy()
     }
 }
