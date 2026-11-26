@@ -184,7 +184,7 @@ const localApiHeaders = (headers = {}) => {
   const bridgeToken = window.LocalLLMNative?.getApiToken?.();
   const token = bridgeToken || window.__LOCAL_LLM_API_TOKEN || '';
   if (!token) console.error('[local-api-auth] native token unavailable');
-  return {...headers, 'X-LocalLLM-Token': token};
+  return {...headers, 'X-Local-LLM-Token': token};
 };
 let controller = null;
 let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
@@ -859,16 +859,23 @@ async function send() {
 
     const total = (performance.now()-t0)/1000;
     const ct = usage?.completion_tokens ?? nchunks;
-    const dur = total - (ttft||0)/1000;
-    const tps = ct > 1 && dur > 0 ? ((ct-1)/dur).toFixed(1) : '-';
-    const pp = usage?.prompt_tokens, prefill = pp > 0 && ttft > 0 ? Math.round(pp/(ttft/1000)) : 0;
-    ui.stats.textContent = `TTFT ${(ttft/1000).toFixed(2)}s` + (prefill ? ` · Prefill ${prefill} tok/s` : '') + ` · 总 ${total.toFixed(1)}s · ${ct} tokens · ${tps} tok/s`
-      + (usage?.prompt_tokens ? ` · prompt ${usage.prompt_tokens}` : '');
-    // 正常复用已加载模型时首字在 ~1 秒内(带图除外)。明显更久 => 大概率触发了模型重载
-    // (别的客户端/旧标签页用不同参数请求, 把模型挤掉了)。本机推理服务 窗口里会有 [RELOAD] 行说明原因。
-    if (!img && ttft > 15000) {
-      ui.stats.textContent += ' · ⚠ 首字很慢: 这次很可能重新加载了模型, 原因见 本机推理服务 窗口的 [RELOAD] 行';
-    }
+    const metrics = usage?.geniex_metrics || {};
+    const modelTtftMs = Number(metrics.ttft_ms);
+    const prefillSpeed = Number(metrics.prefill_tokens_per_second);
+    const decodeSpeed = Number(metrics.decode_tokens_per_second);
+    const promptTimeMs = Number(metrics.prompt_time_ms);
+    const decodeTimeMs = Number(metrics.decode_time_ms);
+    const stats = [];
+    if (Number.isFinite(modelTtftMs) && modelTtftMs > 0) stats.push(`模型 TTFT ${(modelTtftMs/1000).toFixed(2)}s`);
+    if (body.stream && ttft !== null) stats.push(`首字到达 ${(ttft/1000).toFixed(2)}s`);
+    if (Number.isFinite(prefillSpeed) && prefillSpeed > 0) stats.push(`Prefill ${prefillSpeed.toFixed(1)} tok/s`);
+    if (Number.isFinite(decodeSpeed) && decodeSpeed > 0) stats.push(`Decode ${decodeSpeed.toFixed(1)} tok/s`);
+    else if (ct > 0 && total > 0) stats.push(`端到端平均 ${(ct/total).toFixed(1)} tok/s`);
+    stats.push(`总 ${total.toFixed(1)}s`, `${ct} tokens`);
+    if (Number.isFinite(promptTimeMs) && promptTimeMs > 0) stats.push(`模型预填充 ${(promptTimeMs/1000).toFixed(2)}s`);
+    if (Number.isFinite(decodeTimeMs) && decodeTimeMs > 0) stats.push(`模型解码 ${(decodeTimeMs/1000).toFixed(2)}s`);
+    if (usage?.prompt_tokens) stats.push(`prompt ${usage.prompt_tokens}`);
+    ui.stats.textContent = stats.join(' · ');
     saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: ui.stats.textContent });
   } catch (e) {
     if (session !== chatSession) return;      // 已切到新对话: 旧请求被中止是预期行为, 不报错也不改历史

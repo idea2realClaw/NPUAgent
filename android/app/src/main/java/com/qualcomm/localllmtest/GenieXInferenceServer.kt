@@ -2,7 +2,6 @@ package com.qualcomm.localllmtest
 
 import android.content.Context
 import android.net.Uri
-import android.system.Os
 import android.util.Base64
 import android.util.Log
 import com.geniex.sdk.GenieXSdk
@@ -29,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.OutputStreamWriter
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
 import java.io.RandomAccessFile
@@ -48,6 +48,7 @@ internal class GenieXInferenceServer(
     private val generationMutex = Mutex()
     private val serverStarted = AtomicBoolean(false)
     @Volatile private var wrapper: VlmWrapper? = null
+    private var contextHasRun = false
     @Volatile private var modelId = "local/model"
 
     fun loadModel(modelPath: String, mmprojPath: String?, contextSize: Int, requestedModelId: String) {
@@ -60,7 +61,7 @@ internal class GenieXInferenceServer(
             initializeSdk()
             val safeModelId = requestedModelId.ifBlank { "local/${modelFile.nameWithoutExtension}" }
             val cacheModelName = "$safeModelId-${contentFingerprint(modelFile, mmprojFile)}"
-            val localSource = prepareLocalSource(modelFile, mmprojFile, cacheModelName)
+            val localSource = prepareLocalSource(modelFile, mmprojFile)
             val managerDir = File(context.filesDir, "geniex")
             ModelManagerWrapper.init(managerDir.absolutePath).getOrThrow()
 
@@ -99,21 +100,24 @@ internal class GenieXInferenceServer(
                 "GenieX LOCALFS 未解析到 mmproj 文件"
             }
 
-            wrapper?.close()
-            wrapper = VlmWrapper.builder()
-                .vlmCreateInput(
-                    VlmCreateInput(
-                        model_path = paths.model_path,
-                        mmproj_path = resolvedMmproj,
-                        config = ModelConfig(nCtx = contextSize),
-                        runtime_id = "llama_cpp",
-                        compute_unit = "npu"
-                    )
-                )
+            val createInput = VlmCreateInput(
+                model_path = paths.model_path,
+                mmproj_path = resolvedMmproj,
+                config = ModelConfig(nCtx = contextSize),
+                runtime_id = "llama_cpp",
+                compute_unit = "npu"
+            )
+            val newWrapper = VlmWrapper.builder()
+                .vlmCreateInput(createInput)
                 .dispatcher(Dispatchers.IO)
                 .build()
                 .getOrThrow()
-            modelId = safeModelId
+            generationMutex.withLock {
+                wrapper?.close()
+                wrapper = newWrapper
+                contextHasRun = false
+                modelId = safeModelId
+            }
         }
 
         if (serverStarted.compareAndSet(false, true)) {
@@ -131,9 +135,14 @@ internal class GenieXInferenceServer(
     fun isModelLoaded(): Boolean = wrapper != null
 
     fun stopModel() {
-        wrapper?.close()
-        wrapper = null
-        if (serverStarted.compareAndSet(true, false)) stop()
+        runBlocking(Dispatchers.IO) {
+            generationMutex.withLock {
+                wrapper?.close()
+                wrapper = null
+                contextHasRun = false
+                if (serverStarted.compareAndSet(true, false)) stop()
+            }
+        }
     }
 
     override fun serve(session: IHTTPSession): Response {
@@ -198,15 +207,15 @@ internal class GenieXInferenceServer(
     }
 
     private fun streamCompletion(loaded: VlmWrapper, request: PreparedRequest): Response {
-        val input = PipedInputStream(64 * 1024)
+        val input = PipedInputStream(8 * 1024)
         val output = PipedOutputStream(input)
         val response = newChunkedResponse(Response.Status.OK, "text/event-stream; charset=utf-8", input)
         withCors(response)
-        response.addHeader("Cache-Control", "no-cache")
+        response.addHeader("Cache-Control", "no-cache, no-transform")
         response.addHeader("X-Accel-Buffering", "no")
 
         Thread({
-            output.bufferedWriter(Charsets.UTF_8).use { writer ->
+            OutputStreamWriter(output, Charsets.UTF_8).use { writer ->
                 fun emit(value: JSONObject) {
                     writer.write("data: ${value}\n\n")
                     writer.flush()
@@ -256,11 +265,22 @@ internal class GenieXInferenceServer(
         request: PreparedRequest,
         onToken: (String) -> Unit
     ) = generationMutex.withLock {
-        val formatted = loaded.applyChatTemplate(request.messages, null, request.enableThinking)
+        val active = wrapper ?: error("No model loaded")
+        check(active === loaded) { "GenieX model changed while the request was queued" }
+
+        // Keep the native model/HTP session alive between turns. Reset only the
+        // conversation KV state, then replay the complete chat template. Rebuilding
+        // VlmWrapper here reloads multi-GB weights and can race the Hexagon session.
+        if (contextHasRun) {
+            val resetCode = active.reset()
+            check(resetCode == 0) { "GenieX VLM context reset failed ($resetCode)" }
+        }
+        val formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
             .getOrElse { throw it }
-        val config = loaded.injectMediaPathsToConfig(request.messages, request.generationConfig)
+        val config = active.injectMediaPathsToConfig(request.messages, request.generationConfig)
         var profile: com.geniex.sdk.bean.ProfilingData? = null
-        loaded.generateStreamFlow(formatted.formattedText, config).collect { result ->
+        contextHasRun = true
+        active.generateStreamFlow(formatted.formattedText, config).collect { result ->
             when (result) {
                 is LlmStreamResult.Token -> onToken(result.text)
                 is LlmStreamResult.Completed -> profile = result.profile
@@ -381,23 +401,25 @@ internal class GenieXInferenceServer(
         return File(dir, "${UUID.randomUUID()}.$extension").apply { writeBytes(bytes) }
     }
 
-    private fun prepareLocalSource(model: File, mmproj: File?, id: String): File {
-        val sourceRoot = File(context.filesDir, "geniex-local-source")
-        val safeName = id.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-        val dir = File(sourceRoot, safeName)
-        dir.deleteRecursively()
-        check(dir.mkdirs()) { "无法创建 GenieX LOCALFS 源目录" }
-        try {
-            Os.link(model.absolutePath, File(dir, model.name).absolutePath)
-            if (mmproj != null) Os.link(mmproj.absolutePath, File(dir, mmproj.name).absolutePath)
-        } catch (e: Exception) {
-            dir.deleteRecursively()
-            throw IllegalStateException(
-                "无法为 LOCALFS 建立模型文件链接；请确认模型已通过应用导入到其私有存储。为避免额外复制数 GB 文件，未执行复制。",
-                e
-            )
+    private fun prepareLocalSource(model: File, mmproj: File?): File {
+        check(model.isFile) { "模型文件不存在：${model.name}" }
+        val sourceDir = model.canonicalFile.parentFile
+            ?: error("无法解析模型文件目录")
+        val expectedFiles = listOfNotNull(model, mmproj).map { it.canonicalFile }.toSet()
+        check(mmproj == null || (mmproj.isFile && mmproj.canonicalFile.parentFile == sourceDir)) {
+            "主模型与 mmproj 必须位于同一目录"
         }
-        return dir
+        val actualGgufFiles = sourceDir.listFiles { file ->
+            file.isFile && file.extension.equals("gguf", ignoreCase = true)
+        }?.map { it.canonicalFile }?.toSet()
+            ?: error("无法读取模型目录")
+        check(actualGgufFiles == expectedFiles) {
+            "GenieX LOCALFS 要求模型目录仅包含当前选择的 GGUF 与 mmproj；请将这组文件单独导入后重试。"
+        }
+        // LOCALFS requires a directory. The app already imported these large files
+        // into private storage, so pass their containing directory rather than
+        // attempting a hard link (which Android may deny) or duplicating gigabytes.
+        return sourceDir
     }
 
     private fun contentFingerprint(model: File, mmproj: File?): String {
@@ -438,10 +460,17 @@ internal class GenieXInferenceServer(
     }
 
     private fun usage(profile: com.geniex.sdk.bean.ProfilingData?): JSONObject? = profile?.let {
+        val metrics = JSONObject()
+            .put("ttft_ms", it.ttftMs)
+            .put("prompt_time_ms", it.promptTimeMs)
+            .put("decode_time_ms", it.decodeTimeMs)
+            .put("prefill_tokens_per_second", it.prefillSpeed)
+            .put("decode_tokens_per_second", it.decodingSpeed)
         JSONObject()
             .put("prompt_tokens", it.promptTokens)
             .put("completion_tokens", it.generatedTokens)
             .put("total_tokens", it.promptTokens + it.generatedTokens)
+            .put("geniex_metrics", metrics)
     }
 
     private fun streamChunk(id: String, delta: JSONObject, finishReason: String?): JSONObject =
