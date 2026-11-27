@@ -52,6 +52,7 @@ internal class GenieXInferenceServer(
     private val serverStarted = AtomicBoolean(false)
     @Volatile private var wrapper: VlmWrapper? = null
     private var vlmCreateInput: VlmCreateInput? = null
+    private var activeComputeUnit = "npu"
     private var contextHasRun = false
     private var previousMessageCount = 0
     private var lastAssistantText: String? = null
@@ -123,6 +124,7 @@ internal class GenieXInferenceServer(
                 wrapper?.close()
                 wrapper = newWrapper
                 vlmCreateInput = createInput
+                activeComputeUnit = createInput.compute_unit ?: "npu"
                 contextHasRun = false
                 previousMessageCount = 0
                 lastAssistantText = null
@@ -151,6 +153,7 @@ internal class GenieXInferenceServer(
                 wrapper?.close()
                 wrapper = null
                 vlmCreateInput = null
+                activeComputeUnit = "npu"
                 contextHasRun = false
                 previousMessageCount = 0
                 lastAssistantText = null
@@ -289,19 +292,31 @@ internal class GenieXInferenceServer(
         val continuesConversation = previousAnswer != null && previousAnswer.isNotBlank() &&
             request.messages.size >= previousMessageCount && formatted.formattedText.contains(previousAnswer)
         val addedImage = imageCount > previousImageCount
-        val needsFreshContext = contextHasRun && (!continuesConversation || addedImage)
+        // HTP currently aborts inside ggml_hexagon_session::flush_pending while mtmd evaluates image chunks.
+        // Keep text-only requests on NPU, but route image-bearing conversations through the supported CPU backend.
+        val targetComputeUnit = if (imageCount > 0) "cpu" else "npu"
+        val computeUnitChanged = activeComputeUnit != targetComputeUnit
+        val needsFreshContext = computeUnitChanged || (contextHasRun && (!continuesConversation || addedImage))
 
         if (needsFreshContext) {
-            val reason = if (!continuesConversation) "conversation is not a continuation" else "new image added"
+            val reason = when {
+                computeUnitChanged -> "compute unit $activeComputeUnit -> $targetComputeUnit"
+                !continuesConversation -> "conversation is not a continuation"
+                else -> "new image added"
+            }
             Log.i(TAG, "[RELOAD] Recreating VLM context: $reason")
             active.close()
             if (wrapper === active) wrapper = null
-            val createInput = vlmCreateInput ?: error("GenieX model configuration is unavailable")
+            val baseInput = vlmCreateInput ?: error("GenieX model configuration is unavailable")
+            val createInput = if (baseInput.compute_unit == targetComputeUnit) baseInput
+                else baseInput.copy(compute_unit = targetComputeUnit)
             active = VlmWrapper.builder()
                 .vlmCreateInput(createInput)
                 .dispatcher(Dispatchers.IO)
                 .build()
                 .getOrThrow()
+            vlmCreateInput = createInput
+            activeComputeUnit = targetComputeUnit
             wrapper = active
             contextHasRun = false
             previousMessageCount = 0
