@@ -641,7 +641,14 @@ function dropMore(kept, extra) {
   return { kept: k, dropped: n };
 }
 
+let sendInProgress = false;
 async function send() {
+  if (sendInProgress || controller) return;
+  sendInProgress = true;
+  try { await sendMessage(); }
+  finally { sendInProgress = false; }
+}
+async function sendMessage() {
   const text = $('input').value.trim();
   if (!text && !pendingImage) return;
   if (nativeAndroid && document.activeElement === $('input')) $('input').blur();
@@ -690,6 +697,9 @@ async function send() {
   }
 
   history.push(newUser);
+  const hasImageHistory = history.some(message => Array.isArray(message.content) &&
+    message.content.some(part => part.type === 'image_url'));
+  const requestStallMs = nativeAndroid && hasImageHistory ? 240000 : STALL_MS;
   addMsg('user', {text, image: img});
   $('input').value = ''; $('input').style.height = 'auto';
   pendingImage = null; $('preview').classList.remove('show');
@@ -707,7 +717,7 @@ async function send() {
 
   const body = { model:$('model').value.trim(), messages, stream:nativeAndroid || $('stream').checked,
                  temperature:parseFloat($('temp').value) };
-  const canUseTools = toolsEnabled();
+  const canUseTools = !img && toolsEnabled();
   if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
   const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
   if (body.stream) body.stream_options = { include_usage:true };
@@ -716,7 +726,7 @@ async function send() {
   showThinking(ui);
   controller = new AbortController(); setBusy(true);
   stalled = false;
-  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, STALL_MS); };
+  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, requestStallMs); };
   armStall();
   const t0 = performance.now(); let ttft = null, think = '', answer = '', usage = null, nchunks = 0;
   let toolLog = null;                       // 本轮工具调用(名称/参数/结果), 随对话一起保存
@@ -902,7 +912,7 @@ async function send() {
     if (e.name === 'AbortError' && stalled) {
       history.pop();
       ui.bubble.parentElement.classList.add('error');
-      ui.body.textContent = '服务超过 ' + (STALL_MS/1000) + ' 秒没有响应, 已停止等待。';
+      ui.body.textContent = '服务超过 ' + (requestStallMs/1000) + ' 秒没有响应, 已停止等待。';
       ui.stats.textContent = '生成线程可能已卡死(状态灯仍是绿色, 因为只检测连通性)。请查看 本机推理服务 窗口, 必要时关闭后重新运行 应用控制栏。';
       $('input').value = text;
       if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }

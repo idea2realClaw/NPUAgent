@@ -111,9 +111,15 @@ internal class GenieXInferenceServer(
             val createInput = VlmCreateInput(
                 model_path = paths.model_path,
                 mmproj_path = resolvedMmproj,
-                config = ModelConfig(nCtx = contextSize),
+                config = if (resolvedMmproj != null) {
+                    ModelConfig(
+                        nCtx = contextSize.coerceAtMost(12_288),
+                        nBatch = 256,
+                        nUBatch = 128
+                    )
+                } else ModelConfig(nCtx = contextSize),
                 runtime_id = "llama_cpp",
-                compute_unit = "npu"
+                compute_unit = if (resolvedMmproj != null) "cpu" else "npu"
             )
             val newWrapper = VlmWrapper.builder()
                 .vlmCreateInput(createInput)
@@ -285,48 +291,90 @@ internal class GenieXInferenceServer(
     ) = generationMutex.withLock {
         var active = wrapper ?: error("No model loaded")
         check(active === loaded) { "GenieX model changed while the request was queued" }
-        var formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
+        val latestUserIndex = request.messages.indexOfLast { it.role == "user" }
+        val hasImageInLatestUser = latestUserIndex >= 0 &&
+            request.messages[latestUserIndex].contents.any { it.type == "image" }
+        val inferenceMessages = request.messages.mapIndexed { index, message ->
+            val hadImage = message.contents.any { it.type == "image" }
+            val keepCurrentImage = hasImageInLatestUser && index == latestUserIndex
+            val contents = if (keepCurrentImage) message.contents
+                else message.contents.filterNot { it.type == "image" }
+            when {
+                keepCurrentImage && contents.none { it.type == "text" && !it.text.isNullOrBlank() } ->
+                    message.copy(contents = contents + VlmContent("text", "请简要描述这张图片。"))
+                hadImage && contents.isEmpty() -> message.copy(
+                    contents = listOf(VlmContent("text", "[Earlier image omitted; use the assistant's previous description.]"))
+                )
+                contents.size == message.contents.size -> message
+                else -> message.copy(contents = contents)
+            }
+        }.toTypedArray()
+        val imageCount = inferenceMessages.sumOf { message ->
+            message.contents.count { it.type == "image" }
+        }
+        val hasImageHistory = request.messages.any { message ->
+            message.contents.any { it.type == "image" }
+        }
+        var formatted = active.applyChatTemplate(inferenceMessages, null, request.enableThinking)
             .getOrElse { throw it }
-        val imageCount = request.imageFiles.size
         val previousAnswer = lastAssistantText
         val continuesConversation = previousAnswer != null && previousAnswer.isNotBlank() &&
             request.messages.size >= previousMessageCount && formatted.formattedText.contains(previousAnswer)
-        val addedImage = imageCount > previousImageCount
         // HTP currently aborts inside ggml_hexagon_session::flush_pending while mtmd evaluates image chunks.
-        // Keep text-only requests on NPU, but route image-bearing conversations through the supported CPU backend.
-        val targetComputeUnit = if (imageCount > 0) "cpu" else "npu"
+        // Load models with mmproj on CPU from the outset to avoid a high-memory NPU-to-CPU model swap.
+        val requiresCpuVlm = vlmCreateInput?.mmproj_path?.isNotBlank() == true
+        require(imageCount == 0 || requiresCpuVlm) {
+            "Image input requires an imported mmproj file; import the matching mmproj and reload the model."
+        }
+        val targetComputeUnit = if (requiresCpuVlm) "cpu" else "npu"
         val computeUnitChanged = activeComputeUnit != targetComputeUnit
-        val needsFreshContext = computeUnitChanged || (contextHasRun && (!continuesConversation || addedImage))
+        val resetContext = contextHasRun && (!continuesConversation || hasImageHistory) && !computeUnitChanged
+        // Rebuild after image turns rather than reusing/resetting a VLM context that has consumed image embeddings.
+        val needsFreshContext = computeUnitChanged || (contextHasRun && hasImageHistory)
 
         if (needsFreshContext) {
             val reason = when {
                 computeUnitChanged -> "compute unit $activeComputeUnit -> $targetComputeUnit"
-                !continuesConversation -> "conversation is not a continuation"
-                else -> "new image added"
+                contextHasRun && hasImageHistory -> "rebuilding multimodal history"
+                else -> "conversation is not a continuation"
             }
             Log.i(TAG, "[RELOAD] Recreating VLM context: $reason")
             active.close()
             if (wrapper === active) wrapper = null
             val baseInput = vlmCreateInput ?: error("GenieX model configuration is unavailable")
-            val createInput = if (baseInput.compute_unit == targetComputeUnit) baseInput
-                else baseInput.copy(compute_unit = targetComputeUnit)
+            // Image evaluation has a higher peak footprint; cap its CPU-side context and batch sizes for mobile RAM.
+            // Keep the base input unchanged so text requests restore the user's selected context settings.
+            val imageConfig = if (targetComputeUnit == "cpu") baseInput.config.copy(
+                nCtx = baseInput.config.nCtx.coerceAtMost(12_288),
+                nBatch = baseInput.config.nBatch.takeIf { it > 0 }?.coerceAtMost(256) ?: 256,
+                nUBatch = baseInput.config.nUBatch.takeIf { it > 0 }?.coerceAtMost(128) ?: 128
+            ) else baseInput.config
+            val createInput = baseInput.copy(compute_unit = targetComputeUnit, config = imageConfig)
             active = VlmWrapper.builder()
                 .vlmCreateInput(createInput)
                 .dispatcher(Dispatchers.IO)
                 .build()
                 .getOrThrow()
-            vlmCreateInput = createInput
+            vlmCreateInput = baseInput
             activeComputeUnit = targetComputeUnit
             wrapper = active
             contextHasRun = false
             previousMessageCount = 0
             lastAssistantText = null
             previousImageCount = 0
-            formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
+            formatted = active.applyChatTemplate(inferenceMessages, null, request.enableThinking)
                 .getOrElse { throw it }
+        } else if (resetContext) {
+            val resetCode = active.reset()
+            check(resetCode == 0) { "GenieX VLM context reset failed: code=$resetCode" }
+            Log.i(TAG, "[RESET] Cleared native context without reloading model")
+            contextHasRun = false
+            previousMessageCount = 0
+            previousImageCount = 0
+            lastAssistantText = null
         }
 
-        val config = active.injectMediaPathsToConfig(request.messages, request.generationConfig)
+        val config = active.injectMediaPathsToConfig(inferenceMessages, request.generationConfig)
         val generatedText = StringBuilder()
         var profile: com.geniex.sdk.bean.ProfilingData? = null
         contextHasRun = true
@@ -412,7 +460,7 @@ internal class GenieXInferenceServer(
                 frequencyPenalty = body.optDouble("frequency_penalty", 0.0).toFloat().coerceIn(-2f, 2f)
             )
             val generationConfig = GenerationConfig(
-                maxTokens = body.optInt("max_tokens", 1024).coerceIn(1, 8192),
+                maxTokens = body.optInt("max_tokens", 1024).let { if (it <= 0) 1024 else it }.coerceIn(1, 8192),
                 samplerConfig = sampler
             )
             return PreparedRequest(
