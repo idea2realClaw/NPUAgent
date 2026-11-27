@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -274,8 +277,9 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         val uri = data?.data
         if (requestCode == REQ_IMAGE) {
-            imageCallback?.onReceiveValue(if (resultCode == RESULT_OK && uri != null) arrayOf(uri) else null)
+            imageCallback?.onReceiveValue(null)
             imageCallback = null
+            if (resultCode == RESULT_OK && uri != null) processPickedImage(uri)
             return
         }
         if (resultCode != RESULT_OK || uri == null) return
@@ -374,6 +378,94 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    /** Decode camera-sized photos at a bounded resolution before they enter the WebView. */
+    private fun processPickedImage(uri: Uri) {
+        Thread({
+            val result = runCatching { downsampleImageDataUri(uri) }
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                result.onSuccess { dataUri ->
+                    val quoted = org.json.JSONObject.quote(dataUri)
+                    webView.evaluateJavascript("window.acceptNativeImageDataUri($quoted);", null)
+                }.onFailure { error ->
+                    Toast.makeText(this, "图片处理失败：${error.message ?: "无法读取图片"}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "image-downsample").apply { isDaemon = true }.start()
+    }
+
+    private fun downsampleImageDataUri(uri: Uri): String {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val boundsStream = contentResolver.openInputStream(uri) ?: error("无法读取图片")
+        boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        require(width > 0 && height > 0) { "图片尺寸无效" }
+        require(width.toLong() * height <= 100_000_000L) { "图片分辨率过高" }
+
+        val maxEdge = maxOf(width, height)
+        var sampleSize = 1
+        while (maxEdge / (sampleSize * 2) > 1_536) sampleSize *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        var bitmap = contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: error("图片解码失败")
+
+        try {
+            val orientation = runCatching {
+                contentResolver.openInputStream(uri)?.use {
+                    android.media.ExifInterface(it).getAttributeInt(
+                        android.media.ExifInterface.TAG_ORIENTATION,
+                        android.media.ExifInterface.ORIENTATION_NORMAL
+                    )
+                } ?: android.media.ExifInterface.ORIENTATION_NORMAL
+            }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+            val transform = Matrix()
+            when (orientation) {
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transform.setScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> transform.setRotate(180f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> transform.setScale(1f, -1f)
+                android.media.ExifInterface.ORIENTATION_TRANSPOSE -> {
+                    transform.setRotate(90f); transform.postScale(-1f, 1f)
+                }
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> transform.setRotate(90f)
+                android.media.ExifInterface.ORIENTATION_TRANSVERSE -> {
+                    transform.setRotate(270f); transform.postScale(-1f, 1f)
+                }
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> transform.setRotate(270f)
+            }
+            if (!transform.isIdentity) {
+                val oriented = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, transform, true)
+                if (oriented !== bitmap) {
+                    bitmap.recycle()
+                    bitmap = oriented
+                }
+            }
+
+            val scale = minOf(1f, 768f / maxOf(bitmap.width, bitmap.height))
+            if (scale < 1f) {
+                val resized = Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+                if (resized !== bitmap) {
+                    bitmap.recycle()
+                    bitmap = resized
+                }
+            }
+
+            val bytes = java.io.ByteArrayOutputStream().use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)) { "无法压缩图片" }
+                output.toByteArray()
+            }
+            return "data:image/jpeg;base64," + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun validateRagDatabase(file: File) {
