@@ -75,7 +75,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        contextSize = prefs.getInt("context_size", 16_384).coerceIn(16_384, 32_768)
+        contextSize = prefs.getInt("context_size", 16_384).coerceIn(12_288, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
 
         val root = LinearLayout(this).apply {
@@ -119,9 +119,9 @@ class MainActivity : Activity() {
             adapter = ArrayAdapter(
                 this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,
-                listOf("16K 上下文", "32K 上下文")
+                listOf("12K 上下文", "16K 上下文", "32K 上下文")
             )
-            setSelection(if (contextSize >= 32_768) 1 else 0)
+            setSelection(if (contextSize >= 32_768) 2 else if (contextSize >= 16_384) 1 else 0)
         }
         controls.addView(contextSpinner, LinearLayout.LayoutParams(dp(128), dp(44)))
         contextSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -129,13 +129,13 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 if (initial) { initial = false; return }
-                val requested = if (position == 1) 32_768 else 16_384
+                val requested = when (position) { 0 -> 12_288; 1 -> 16_384; else -> 32_768 }
                 if (requested == contextSize) return
                 if (serverReady) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle("更改上下文长度")
                         .setMessage("更改上下文需要重新加载模型，8GB 设备使用 32K 可能内存不足。继续吗？")
-                        .setNegativeButton("取消") { _, _ -> contextSpinner.setSelection(if (contextSize >= 32_768) 1 else 0) }
+                        .setNegativeButton("取消") { _, _ -> contextSpinner.setSelection(if (contextSize >= 32_768) 2 else if (contextSize >= 16_384) 1 else 0) }
                         .setPositiveButton("重新加载") { _, _ -> contextSize = requested; prefs.edit().putInt("context_size", contextSize).apply(); loadModel() }
                         .show()
                 } else {
@@ -198,6 +198,7 @@ class MainActivity : Activity() {
                     if (view == null || url?.startsWith("http://127.0.0.1:$UI_PORT/") != true) return
                     // The bridge should already expose this; inject the same process token as a fallback.
                     view.evaluateJavascript("window.__LOCAL_LLM_API_TOKEN = '$apiToken'; true;", null)
+                    view.evaluateJavascript("(function(){var e=document.getElementById('appVersion');if(e)e.textContent='v${BuildConfig.APP_VERSION}';return true;})()", null)
                     val probe = "JSON.stringify({bridge:!!window.LocalLLMNative,getter:typeof window.LocalLLMNative?.getApiToken,directLength:(window.LocalLLMNative?.getApiToken?.()||'').length,injectedLength:(window.__LOCAL_LLM_API_TOKEN||'').length})"
                     view.evaluateJavascript(probe) { result ->
                         android.util.Log.d("LocalLLM-Web", "API token bridge probe=$result")

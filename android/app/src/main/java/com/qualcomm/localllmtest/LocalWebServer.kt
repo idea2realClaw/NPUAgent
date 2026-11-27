@@ -126,9 +126,7 @@ internal class LocalWebServer(
     }
 
     private fun readBody(session: IHTTPSession): String {
-        val files = HashMap<String, String>()
-        session.parseBody(files)
-        return files["postData"] ?: "{}"
+        return readUtf8Body(session).ifEmpty { "{}" }
     }
 
     private fun json(value: JSONObject, status: Response.Status = Response.Status.OK): Response =

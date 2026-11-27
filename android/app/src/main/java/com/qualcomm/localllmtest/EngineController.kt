@@ -140,9 +140,7 @@ internal class EngineController(
         val uri = session.uri
         if (uri.startsWith("/internal/")) return plain(Response.Status.NOT_FOUND, "Not found")
         val body = if (session.method == Method.POST || session.method == Method.PUT) {
-            val files = HashMap<String, String>()
-            session.parseBody(files)
-            files["postData"]
+            readUtf8Body(session)
         } else null
         val query = session.queryParameterString?.let { "?$it" } ?: ""
         var attempt = 0
@@ -154,7 +152,8 @@ internal class EngineController(
             // NanoHTTPD gzips text/* when the client accepts it, which buffers the whole SSE stream.
             connection.setRequestProperty("Accept-Encoding", "identity")
             val contentType = session.headers["content-type"]
-            if (contentType != null) connection.setRequestProperty("Content-Type", contentType)
+            if (body != null) connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            else if (contentType != null) connection.setRequestProperty("Content-Type", contentType)
             val status: Int
             try {
                 if (body != null) {

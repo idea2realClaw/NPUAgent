@@ -238,9 +238,7 @@ internal class GenieXInferenceServer(
             )
             "/internal/load" -> {
                 if (loadState == "loading") return json(Response.Status.CONFLICT, errorBody("already loading"))
-                val files = HashMap<String, String>()
-                session.parseBody(files)
-                val args = JSONObject(files["postData"] ?: error("Missing body"))
+                val args = JSONObject(readUtf8Body(session).ifEmpty { error("Missing body") })
                 loadState = "loading"; loadPct = 0; loadStage = "准备加载"; loadError = null
                 Thread({
                     try {
@@ -279,9 +277,7 @@ internal class GenieXInferenceServer(
 
     private fun chatCompletion(session: IHTTPSession): Response {
         val loaded = wrapper ?: return json(Response.Status.SERVICE_UNAVAILABLE, errorBody("No model loaded"))
-        val files = HashMap<String, String>()
-        session.parseBody(files)
-        val rawBody = files["postData"] ?: error("Missing JSON request body")
+        val rawBody = readUtf8Body(session).ifEmpty { error("Missing JSON request body") }
         val body = JSONObject(rawBody)
         val request = prepareRequest(body)
         val stream = body.optBoolean("stream", false)

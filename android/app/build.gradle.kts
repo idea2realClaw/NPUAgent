@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
+val appVersion = "0.0.2"
+
 android {
     namespace = "com.qualcomm.localllmtest"
     compileSdk = 36
@@ -13,7 +16,8 @@ android {
         minSdk = 28
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = appVersion
+        buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
 
     }
@@ -30,6 +34,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    buildFeatures { buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true } }
 }
 
