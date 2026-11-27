@@ -56,19 +56,36 @@ internal class GenieXInferenceServer(
     private var contextHasRun = false
     private var previousMessageCount = 0
     private var lastAssistantText: String? = null
+    private var lastPrompt: String? = null
     private var previousImageCount = 0
     @Volatile private var modelId = "local/model"
+    @Volatile var engineToken: String = ""
+    @Volatile private var loadState = "idle"
+    @Volatile private var loadPct = 0
+    @Volatile private var loadStage = ""
+    @Volatile private var loadError: String? = null
 
-    fun loadModel(modelPath: String, mmprojPath: String?, contextSize: Int, requestedModelId: String) {
+    private class ContextResetRequired : Exception("context reset required")
+
+    fun loadModel(
+        modelPath: String,
+        mmprojPath: String?,
+        contextSize: Int,
+        requestedModelId: String,
+        onProgress: (Int, String) -> Unit = { _, _ -> }
+    ) {
         val modelFile = File(modelPath).canonicalFile
         require(modelFile.isFile) { "GGUF 模型文件不存在" }
         val mmprojFile = mmprojPath?.takeIf { it.isNotBlank() }?.let(::File)?.canonicalFile
         require(mmprojFile == null || mmprojFile.isFile) { "mmproj 文件不存在" }
 
+        onProgress(0, "准备加载")
         runBlocking(Dispatchers.IO) {
             initializeSdk()
+            onProgress(5, "初始化 GenieX SDK")
             val safeModelId = requestedModelId.ifBlank { "local/${modelFile.nameWithoutExtension}" }
             val cacheModelName = "$safeModelId-${contentFingerprint(modelFile, mmprojFile)}"
+            onProgress(10, "校验模型文件")
             val localSource = prepareLocalSource(modelFile, mmprojFile)
             val managerDir = File(context.filesDir, "geniex")
             ModelManagerWrapper.init(managerDir.absolutePath).getOrThrow()
@@ -111,21 +128,34 @@ internal class GenieXInferenceServer(
             val createInput = VlmCreateInput(
                 model_path = paths.model_path,
                 mmproj_path = resolvedMmproj,
-                config = if (resolvedMmproj != null) {
-                    ModelConfig(
-                        nCtx = contextSize.coerceAtMost(12_288),
-                        nBatch = 256,
-                        nUBatch = 128
-                    )
-                } else ModelConfig(nCtx = contextSize),
+                config = ModelConfig(nCtx = contextSize),
                 runtime_id = "llama_cpp",
-                compute_unit = if (resolvedMmproj != null) "cpu" else "npu"
+                compute_unit = "npu"
             )
-            val newWrapper = VlmWrapper.builder()
-                .vlmCreateInput(createInput)
-                .dispatcher(Dispatchers.IO)
-                .build()
-                .getOrThrow()
+            onProgress(15, "加载模型到 NPU 运行时")
+            val expectedBytes = (File(paths.model_path).length() + (resolvedMmproj?.let { File(it).length() } ?: 0L)).coerceAtLeast(1L)
+            val startRss = residentBytes()
+            val monitor = Thread {
+                try {
+                    var shown = 15
+                    while (!Thread.currentThread().isInterrupted) {
+                        val loaded = (residentBytes() - startRss).coerceAtLeast(0L)
+                        shown = maxOf(shown, (15 + loaded * 84 / expectedBytes).toInt().coerceIn(15, 99))
+                        onProgress(shown, "加载模型到 NPU 运行时")
+                        Thread.sleep(250)
+                    }
+                } catch (_: InterruptedException) { }
+            }.apply { isDaemon = true; start() }
+            val newWrapper = try {
+                VlmWrapper.builder()
+                    .vlmCreateInput(createInput)
+                    .dispatcher(Dispatchers.IO)
+                    .build()
+                    .getOrThrow()
+            } finally {
+                monitor.interrupt()
+            }
+            onProgress(100, "模型加载完成")
             generationMutex.withLock {
                 wrapper?.close()
                 wrapper = newWrapper
@@ -134,22 +164,28 @@ internal class GenieXInferenceServer(
                 contextHasRun = false
                 previousMessageCount = 0
                 lastAssistantText = null
+                lastPrompt = null
                 previousImageCount = 0
                 modelId = safeModelId
             }
         }
+    }
 
+    /** Starts the loopback HTTP listener of this engine process (the model is loaded separately). */
+    fun startHttp() {
         if (serverStarted.compareAndSet(false, true)) {
             try {
                 start(SOCKET_READ_TIMEOUT, false)
             } catch (e: IOException) {
                 serverStarted.set(false)
-                wrapper?.close()
-                wrapper = null
                 throw e
             }
         }
     }
+
+    private fun residentBytes(): Long = runCatching {
+        File("/proc/self/statm").readText().trim().split(Regex("\\s+"))[1].toLong() * 4096L
+    }.getOrDefault(0L)
 
     fun isModelLoaded(): Boolean = wrapper != null
 
@@ -163,8 +199,8 @@ internal class GenieXInferenceServer(
                 contextHasRun = false
                 previousMessageCount = 0
                 lastAssistantText = null
+                lastPrompt = null
                 previousImageCount = 0
-                if (serverStarted.compareAndSet(true, false)) stop()
             }
         }
     }
@@ -173,14 +209,60 @@ internal class GenieXInferenceServer(
         if (session.method == Method.OPTIONS) return withCors(newFixedLengthResponse(Response.Status.OK, "text/plain", ""))
         return try {
             when {
+                session.uri.startsWith("/internal/") -> internalApi(session)
                 session.uri == "/health" && session.method == Method.GET -> json(Response.Status.OK, JSONObject().put("status", "ok"))
                 session.uri == "/v1/models" && session.method == Method.GET -> modelsResponse()
                 session.uri == "/v1/chat/completions" && session.method == Method.POST -> chatCompletion(session)
                 else -> json(Response.Status.NOT_FOUND, errorBody("Not found"))
             }
+        } catch (e: ContextResetRequired) {
+            json(
+                Response.Status.CONFLICT,
+                JSONObject().put("error", JSONObject().put("message", "context reset required").put("type", "context_reset_required"))
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Inference request failed", e)
             json(Response.Status.INTERNAL_ERROR, errorBody(e.message ?: "Inference request failed"))
+        }
+    }
+
+    private fun internalApi(session: IHTTPSession): Response {
+        if (engineToken.isEmpty() || session.headers["x-engine-token"] != engineToken) {
+            return json(Response.Status.FORBIDDEN, errorBody("forbidden"))
+        }
+        return when (session.uri) {
+            "/internal/status" -> json(
+                Response.Status.OK,
+                JSONObject().put("state", loadState).put("pct", loadPct).put("stage", loadStage)
+                    .put("error", loadError ?: JSONObject.NULL)
+            )
+            "/internal/load" -> {
+                if (loadState == "loading") return json(Response.Status.CONFLICT, errorBody("already loading"))
+                val files = HashMap<String, String>()
+                session.parseBody(files)
+                val args = JSONObject(files["postData"] ?: error("Missing body"))
+                loadState = "loading"; loadPct = 0; loadStage = "准备加载"; loadError = null
+                Thread({
+                    try {
+                        loadModel(
+                            args.getString("modelPath"), args.optString("mmprojPath", ""),
+                            args.getInt("contextSize"), args.optString("modelId", "")
+                        ) { pct, stage -> loadPct = pct; loadStage = stage }
+                        loadState = "ready"
+                    } catch (e: Throwable) {
+                        Log.e(TAG, "Model load failed", e)
+                        loadError = e.message ?: e.javaClass.simpleName
+                        loadState = "error"
+                    }
+                }, "geniex-model-load").start()
+                json(Response.Status.OK, JSONObject().put("state", "loading"))
+            }
+            "/internal/exit" -> {
+                // A fresh process is the only reliable way to get a clean Hexagon session + KV cache.
+                Thread({ Thread.sleep(150); android.os.Process.killProcess(android.os.Process.myPid()) }, "geniex-exit").start()
+                json(Response.Status.OK, JSONObject().put("state", "exiting"))
+            }
+            else -> json(Response.Status.NOT_FOUND, errorBody("Not found"))
         }
     }
 
@@ -203,6 +285,12 @@ internal class GenieXInferenceServer(
         val body = JSONObject(rawBody)
         val request = prepareRequest(body)
         val stream = body.optBoolean("stream", false)
+        try {
+            requireUsableContext(loaded, request)
+        } catch (e: Throwable) {
+            request.imageFiles.forEach { it.delete() }
+            throw e
+        }
         return if (stream) streamCompletion(loaded, request) else complete(loaded, request)
     }
 
@@ -284,13 +372,15 @@ internal class GenieXInferenceServer(
         return response
     }
 
-    private suspend fun generate(
-        loaded: VlmWrapper,
-        request: PreparedRequest,
-        onToken: (String) -> Unit
-    ) = generationMutex.withLock {
-        var active = wrapper ?: error("No model loaded")
-        check(active === loaded) { "GenieX model changed while the request was queued" }
+    private class Plan(
+        val inferenceMessages: Array<VlmChatMessage>,
+        val imageCount: Int,
+        val promptText: String,
+        val continues: Boolean
+    )
+
+    /** Builds the prompt for [request]. Caller must hold [generationMutex]. */
+    private suspend fun plan(active: VlmWrapper, request: PreparedRequest): Plan {
         val latestUserIndex = request.messages.indexOfLast { it.role == "user" }
         val hasImageInLatestUser = latestUserIndex >= 0 &&
             request.messages[latestUserIndex].contents.any { it.type == "image" }
@@ -309,77 +399,60 @@ internal class GenieXInferenceServer(
                 else -> message.copy(contents = contents)
             }
         }.toTypedArray()
-        val imageCount = inferenceMessages.sumOf { message ->
-            message.contents.count { it.type == "image" }
-        }
-        val hasImageHistory = request.messages.any { message ->
-            message.contents.any { it.type == "image" }
-        }
-        var formatted = active.applyChatTemplate(inferenceMessages, null, request.enableThinking)
+        val imageCount = inferenceMessages.sumOf { message -> message.contents.count { it.type == "image" } }
+        val formatted = active.applyChatTemplate(inferenceMessages, null, request.enableThinking)
             .getOrElse { throw it }
-        val previousAnswer = lastAssistantText
-        val continuesConversation = previousAnswer != null && previousAnswer.isNotBlank() &&
-            request.messages.size >= previousMessageCount && formatted.formattedText.contains(previousAnswer)
-        // HTP currently aborts inside ggml_hexagon_session::flush_pending while mtmd evaluates image chunks.
-        // Load models with mmproj on CPU from the outset to avoid a high-memory NPU-to-CPU model swap.
-        val requiresCpuVlm = vlmCreateInput?.mmproj_path?.isNotBlank() == true
-        require(imageCount == 0 || requiresCpuVlm) {
+        require(imageCount == 0 || vlmCreateInput?.mmproj_path?.isNotBlank() == true) {
             "Image input requires an imported mmproj file; import the matching mmproj and reload the model."
         }
-        val targetComputeUnit = if (requiresCpuVlm) "cpu" else "npu"
-        val computeUnitChanged = activeComputeUnit != targetComputeUnit
-        val resetContext = contextHasRun && (!continuesConversation || hasImageHistory) && !computeUnitChanged
-        // Rebuild after image turns rather than reusing/resetting a VLM context that has consumed image embeddings.
-        val needsFreshContext = computeUnitChanged || (contextHasRun && hasImageHistory)
+        // GenieX tracks the processed prompt by character offset (prompt + generated text). Qwen's template drops the
+        // <think> block from earlier assistant turns, so the re-templated history never matches that text. Build the
+        // continuation ourselves: processed prompt + generated text + <|im_end|> + the new user turn only.
+        val previousPrompt = lastPrompt
+        val previousGenerated = lastAssistantText
+        val newUserStart = formatted.formattedText.lastIndexOf("<|im_start|>user")
+        val appendsOneTurn = previousPrompt != null && previousGenerated != null &&
+            request.messages.size == previousMessageCount + 2 &&
+            request.messages[previousMessageCount].role == "assistant" &&
+            request.messages.last().role == "user" && newUserStart >= 0
+        val continues = contextHasRun && appendsOneTurn
+        val promptText = if (continues) {
+            previousPrompt + previousGenerated + "<|im_end|>\n" + formatted.formattedText.substring(newUserStart)
+        } else formatted.formattedText
+        return Plan(inferenceMessages, imageCount, promptText, continues)
+    }
 
-        if (needsFreshContext) {
-            val reason = when {
-                computeUnitChanged -> "compute unit $activeComputeUnit -> $targetComputeUnit"
-                contextHasRun && hasImageHistory -> "rebuilding multimodal history"
-                else -> "conversation is not a continuation"
+    /**
+     * A used context can only be extended: this hybrid-memory model cannot roll back its KV cache, and re-creating
+     * the wrapper in the same process aborts in ggml-hexagon (dspqueue_read 0x2e) on the first decode. Anything that
+     * is not a one-turn continuation therefore needs a fresh engine process, which the proxy arranges (HTTP 409).
+     */
+    private fun requireUsableContext(loaded: VlmWrapper, request: PreparedRequest) {
+        runBlocking(Dispatchers.IO) {
+            generationMutex.withLock {
+                val active = wrapper ?: error("No model loaded")
+                check(active === loaded) { "GenieX model changed while the request was queued" }
+                if (contextHasRun && !plan(active, request).continues) throw ContextResetRequired()
             }
-            Log.i(TAG, "[RELOAD] Recreating VLM context: $reason")
-            active.close()
-            if (wrapper === active) wrapper = null
-            val baseInput = vlmCreateInput ?: error("GenieX model configuration is unavailable")
-            // Image evaluation has a higher peak footprint; cap its CPU-side context and batch sizes for mobile RAM.
-            // Keep the base input unchanged so text requests restore the user's selected context settings.
-            val imageConfig = if (targetComputeUnit == "cpu") baseInput.config.copy(
-                nCtx = baseInput.config.nCtx.coerceAtMost(12_288),
-                nBatch = baseInput.config.nBatch.takeIf { it > 0 }?.coerceAtMost(256) ?: 256,
-                nUBatch = baseInput.config.nUBatch.takeIf { it > 0 }?.coerceAtMost(128) ?: 128
-            ) else baseInput.config
-            val createInput = baseInput.copy(compute_unit = targetComputeUnit, config = imageConfig)
-            active = VlmWrapper.builder()
-                .vlmCreateInput(createInput)
-                .dispatcher(Dispatchers.IO)
-                .build()
-                .getOrThrow()
-            vlmCreateInput = baseInput
-            activeComputeUnit = targetComputeUnit
-            wrapper = active
-            contextHasRun = false
-            previousMessageCount = 0
-            lastAssistantText = null
-            previousImageCount = 0
-            formatted = active.applyChatTemplate(inferenceMessages, null, request.enableThinking)
-                .getOrElse { throw it }
-        } else if (resetContext) {
-            val resetCode = active.reset()
-            check(resetCode == 0) { "GenieX VLM context reset failed: code=$resetCode" }
-            Log.i(TAG, "[RESET] Cleared native context without reloading model")
-            contextHasRun = false
-            previousMessageCount = 0
-            previousImageCount = 0
-            lastAssistantText = null
         }
+    }
 
-        val config = active.injectMediaPathsToConfig(inferenceMessages, request.generationConfig)
+    private suspend fun generate(
+        loaded: VlmWrapper,
+        request: PreparedRequest,
+        onToken: (String) -> Unit
+    ) = generationMutex.withLock {
+        val active = wrapper ?: error("No model loaded")
+        check(active === loaded) { "GenieX model changed while the request was queued" }
+        val plan = plan(active, request)
+        if (contextHasRun && !plan.continues) throw ContextResetRequired()
+        val config = active.injectMediaPathsToConfig(plan.inferenceMessages, request.generationConfig)
         val generatedText = StringBuilder()
         var profile: com.geniex.sdk.bean.ProfilingData? = null
         contextHasRun = true
+        lastPrompt = null
         lastAssistantText = null
-        active.generateStreamFlow(formatted.formattedText, config).collect { result ->
+        active.generateStreamFlow(plan.promptText, config).collect { result ->
             when (result) {
                 is LlmStreamResult.Token -> {
                     generatedText.append(result.text)
@@ -389,9 +462,10 @@ internal class GenieXInferenceServer(
                 is LlmStreamResult.Error -> throw result.throwable
             }
         }
+        lastPrompt = plan.promptText
         lastAssistantText = generatedText.toString()
         previousMessageCount = request.messages.size
-        previousImageCount = imageCount
+        previousImageCount = plan.imageCount
         profile
     }
 
@@ -643,5 +717,6 @@ internal class GenieXInferenceServer(
 
     private companion object {
         const val TAG = "GenieXInference"
+        const val HTP_TEARDOWN_DELAY_MS = 4000L
     }
 }

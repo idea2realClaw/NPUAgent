@@ -43,7 +43,7 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
-    private val inference by lazy { GenieXInferenceServer(applicationContext, API_PORT) }
+    private val inference by lazy { EngineController(applicationContext, API_PORT, ENGINE_PORT) }
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private lateinit var status: TextView
@@ -69,6 +69,7 @@ class MainActivity : Activity() {
         const val REQ_WORKSPACE = 105
         const val UI_PORT = 18690
         const val API_PORT = 18181
+        const val ENGINE_PORT = 18182
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,7 +168,7 @@ class MainActivity : Activity() {
             visibility = View.GONE
             max = 100
         }
-        nativeHeader.addView(progress, LinearLayout.LayoutParams(-1, dp(3)))
+        nativeHeader.addView(progress, LinearLayout.LayoutParams(-1, dp(8)))
         root.addView(nativeHeader, LinearLayout.LayoutParams(-1, -2))
 
         webView = WebView(this).apply {
@@ -490,16 +491,36 @@ class MainActivity : Activity() {
             return
         }
         progress.visibility = View.VISIBLE
-        progress.isIndeterminate = true
+        progress.isIndeterminate = false
+        progress.progress = 0
         loadButton.isEnabled = false
-        setStatus("正在加载模型到手机内存；首次载入可能需要数分钟…")
+        setStatus("加载模型 0%")
+        inference.progressListener = { pct, stage ->
+            mainHandler.post {
+                if (pct >= 100) {
+                    progress.visibility = View.GONE
+                    setStatus("模型已在本机就绪 · 上下文 ${contextSize / 1024}K")
+                } else {
+                    progress.visibility = View.VISIBLE
+                    progress.isIndeterminate = false
+                    progress.progress = pct
+                    setStatus("重建对话上下文 $pct% · $stage")
+                }
+            }
+        }
         Thread {
             try {
                 if (inference.isModelLoaded()) inference.stopModel()
                 serverReady = false
                 val mmproj = prefs.getString("mmproj_path", "") ?: ""
                 val modelId = prefs.getString("model_id", "local/qwen3.5-4b") ?: "local/qwen3.5-4b"
-                inference.loadModel(modelPath, mmproj, contextSize, modelId)
+                inference.loadModel(modelPath, mmproj, contextSize, modelId) { pct, stage ->
+                    mainHandler.post {
+                        progress.isIndeterminate = false
+                        progress.progress = pct
+                        setStatus("加载模型 $pct% · $stage")
+                    }
+                }
                 var ready = false
                 var attempt = 0
                 while (attempt++ < 30) {
@@ -509,6 +530,7 @@ class MainActivity : Activity() {
                 check(ready) { "等待模型加载超时（15分钟）" }
                 serverReady = true
                 mainHandler.post {
+                    progress.progress = 100
                     progress.visibility = View.GONE
                     loadButton.isEnabled = true
                     loadButton.text = "停止模型"
