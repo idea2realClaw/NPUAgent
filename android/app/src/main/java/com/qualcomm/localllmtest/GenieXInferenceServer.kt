@@ -27,7 +27,10 @@ import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.io.OutputStreamWriter
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
@@ -48,7 +51,11 @@ internal class GenieXInferenceServer(
     private val generationMutex = Mutex()
     private val serverStarted = AtomicBoolean(false)
     @Volatile private var wrapper: VlmWrapper? = null
+    private var vlmCreateInput: VlmCreateInput? = null
     private var contextHasRun = false
+    private var previousMessageCount = 0
+    private var lastAssistantText: String? = null
+    private var previousImageCount = 0
     @Volatile private var modelId = "local/model"
 
     fun loadModel(modelPath: String, mmprojPath: String?, contextSize: Int, requestedModelId: String) {
@@ -115,7 +122,11 @@ internal class GenieXInferenceServer(
             generationMutex.withLock {
                 wrapper?.close()
                 wrapper = newWrapper
+                vlmCreateInput = createInput
                 contextHasRun = false
+                previousMessageCount = 0
+                lastAssistantText = null
+                previousImageCount = 0
                 modelId = safeModelId
             }
         }
@@ -139,7 +150,11 @@ internal class GenieXInferenceServer(
             generationMutex.withLock {
                 wrapper?.close()
                 wrapper = null
+                vlmCreateInput = null
                 contextHasRun = false
+                previousMessageCount = 0
+                lastAssistantText = null
+                previousImageCount = 0
                 if (serverStarted.compareAndSet(true, false)) stop()
             }
         }
@@ -209,7 +224,7 @@ internal class GenieXInferenceServer(
     private fun streamCompletion(loaded: VlmWrapper, request: PreparedRequest): Response {
         val input = PipedInputStream(8 * 1024)
         val output = PipedOutputStream(input)
-        val response = newChunkedResponse(Response.Status.OK, "text/event-stream; charset=utf-8", input)
+        val response = FlushingChunkedResponse(input)
         withCors(response)
         response.addHeader("Cache-Control", "no-cache, no-transform")
         response.addHeader("X-Accel-Buffering", "no")
@@ -265,28 +280,55 @@ internal class GenieXInferenceServer(
         request: PreparedRequest,
         onToken: (String) -> Unit
     ) = generationMutex.withLock {
-        val active = wrapper ?: error("No model loaded")
+        var active = wrapper ?: error("No model loaded")
         check(active === loaded) { "GenieX model changed while the request was queued" }
-
-        // Keep the native model/HTP session alive between turns. Reset only the
-        // conversation KV state, then replay the complete chat template. Rebuilding
-        // VlmWrapper here reloads multi-GB weights and can race the Hexagon session.
-        if (contextHasRun) {
-            val resetCode = active.reset()
-            check(resetCode == 0) { "GenieX VLM context reset failed ($resetCode)" }
-        }
-        val formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
+        var formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
             .getOrElse { throw it }
+        val imageCount = request.imageFiles.size
+        val previousAnswer = lastAssistantText
+        val continuesConversation = previousAnswer != null && previousAnswer.isNotBlank() &&
+            request.messages.size >= previousMessageCount && formatted.formattedText.contains(previousAnswer)
+        val addedImage = imageCount > previousImageCount
+        val needsFreshContext = contextHasRun && (!continuesConversation || addedImage)
+
+        if (needsFreshContext) {
+            val reason = if (!continuesConversation) "conversation is not a continuation" else "new image added"
+            Log.i(TAG, "[RELOAD] Recreating VLM context: $reason")
+            active.close()
+            if (wrapper === active) wrapper = null
+            val createInput = vlmCreateInput ?: error("GenieX model configuration is unavailable")
+            active = VlmWrapper.builder()
+                .vlmCreateInput(createInput)
+                .dispatcher(Dispatchers.IO)
+                .build()
+                .getOrThrow()
+            wrapper = active
+            contextHasRun = false
+            previousMessageCount = 0
+            lastAssistantText = null
+            previousImageCount = 0
+            formatted = active.applyChatTemplate(request.messages, null, request.enableThinking)
+                .getOrElse { throw it }
+        }
+
         val config = active.injectMediaPathsToConfig(request.messages, request.generationConfig)
+        val generatedText = StringBuilder()
         var profile: com.geniex.sdk.bean.ProfilingData? = null
         contextHasRun = true
+        lastAssistantText = null
         active.generateStreamFlow(formatted.formattedText, config).collect { result ->
             when (result) {
-                is LlmStreamResult.Token -> onToken(result.text)
+                is LlmStreamResult.Token -> {
+                    generatedText.append(result.text)
+                    onToken(result.text)
+                }
                 is LlmStreamResult.Completed -> profile = result.profile
                 is LlmStreamResult.Error -> throw result.throwable
             }
         }
+        lastAssistantText = generatedText.toString()
+        previousMessageCount = request.messages.size
+        previousImageCount = imageCount
         profile
     }
 
@@ -508,6 +550,33 @@ internal class GenieXInferenceServer(
         val generationConfig: GenerationConfig,
         val imageFiles: List<File>
     )
+
+    /**
+     * NanoHTTPD's chunked response writer otherwise relies on socket buffering.
+     * Flushing each write keeps SSE events visible as soon as the producer emits them.
+     */
+    private class FlushingChunkedResponse(data: InputStream) : NanoHTTPD.Response(
+        NanoHTTPD.Response.Status.OK,
+        "text/event-stream; charset=utf-8",
+        data,
+        -1L
+    ) {
+        override fun send(outputStream: OutputStream) {
+            val target = outputStream
+            val flushingOutput = object : FilterOutputStream(target) {
+                override fun write(value: Int) {
+                    target.write(value)
+                    target.flush()
+                }
+
+                override fun write(buffer: ByteArray, offset: Int, length: Int) {
+                    target.write(buffer, offset, length)
+                    target.flush()
+                }
+            }
+            super.send(flushingOutput)
+        }
+    }
 
     private companion object {
         const val TAG = "GenieXInference"
