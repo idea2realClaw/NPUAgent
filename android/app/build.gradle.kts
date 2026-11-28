@@ -4,7 +4,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.0.5"
+val appVersion = "0.0.6"
 
 android {
     namespace = "com.qualcomm.localllmtest"
@@ -15,7 +15,7 @@ android {
         applicationId = "com.qualcomm.localllmtest"
         minSdk = 28
         targetSdk = 35
-        versionCode = 3
+        versionCode = 4
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
@@ -50,6 +50,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.qualcomm.qti:geniex-android:0.3.5")
+    implementation("com.qualcomm.qti:geniex-android:0.3.19")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
