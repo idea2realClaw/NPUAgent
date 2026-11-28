@@ -553,9 +553,19 @@ class MainActivity : Activity() {
             "旧模型目录包含其他 GGUF，无法安全整理；请重新导入所选主模型后再导入 mmproj"
         }
         prefs.edit().putString("model_path", relocatedModel.absolutePath).remove("mmproj_path").apply()
+        val relocatedMmproj = selectedMmproj?.let { projector ->
+            File(dedicatedDir, projector.name).takeIf { projector.renameTo(it) }
+        }
+        if (relocatedMmproj != null) {
+            prefs.edit().putString("mmproj_path", relocatedMmproj.absolutePath).apply()
+        }
         mainHandler.post {
             updateModelInfo()
-            setStatus("已隔离旧模型目录；请继续导入匹配的 mmproj")
+            setStatus(if (selectedMmproj != null && relocatedMmproj == null) {
+                "主模型目录已整理；请重新导入与该模型匹配的 mmproj"
+            } else {
+                "已为所选主模型及 mmproj 创建独立目录"
+            })
         }
         return dedicatedDir
     }
@@ -603,9 +613,12 @@ class MainActivity : Activity() {
             try {
                 if (inference.isModelLoaded()) inference.stopModel()
                 serverReady = false
+                ensureModelPairDirectory(File(filesDir, "models").apply { mkdirs() })
+                val modelPathForLoad = prefs.getString("model_path", null)?.takeIf { File(it).isFile }
+                    ?: error("模型文件已不存在，请重新导入 GGUF")
                 val mmproj = prefs.getString("mmproj_path", "") ?: ""
                 val modelId = prefs.getString("model_id", "local/qwen3.5-4b") ?: "local/qwen3.5-4b"
-                inference.loadModel(modelPath, mmproj, contextSize, modelId) { pct, stage ->
+                inference.loadModel(modelPathForLoad, mmproj, contextSize, modelId) { pct, stage ->
                     mainHandler.post {
                         progress.isIndeterminate = false
                         progress.progress = pct
