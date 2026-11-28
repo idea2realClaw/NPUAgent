@@ -43,7 +43,7 @@ internal class LocalTools(context: Context, private val preferences: SharedPrefe
         rag.searchJson(query, count, book, corpus)
 
     fun execute(name: String, args: JSONObject): String = try {
-        when (name) {
+        when (name.trim().lowercase(Locale.ROOT).replace(Regex("[\\s-]+"), "_")) {
             "read" -> {
                 val path = args.optString("path")
                 val content = workspace.openText(path, 200_000)
@@ -61,7 +61,7 @@ internal class LocalTools(context: Context, private val preferences: SharedPrefe
                 check(preferences.getBoolean("shell_enabled", false)) { "沙盒 Shell 工具默认关闭；请先在 Android 工具栏手动启用。" }
                 executeShell(args)
             }
-            "web_search" -> webSearch(args.optString("query"), args.optInt("count", 5))
+            "web_search", "websearch" -> webSearch(args.optString("query"), args.optInt("count", 5))
             "webfetch" -> webFetch(args.optString("url"), args.optInt("maxChars", 12_000))
             "glob" -> glob(args.optString("pattern"), args.optString("cwd", ""))
             "grep" -> grep(args)
@@ -167,8 +167,14 @@ internal class LocalTools(context: Context, private val preferences: SharedPrefe
         )
         val pool = Executors.newFixedThreadPool(3)
         try {
+            val failures = mutableListOf<String>()
             val results = pool.invokeAll(engines, 15, TimeUnit.SECONDS)
-                .flatMap { future -> try { future.get() } catch (_: Exception) { emptyList() } }
+                .flatMap { future ->
+                    try { future.get() } catch (e: Exception) {
+                        failures += (e.cause?.message ?: e.message ?: e.javaClass.simpleName)
+                        emptyList()
+                    }
+                }
             val distinct = linkedMapOf<String, SearchHit>()
             results.forEach { hit ->
                 val key = canonical(hit.url)
@@ -181,7 +187,11 @@ internal class LocalTools(context: Context, private val preferences: SharedPrefe
                 }
             }
             val top = distinct.values.sortedByDescending { it.score }.take(requestedCount.coerceIn(1, 10))
-            if (top.isEmpty()) return "未找到可靠搜索结果（Android 端搜索引擎可能不可用或网络受限）。"
+            if (top.isEmpty()) {
+                val detail = failures.distinct().take(3).joinToString("; ").take(400)
+                return "Android web_search 工具已启用，但搜索引擎没有返回结果；请检查手机网络或搜索引擎连通性。" +
+                    if (detail.isBlank()) "" else " 诊断：$detail"
+            }
             return top.mapIndexed { i, hit -> "${i + 1}. ${hit.title}\n   ${hit.url}\n   ${hit.snippet}" }.joinToString("\n\n")
         } finally {
             pool.shutdownNow()

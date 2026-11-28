@@ -92,7 +92,7 @@ internal class LocalWebServer(
         return json(JSONObject()
             .put("ok", true)
             .put("rag", if (historyReady || biographyReady) "ready" else "disabled")
-            .put("backend", "android-fts5"))
+            .put("backend", "android-sqlite-keyword"))
     }
 
     private fun skills(): Response {
@@ -101,8 +101,12 @@ internal class LocalWebServer(
             This app runs fully on-device. The workspace is a user-selected Android Storage Access Framework folder.
             File paths must be relative to that folder. Shell commands run in the app's isolated Android sandbox,
             not Windows PowerShell; do not claim Windows paths or host services are available.
-            history_search and biography_search query imported LocalLLMTest SQLite FTS5 indexes locally. The Android
-            first release uses keyword full-text retrieval (not the desktop HTP/vector semantic reranker).
+            history_search and biography_search query imported LocalLLMTest SQLite indexes locally. Android uses
+            FTS5 when available and falls back to LIKE matching on the chunks table when the system SQLite lacks FTS5.
+            web_search is also available on Android and searches public web results through the device network;
+            use it for online research and do not claim that Android has no search tool. Use webfetch for a URL
+            supplied by the user. Search results require an active network connection.
+            Android retrieval is keyword-based (not the desktop HTP/vector semantic reranker).
         """.trimIndent()
         val loaded = listOf("skills/history24-search.md", "skills/Biographies-search.md").mapNotNull { path ->
             try { appContext.assets.open(path).bufferedReader().use { it.readText() } } catch (_: Exception) { null }

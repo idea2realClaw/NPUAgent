@@ -114,6 +114,8 @@ class MainActivity : Activity() {
         addButton(controls, "导入 GGUF") { chooseDocument(REQ_MODEL) }
         addButton(controls, "导入 mmproj") { chooseDocument(REQ_MMPROJ) }
         loadButton = addButton(controls, "加载模型") { loadModel() }
+        val toolsForwardButton = addButton(controls, "→") { }
+        toolsForwardButton.contentDescription = "向右显示工作目录和数据库导入工具"
 
         val contextSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(
@@ -146,7 +148,10 @@ class MainActivity : Activity() {
             }
         }
 
-        addButton(controls, "工作目录") { chooseWorkspace() }
+        val workspaceButton = addButton(controls, "工作目录") { chooseWorkspace() }
+        toolsForwardButton.setOnClickListener {
+            scroll.smoothScrollTo((workspaceButton.left - dp(8)).coerceAtLeast(0), 0)
+        }
         addButton(controls, "导入二十四史库") { chooseDocument(REQ_HISTORY_DB) }
         addButton(controls, "导入传记库") { chooseDocument(REQ_BIOGRAPHY_DB) }
         val shellToggle = CheckBox(this).apply {

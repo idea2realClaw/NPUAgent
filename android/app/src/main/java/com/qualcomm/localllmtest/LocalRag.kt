@@ -17,7 +17,7 @@ internal class LocalRag(private val context: Context, private val preferences: S
             return JSONObject()
                 .put("ok", false)
                 .put("error", if (isBiography) "未导入传记 SQLite 索引；请在应用工具栏导入 Biographies.db。" else "未导入二十四史 SQLite 索引；请在应用工具栏导入 ershisi.db。")
-                .put("backend", "android-fts5-keyword")
+                .put("backend", "android-sqlite-keyword")
                 .put("results", JSONArray()).toString()
         }
         if (query.isBlank()) return JSONObject().put("ok", false).put("error", "query is required").put("results", JSONArray()).toString()
@@ -35,22 +35,50 @@ internal class LocalRag(private val context: Context, private val preferences: S
 
             data class Hit(val id: Long, val book: String, val section: String, val text: String, var matched: Int, var rank: Double)
             val hits = linkedMapOf<Long, Hit>()
-            for (term in terms) {
-                val phrase = ftsPhrase(term)
-                val sql = if (book.isBlank()) {
-                    "SELECT c.id,c.book,c.section,c.text,bm25(cfts) FROM cfts JOIN chunks c ON c.id=cfts.rowid WHERE cfts MATCH ? ORDER BY bm25(cfts) LIMIT 300"
-                } else {
-                    "SELECT c.id,c.book,c.section,c.text,bm25(cfts) FROM cfts JOIN chunks c ON c.id=cfts.rowid WHERE cfts MATCH ? AND c.book=? ORDER BY bm25(cfts) LIMIT 300"
+            var backend = "android-fts5-keyword"
+            try {
+                for (term in terms) {
+                    val phrase = ftsPhrase(term)
+                    val sql = if (book.isBlank()) {
+                        "SELECT c.id,c.book,c.section,c.text,bm25(cfts) FROM cfts JOIN chunks c ON c.id=cfts.rowid WHERE cfts MATCH ? ORDER BY bm25(cfts) LIMIT 300"
+                    } else {
+                        "SELECT c.id,c.book,c.section,c.text,bm25(cfts) FROM cfts JOIN chunks c ON c.id=cfts.rowid WHERE cfts MATCH ? AND c.book=? ORDER BY bm25(cfts) LIMIT 300"
+                    }
+                    db.rawQuery(sql, if (book.isBlank()) arrayOf(phrase) else arrayOf(phrase, book)).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getLong(0)
+                            val old = hits[id]
+                            if (old == null) {
+                                hits[id] = Hit(id, cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getString(3) ?: "", 1, cursor.getDouble(4))
+                            } else {
+                                old.matched++
+                                old.rank = minOf(old.rank, cursor.getDouble(4))
+                            }
+                        }
+                    }
                 }
-                db.rawQuery(sql, if (book.isBlank()) arrayOf(phrase) else arrayOf(phrase, book)).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val id = cursor.getLong(0)
-                        val old = hits[id]
-                        if (old == null) {
-                            hits[id] = Hit(id, cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getString(3) ?: "", 1, cursor.getDouble(4))
-                        } else {
-                            old.matched++
-                            old.rank = minOf(old.rank, cursor.getDouble(4))
+            } catch (_: android.database.sqlite.SQLiteException) {
+                // Many Android SQLite builds do not include FTS5. Query the ordinary
+                // chunks table instead so imported desktop indexes remain usable.
+                hits.clear()
+                backend = "android-like-keyword"
+                for (term in terms) {
+                    val escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    val sql = if (book.isBlank()) {
+                        "SELECT id,book,section,text FROM chunks WHERE text LIKE ? ESCAPE char(92) ORDER BY id LIMIT 300"
+                    } else {
+                        "SELECT id,book,section,text FROM chunks WHERE text LIKE ? ESCAPE char(92) AND book=? ORDER BY id LIMIT 300"
+                    }
+                    val args = if (book.isBlank()) arrayOf("%$escaped%") else arrayOf("%$escaped%", book)
+                    db.rawQuery(sql, args).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val id = cursor.getLong(0)
+                            val old = hits[id]
+                            if (old == null) {
+                                hits[id] = Hit(id, cursor.getString(1) ?: "", cursor.getString(2) ?: "", cursor.getString(3) ?: "", 1, 0.0)
+                            } else {
+                                old.matched++
+                            }
                         }
                     }
                 }
@@ -69,11 +97,11 @@ internal class LocalRag(private val context: Context, private val preferences: S
                 }
             return JSONObject()
                 .put("ok", true)
-                .put("backend", "android-fts5-keyword")
+                .put("backend", backend)
                 .put("semantic_search", false)
                 .put("results", result).toString()
         } catch (e: Exception) {
-            return JSONObject().put("ok", false).put("backend", "android-fts5-keyword")
+            return JSONObject().put("ok", false).put("backend", "android-sqlite-keyword")
                 .put("error", "RAG 全文检索失败：${e.message}").put("results", JSONArray()).toString()
         } finally {
             db.close()
@@ -84,10 +112,12 @@ internal class LocalRag(private val context: Context, private val preferences: S
         val response = JSONObject(searchJson(query, requestedK, book, corpus))
         if (!response.optBoolean("ok", false)) return "[tool_error] ${response.optString("error", "RAG unavailable")}"
         val results = response.optJSONArray("results") ?: JSONArray()
-        if (results.length() == 0) return "[${corpus}] 未找到匹配原文。检索为本地 SQLite FTS5 关键词检索，不含向量语义排序。"
+        val backend = response.optString("backend", "android-fts5-keyword")
+        val retrieval = if (backend == "android-fts5-keyword") "SQLite FTS5 关键词检索" else "SQLite LIKE 关键词兼容检索"
+        if (results.length() == 0) return "[${corpus}] 未找到匹配原文。检索为本地 $retrieval，不含向量语义排序。"
         val title = if (corpus.equals("biography", true)) "本地传记关键词检索" else "二十四史关键词检索"
         return buildString {
-            append("[$title; backend=android-fts5-keyword; 非向量语义检索]\n")
+            append("[$title; backend=$backend; $retrieval; 非向量语义检索]\n")
             for (i in 0 until results.length()) {
                 val item = results.getJSONObject(i)
                 append("${i + 1}. [${item.optString("book")} · ${item.optString("section")}]\n")
