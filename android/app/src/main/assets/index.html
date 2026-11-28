@@ -938,8 +938,10 @@ async function sendMessage() {
         hint = '该模型不是 VLM,不接受图片。请切换到 VLM 模型(如 Qwen3.5-4B)后重发;图片已保留在输入框。';
         pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
         $('input').value = text;
-      } else if (/Multimodal generation failed|-201201/.test(String(e))) {
-        hint = '模型生成失败(' + String(e.message || e).slice(0, 120) + ')。服务窗口里有详细日志;可直接重发。';
+      } else if (/Multimodal generation failed|-201201|VLM generate fail/i.test(String(e))) {
+        hint = 'VLM 推理后端返回失败（可能在视觉编码、提示词处理或文本生成阶段；不等于 mmproj 一定未加载）。' +
+          String(e.message || e).slice(0, 180) +
+          '。仅对明确的 prefix-reuse 错误自动重置上下文并重试一次；其他错误请检查主模型/mmproj 配对、可用内存，并查看 Android Logcat。';
       }
       ui.stats.textContent = hint;
     }

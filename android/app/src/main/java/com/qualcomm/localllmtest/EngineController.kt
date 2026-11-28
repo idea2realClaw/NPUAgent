@@ -1,7 +1,9 @@
 package com.qualcomm.localllmtest
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
@@ -87,8 +89,20 @@ internal class EngineController(
             val deadline = System.currentTimeMillis() + 8000
             while (engineAlive() && System.currentTimeMillis() < deadline) Thread.sleep(100)
         }
+        forceStopEngineProcess()
         context.stopService(Intent(context, InferenceService::class.java))
         Thread.sleep(300)
+    }
+
+    /** The HTTP listener may itself be wedged inside native initialization; stop its isolated process as fallback. */
+    private fun forceStopEngineProcess() {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val expectedName = "${context.packageName}:llm"
+        val pid = activityManager.runningAppProcesses
+            ?.firstOrNull { it.processName == expectedName }
+            ?.pid ?: return
+        Log.w(TAG, "Force-stopping unresponsive inference process pid=$pid")
+        android.os.Process.killProcess(pid)
     }
 
     private fun startEngine() {
@@ -105,18 +119,41 @@ internal class EngineController(
     }
 
     private fun runLoad(args: LoadArgs, onProgress: (Int, String) -> Unit) {
-        val body = JSONObject().put("modelPath", args.modelPath).put("mmprojPath", args.mmprojPath)
-            .put("contextSize", args.contextSize).put("modelId", args.modelId).toString()
-        val started = engineCall("POST", "/internal/load", body)
-        check(started.first == 200) { "推理进程拒绝加载：${started.second}" }
-        while (true) {
-            Thread.sleep(300)
-            val status = JSONObject(engineCall("GET", "/internal/status").second)
-            onProgress(status.optInt("pct"), status.optString("stage"))
-            when (status.optString("state")) {
-                "ready" -> return
-                "error" -> error(status.optString("error", "加载失败"))
+        val startedAt = SystemClock.elapsedRealtime()
+        val deadline = startedAt + MODEL_LOAD_TIMEOUT_MS
+        var lastStatus: JSONObject? = null
+        try {
+            val body = JSONObject().put("modelPath", args.modelPath).put("mmprojPath", args.mmprojPath)
+                .put("contextSize", args.contextSize).put("modelId", args.modelId).toString()
+            val started = engineCall("POST", "/internal/load", body)
+            check(started.first == 200) { "推理进程拒绝加载：${started.second}" }
+            var lastStage = ""
+            var lastReportedSecond = -1L
+            while (true) {
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining <= 0L) {
+                    val stage = lastStatus?.optString("stage")?.takeIf { it.isNotBlank() } ?: "等待 GenieX 初始化"
+                    error("模型加载超过 15 分钟；最后阶段：$stage。已停止无响应的推理进程，请检查内存余量及 GGUF/mmproj 配对后重试。")
+                }
+                Thread.sleep(minOf(300L, remaining))
+                val status = JSONObject(engineCall("GET", "/internal/status").second)
+                lastStatus = status
+                val stage = status.optString("stage").ifBlank { "加载模型" }
+                val elapsedSeconds = (SystemClock.elapsedRealtime() - startedAt) / 1000L
+                if (stage != lastStage || elapsedSeconds != lastReportedSecond) {
+                    onProgress(status.optInt("pct"), "$stage · 已用 ${elapsedSeconds / 60}分${elapsedSeconds % 60}秒")
+                    lastStage = stage
+                    lastReportedSecond = elapsedSeconds
+                }
+                when (status.optString("state")) {
+                    "ready" -> return
+                    "error" -> error(status.optString("error", "加载失败"))
+                }
             }
+        } catch (e: Exception) {
+            runCatching { killEngine() }
+                .onFailure { Log.w(TAG, "Failed to stop inference process after model-load failure", it) }
+            throw e
         }
     }
 
@@ -209,5 +246,6 @@ internal class EngineController(
 
     private companion object {
         const val TAG = "EngineController"
+        const val MODEL_LOAD_TIMEOUT_MS = 15 * 60 * 1000L
     }
 }

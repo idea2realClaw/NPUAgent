@@ -2,8 +2,12 @@ package com.qualcomm.localllmtest
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.view.Gravity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -45,8 +49,15 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
     private val inference by lazy { EngineController(applicationContext, API_PORT, ENGINE_PORT) }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val memoryStatusUpdater = object : Runnable {
+        override fun run() {
+            updateMemoryStatus()
+            mainHandler.postDelayed(this, MEMORY_REFRESH_INTERVAL_MS)
+        }
+    }
 
     private lateinit var status: TextView
+    private lateinit var memoryStatus: TextView
     private lateinit var modelInfo: TextView
     private lateinit var progress: ProgressBar
     private lateinit var loadButton: Button
@@ -70,6 +81,8 @@ class MainActivity : Activity() {
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val ENGINE_PORT = 18182
+        const val MEMORY_REFRESH_INTERVAL_MS = 2_000L
+        const val MEMORY_GREEN_THRESHOLD_BYTES = 6L * 1024L * 1024L * 1024L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,13 +106,34 @@ class MainActivity : Activity() {
             view.setPadding(0, statusTop + extraSpace, 0, maxOf(navigationBottom, keyboardBottom) + extraSpace)
             insets
         }
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
         status = TextView(this).apply {
             text = "准备本机推理服务…"
             setTextColor(0xffe7eaf0.toInt())
             textSize = 13f
-            setPadding(dp(12), dp(8), dp(12), dp(6))
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundedStatusBackground(0xff1b2230.toInt(), 0xff3a4658.toInt())
         }
-        nativeHeader.addView(status, LinearLayout.LayoutParams(-1, -2))
+        statusRow.addView(status, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        memoryStatus = TextView(this).apply {
+            text = "可用内存 --.- GB"
+            textSize = 12f
+            maxLines = 1
+            gravity = Gravity.CENTER
+            minWidth = dp(132)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = roundedStatusBackground(0xff332b1b.toInt(), 0xff8b682d.toInt())
+            setTextColor(0xffffcc80.toInt())
+            contentDescription = "系统可用内存"
+        }
+        statusRow.addView(memoryStatus, LinearLayout.LayoutParams(-2, -2))
+        nativeHeader.addView(statusRow, LinearLayout.LayoutParams(-1, -2))
 
         val controls = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -320,14 +354,22 @@ class MainActivity : Activity() {
             Toast.makeText(this, "请选择 ${if (kind.endsWith("db")) "SQLite 数据库" else "GGUF 文件"}", Toast.LENGTH_LONG).show()
             return
         }
+        if (kind == "mmproj" && prefs.getString("model_path", null).isNullOrBlank()) {
+            setStatus("请先导入 GGUF 主模型，再导入与其匹配的 mmproj")
+            Toast.makeText(this, "请先导入主模型，再导入匹配的视觉投影文件", Toast.LENGTH_LONG).show()
+            return
+        }
         progress.visibility = View.VISIBLE
         progress.isIndeterminate = true
         setStatus("正在导入 $displayName …")
         Thread {
             try {
+                val modelsDir = File(filesDir, "models").apply { mkdirs() }
                 val destinationDir = when (kind) {
                     "history_db", "biography_db" -> File(filesDir, "data").apply { mkdirs() }
-                    else -> File(filesDir, "models").apply { mkdirs() }
+                    "model" -> createModelStorageDirectory(displayName, modelsDir)
+                    "mmproj" -> ensureModelPairDirectory(modelsDir)
+                    else -> modelsDir
                 }
                 val destinationName = when (kind) {
                     "history_db" -> "ershisi.db"
@@ -365,22 +407,22 @@ class MainActivity : Activity() {
                     "history_db" -> "history_db_path"
                     else -> "biography_db_path"
                 }
-                prefs.edit().putString(key, destination.absolutePath).apply()
-                if (kind == "model") {
-                    prefs.edit().putString("model_id", makeModelId(destination.name)).apply()
-                }
+                val editor = prefs.edit().putString(key, destination.absolutePath)
+                if (kind == "model") editor.putString("model_id", makeModelId(destination.name)).remove("mmproj_path")
+                editor.apply()
                 if ((kind == "model" || kind == "mmproj") && inference.isModelLoaded()) stopModel()
                 mainHandler.post {
                     progress.visibility = View.GONE
                     progress.isIndeterminate = false
                     updateModelInfo()
                     updateConfigStatus()
-                    setStatus("已导入 $displayName")
+                    setStatus(if (kind == "model") "已导入主模型；请导入与该模型匹配的 mmproj（如需视觉输入）" else "已导入 $displayName")
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     progress.visibility = View.GONE
                     progress.isIndeterminate = false
+                    updateModelInfo()
                     setStatus("导入失败：${e.message}")
                 }
             }
@@ -475,6 +517,49 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun createModelStorageDirectory(modelName: String, modelsDir: File): File {
+        val stem = File(modelName).nameWithoutExtension.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9._-]+"), "-").trim('-').take(64).ifBlank { "model" }
+        val directory = File(modelsDir, "$stem-${System.currentTimeMillis()}")
+        check(directory.mkdirs() || directory.isDirectory) { "无法创建模型独立目录" }
+        return directory
+    }
+
+    /** Moves legacy flat-directory imports into a clean pair directory before adding a projector. */
+    private fun ensureModelPairDirectory(modelsDir: File): File {
+        val model = prefs.getString("model_path", null)?.let(::File)?.canonicalFile
+            ?.takeIf { it.isFile } ?: error("请先导入有效的 GGUF 主模型")
+        val selectedMmproj = prefs.getString("mmproj_path", null)?.let(::File)?.canonicalFile
+            ?.takeIf { it.isFile && it.parentFile == model.parentFile }
+        val parent = model.parentFile ?: error("无法解析主模型目录")
+        val actualGgufFiles = parent.listFiles { file -> file.isFile && file.extension.equals("gguf", true) }
+            ?.map { it.canonicalFile }?.toSet() ?: error("无法读取主模型目录")
+        val expectedFiles = setOfNotNull(model, selectedMmproj)
+        if (actualGgufFiles == expectedFiles) return parent
+
+        if (inference.isModelLoaded()) {
+            inference.stopModel()
+            serverReady = false
+            mainHandler.post {
+                if (::loadButton.isInitialized) {
+                    loadButton.text = "加载模型"
+                    loadButton.isEnabled = true
+                }
+            }
+        }
+        val dedicatedDir = createModelStorageDirectory(model.name, modelsDir)
+        val relocatedModel = File(dedicatedDir, model.name)
+        check(model.renameTo(relocatedModel)) {
+            "旧模型目录包含其他 GGUF，无法安全整理；请重新导入所选主模型后再导入 mmproj"
+        }
+        prefs.edit().putString("model_path", relocatedModel.absolutePath).remove("mmproj_path").apply()
+        mainHandler.post {
+            updateModelInfo()
+            setStatus("已隔离旧模型目录；请继续导入匹配的 mmproj")
+        }
+        return dedicatedDir
+    }
+
     private fun validateRagDatabase(file: File) {
         val db = android.database.sqlite.SQLiteDatabase.openDatabase(
             file.absolutePath,
@@ -533,7 +618,7 @@ class MainActivity : Activity() {
                     if (probeModels()) { ready = true; break }
                     Thread.sleep(250)
                 }
-                check(ready) { "等待模型加载超时（15分钟）" }
+                check(ready) { "模型服务在约 30 秒内未就绪" }
                 serverReady = true
                 mainHandler.post {
                     progress.progress = 100
@@ -624,9 +709,53 @@ class MainActivity : Activity() {
         return "local/${stem.ifBlank { "gguf-model" }}"
     }
 
+    private fun updateMemoryStatus() {
+        if (!::memoryStatus.isInitialized) return
+        val memoryInfo = ActivityManager.MemoryInfo()
+        (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)?.getMemoryInfo(memoryInfo)
+            ?: run {
+                memoryStatus.text = "可用内存不可用"
+                memoryStatus.contentDescription = "无法读取系统可用内存"
+                memoryStatus.setTextColor(0xffffcc80.toInt())
+                memoryStatus.background = roundedStatusBackground(0xff332b1b.toInt(), 0xff8b682d.toInt())
+                return
+            }
+        val availableGiB = memoryInfo.availMem.toDouble() / (1024.0 * 1024.0 * 1024.0)
+        val formatted = String.format(Locale.ROOT, "%.1f", availableGiB)
+        val healthy = memoryInfo.availMem > MEMORY_GREEN_THRESHOLD_BYTES
+        memoryStatus.text = "可用内存 $formatted GB"
+        memoryStatus.contentDescription = "系统可用内存 $formatted GB"
+        memoryStatus.setTextColor(if (healthy) 0xff81c784.toInt() else 0xffffcc80.toInt())
+        memoryStatus.background = if (healthy) {
+            roundedStatusBackground(0xff1b3022.toInt(), 0xff3f8c55.toInt())
+        } else {
+            roundedStatusBackground(0xff332b1b.toInt(), 0xff8b682d.toInt())
+        }
+    }
+
+    private fun roundedStatusBackground(fillColor: Int, strokeColor: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(9).toFloat()
+        setColor(fillColor)
+        setStroke(dp(1), strokeColor)
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
+    override fun onResume() {
+        super.onResume()
+        mainHandler.removeCallbacks(memoryStatusUpdater)
+        updateMemoryStatus()
+        mainHandler.postDelayed(memoryStatusUpdater, MEMORY_REFRESH_INTERVAL_MS)
+    }
+
+    override fun onPause() {
+        mainHandler.removeCallbacks(memoryStatusUpdater)
+        super.onPause()
+    }
+
     override fun onDestroy() {
+        mainHandler.removeCallbacks(memoryStatusUpdater)
         imageCallback?.onReceiveValue(null)
         webView.stopLoading()
         webView.destroy()

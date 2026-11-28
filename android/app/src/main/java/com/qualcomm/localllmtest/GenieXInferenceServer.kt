@@ -65,8 +65,6 @@ internal class GenieXInferenceServer(
     @Volatile private var loadStage = ""
     @Volatile private var loadError: String? = null
 
-    private class ContextResetRequired : Exception("context reset required")
-
     fun loadModel(
         modelPath: String,
         mmprojPath: String?,
@@ -109,7 +107,7 @@ internal class GenieXInferenceServer(
                     )
                 ).collect { event ->
                     when (event) {
-                        is PullEvent.Progress -> Unit
+                        is PullEvent.Progress -> onProgress(10, "正在导入 GGUF 与 mmproj 到 GenieX 缓存")
                         PullEvent.Completed -> completed = true
                         is PullEvent.Error -> error("GenieX LOCALFS 导入失败 (${event.code}): ${event.message}")
                     }
@@ -132,7 +130,7 @@ internal class GenieXInferenceServer(
                 runtime_id = "llama_cpp",
                 compute_unit = "npu"
             )
-            onProgress(15, "加载模型到 NPU 运行时")
+            onProgress(15, "初始化 VLM NPU 运行时（GGUF + mmproj）")
             val expectedBytes = (File(paths.model_path).length() + (resolvedMmproj?.let { File(it).length() } ?: 0L)).coerceAtLeast(1L)
             val startRss = residentBytes()
             val monitor = Thread {
@@ -215,11 +213,6 @@ internal class GenieXInferenceServer(
                 session.uri == "/v1/chat/completions" && session.method == Method.POST -> chatCompletion(session)
                 else -> json(Response.Status.NOT_FOUND, errorBody("Not found"))
             }
-        } catch (e: ContextResetRequired) {
-            json(
-                Response.Status.CONFLICT,
-                JSONObject().put("error", JSONObject().put("message", "context reset required").put("type", "context_reset_required"))
-            )
         } catch (e: Exception) {
             Log.e(TAG, "Inference request failed", e)
             json(Response.Status.INTERNAL_ERROR, errorBody(e.message ?: "Inference request failed"))
@@ -281,12 +274,6 @@ internal class GenieXInferenceServer(
         val body = JSONObject(rawBody)
         val request = prepareRequest(body)
         val stream = body.optBoolean("stream", false)
-        try {
-            requireUsableContext(loaded, request)
-        } catch (e: Throwable) {
-            request.imageFiles.forEach { it.delete() }
-            throw e
-        }
         return if (stream) streamCompletion(loaded, request) else complete(loaded, request)
     }
 
@@ -411,26 +398,13 @@ internal class GenieXInferenceServer(
             request.messages.size == previousMessageCount + 2 &&
             request.messages[previousMessageCount].role == "assistant" &&
             request.messages.last().role == "user" && newUserStart >= 0
-        val continues = contextHasRun && appendsOneTurn
+        // Vision embeddings are not represented by the reconstructed text prefix. Start a fresh context
+        // for image turns and the immediately following turn instead of reusing a potentially stale VLM cache.
+        val continues = contextHasRun && appendsOneTurn && imageCount == 0 && previousImageCount == 0
         val promptText = if (continues) {
             previousPrompt + previousGenerated + "<|im_end|>\n" + formatted.formattedText.substring(newUserStart)
         } else formatted.formattedText
         return Plan(inferenceMessages, imageCount, promptText, continues)
-    }
-
-    /**
-     * A used context can only be extended: this hybrid-memory model cannot roll back its KV cache, and re-creating
-     * the wrapper in the same process aborts in ggml-hexagon (dspqueue_read 0x2e) on the first decode. Anything that
-     * is not a one-turn continuation therefore needs a fresh engine process, which the proxy arranges (HTTP 409).
-     */
-    private fun requireUsableContext(loaded: VlmWrapper, request: PreparedRequest) {
-        runBlocking(Dispatchers.IO) {
-            generationMutex.withLock {
-                val active = wrapper ?: error("No model loaded")
-                check(active === loaded) { "GenieX model changed while the request was queued" }
-                if (contextHasRun && !plan(active, request).continues) throw ContextResetRequired()
-            }
-        }
     }
 
     private suspend fun generate(
@@ -438,24 +412,53 @@ internal class GenieXInferenceServer(
         request: PreparedRequest,
         onToken: (String) -> Unit
     ) = generationMutex.withLock {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val active = wrapper ?: error("No model loaded")
         check(active === loaded) { "GenieX model changed while the request was queued" }
-        val plan = plan(active, request)
-        if (contextHasRun && !plan.continues) throw ContextResetRequired()
-        val config = active.injectMediaPathsToConfig(plan.inferenceMessages, request.generationConfig)
+        var plan = plan(active, request)
+        if (contextHasRun && !plan.continues) {
+            resetContext(active)
+            plan = plan(active, request)
+        }
         val generatedText = StringBuilder()
         var profile: com.geniex.sdk.bean.ProfilingData? = null
         contextHasRun = true
         lastPrompt = null
         lastAssistantText = null
-        active.generateStreamFlow(plan.promptText, config).collect { result ->
-            when (result) {
-                is LlmStreamResult.Token -> {
-                    generatedText.append(result.text)
-                    onToken(result.text)
+
+        suspend fun runGeneration(currentPlan: Plan) {
+            val config = active.injectMediaPathsToConfig(currentPlan.inferenceMessages, request.generationConfig)
+            active.generateStreamFlow(currentPlan.promptText, config).collect { result ->
+                when (result) {
+                    is LlmStreamResult.Token -> {
+                        generatedText.append(result.text)
+                        onToken(result.text)
+                    }
+                    is LlmStreamResult.Completed -> profile = result.profile
+                    is LlmStreamResult.Error -> throw result.throwable
                 }
-                is LlmStreamResult.Completed -> profile = result.profile
-                is LlmStreamResult.Error -> throw result.throwable
+            }
+        }
+
+        try {
+            runGeneration(plan)
+        } catch (e: Exception) {
+            if (e is java.util.concurrent.CancellationException) throw e
+            if (!isPrefixReuseFailure(e) || generatedText.isNotEmpty()) {
+                throw generationFailure(request, plan, startedAt, e)
+            }
+
+            // Prefix mismatch is recoverable only before any visible token; reset and replay once from full history.
+            Log.w(TAG, "VLM prefix reuse failed before first token; resetting context and retrying once", e)
+            resetContext(active)
+            plan = plan(active, request)
+            profile = null
+            contextHasRun = true
+            try {
+                runGeneration(plan)
+            } catch (retryError: Exception) {
+                if (retryError is java.util.concurrent.CancellationException) throw retryError
+                throw generationFailure(request, plan, startedAt, retryError)
             }
         }
         lastPrompt = plan.promptText
@@ -464,6 +467,40 @@ internal class GenieXInferenceServer(
         previousImageCount = plan.imageCount
         profile
     }
+
+    private suspend fun resetContext(active: VlmWrapper) {
+        val resetResult = active.reset()
+        check(resetResult == 0) { "GenieX VLM context reset failed: $resetResult" }
+        contextHasRun = false
+        previousMessageCount = 0
+        previousImageCount = 0
+        lastAssistantText = null
+        lastPrompt = null
+    }
+
+    private fun isPrefixReuseFailure(error: Throwable): Boolean {
+        var cause: Throwable? = error
+        while (cause != null) {
+            val message = cause.message.orEmpty()
+            if (message.contains("prefix reuse failed", ignoreCase = true) ||
+                message.contains("VLM prefix reuse", ignoreCase = true)
+            ) return true
+            cause = cause.cause
+        }
+        return false
+    }
+
+    private fun generationFailure(
+        request: PreparedRequest,
+        plan: Plan,
+        startedAt: Long,
+        cause: Throwable
+    ) = IllegalStateException(
+        "VLM generate fail [request=${request.requestId}, model=$modelId, image=${plan.imageCount > 0}, " +
+            "promptChars=${plan.promptText.length}, elapsedMs=${android.os.SystemClock.elapsedRealtime() - startedAt}]: " +
+            (cause.message ?: cause.javaClass.simpleName),
+        cause
+    )
 
     private fun prepareRequest(body: JSONObject): PreparedRequest {
         val requestId = "chatcmpl-${UUID.randomUUID()}"
