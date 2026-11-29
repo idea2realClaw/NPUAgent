@@ -1130,6 +1130,17 @@ function newChat() {
 $('newChat').onclick = newChat;
 $('send').onclick = send;
 $('stop').onclick = () => controller?.abort();
+let lastKeyboardRequestAt = 0;
+function ensureAndroidKeyboard() {
+  if (!nativeAndroid || document.activeElement !== $('input')) return;
+  const now = performance.now();
+  if (now - lastKeyboardRequestAt < 150) return;
+  lastKeyboardRequestAt = now;
+  try { window.LocalLLMNative?.showSoftKeyboard?.(); } catch (e) { console.warn('Could not request Android keyboard', e); }
+}
+// focus handles the first tap; click retries when the textarea kept focus after the keyboard was dismissed.
+$('input').addEventListener('focus', ensureAndroidKeyboard);
+$('input').addEventListener('click', ensureAndroidKeyboard);
 $('input').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
 });

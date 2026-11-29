@@ -18,20 +18,18 @@ import android.os.Looper
 import android.provider.OpenableColumns
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
@@ -148,39 +146,44 @@ class MainActivity : Activity() {
         addButton(controls, "导入 GGUF") { chooseDocument(REQ_MODEL) }
         addButton(controls, "导入 mmproj") { chooseDocument(REQ_MMPROJ) }
         loadButton = addButton(controls, "加载模型") { loadModel() }
+        val contextButton = addButton(controls, "上下文 ${contextSize / 1024}K ▾") { }
+        contextButton.minimumWidth = dp(136)
+        contextButton.contentDescription = "设置上下文长度，当前 ${contextSize / 1024}K"
+        fun updateContextButton() {
+            contextButton.text = "上下文 ${contextSize / 1024}K ▾"
+            contextButton.contentDescription = "设置上下文长度，当前 ${contextSize / 1024}K"
+        }
+        fun applyContextSize(requested: Int, reload: Boolean) {
+            contextSize = requested
+            prefs.edit().putInt("context_size", contextSize).apply()
+            updateContextButton()
+            if (reload) startModelLoad() else updateConfigStatus()
+        }
+        contextButton.setOnClickListener {
+            val values = intArrayOf(12_288, 16_384, 32_768)
+            val labels = arrayOf("12K tokens", "16K tokens", "32K tokens")
+            AlertDialog.Builder(this)
+                .setTitle("选择上下文长度")
+                .setSingleChoiceItems(labels, values.indexOf(contextSize).coerceAtLeast(0)) { dialog, which ->
+                    dialog.dismiss()
+                    val requested = values[which]
+                    if (requested == contextSize) return@setSingleChoiceItems
+                    if (serverReady) {
+                        AlertDialog.Builder(this)
+                            .setTitle("更改上下文长度")
+                            .setMessage("更改上下文需要重新加载模型，8GB 设备使用 32K 可能内存不足。继续吗？")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("重新加载") { _, _ -> applyContextSize(requested, reload = true) }
+                            .show()
+                    } else {
+                        applyContextSize(requested, reload = false)
+                    }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
         val toolsForwardButton = addButton(controls, "→") { }
         toolsForwardButton.contentDescription = "向右显示工作目录和数据库导入工具"
-
-        val contextSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf("12K 上下文", "16K 上下文", "32K 上下文")
-            )
-            setSelection(if (contextSize >= 32_768) 2 else if (contextSize >= 16_384) 1 else 0)
-        }
-        controls.addView(contextSpinner, LinearLayout.LayoutParams(dp(128), dp(44)))
-        contextSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            private var initial = true
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (initial) { initial = false; return }
-                val requested = when (position) { 0 -> 12_288; 1 -> 16_384; else -> 32_768 }
-                if (requested == contextSize) return
-                if (serverReady) {
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("更改上下文长度")
-                        .setMessage("更改上下文需要重新加载模型，8GB 设备使用 32K 可能内存不足。继续吗？")
-                        .setNegativeButton("取消") { _, _ -> contextSpinner.setSelection(if (contextSize >= 32_768) 2 else if (contextSize >= 16_384) 1 else 0) }
-                        .setPositiveButton("重新加载") { _, _ -> contextSize = requested; prefs.edit().putInt("context_size", contextSize).apply(); loadModel() }
-                        .show()
-                } else {
-                    contextSize = requested
-                    prefs.edit().putInt("context_size", contextSize).apply()
-                    updateConfigStatus()
-                }
-            }
-        }
 
         val workspaceButton = addButton(controls, "工作目录") { chooseWorkspace() }
         toolsForwardButton.setOnClickListener {
@@ -224,6 +227,22 @@ class MainActivity : Activity() {
                 fun setFocusMode(collapsed: Boolean) {
                     runOnUiThread {
                         nativeHeader.visibility = if (collapsed) View.GONE else View.VISIBLE
+                    }
+                }
+
+                @JavascriptInterface
+                fun showSoftKeyboard() {
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        val target = webView
+                        if (!target.hasFocus()) target.requestFocus(View.FOCUS_DOWN)
+                        val inputMethodManager = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                            ?: return@post
+                        target.postDelayed({
+                            if (!isFinishing && !isDestroyed) {
+                                inputMethodManager.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+                            }
+                        }, 80L)
                     }
                 }
             }, "LocalLLMNative")
