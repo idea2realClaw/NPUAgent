@@ -12,6 +12,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.URL
 import java.util.UUID
 
@@ -40,12 +42,21 @@ internal class EngineController(
         synchronized(lifecycle) {
             val args = LoadArgs(modelPath, mmprojPath, contextSize, modelId)
             loaded = false
+            lastLoad = null
             killEngine()
-            startEngine()
-            runLoad(args, onProgress)
-            lastLoad = args
-            loaded = true
-            if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
+            try {
+                startEngine()
+                runLoad(args, onProgress)
+                lastLoad = args
+                loaded = true
+                if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
+            } catch (e: Exception) {
+                loaded = false
+                lastLoad = null
+                runCatching { killEngine() }
+                    .onFailure { Log.w(TAG, "Failed to clean up after model-load failure", it) }
+                throw e
+            }
         }
     }
 
@@ -83,16 +94,36 @@ internal class EngineController(
 
     private fun engineAlive(): Boolean = try { engineCall("GET", "/health", timeoutMs = 800).first == 200 } catch (_: Exception) { false }
 
+    /** Health alone can belong to a stale listener; the private endpoint also verifies this process token. */
+    private fun engineReady(): Boolean = try {
+        engineCall("GET", "/internal/status", timeoutMs = 800).first == 200
+    } catch (_: Exception) { false }
+
     private fun killEngine() {
         if (engineAlive()) {
             runCatching { engineCall("POST", "/internal/exit", "{}") }
-            val deadline = System.currentTimeMillis() + 8000
-            while (engineAlive() && System.currentTimeMillis() < deadline) Thread.sleep(100)
+            val gracefulDeadline = System.currentTimeMillis() + 2000
+            while (!enginePortAvailable() && System.currentTimeMillis() < gracefulDeadline) Thread.sleep(100)
         }
+        // Also discard a service process whose HTTP listener already failed to bind; otherwise
+        // startService may reuse its stale in-memory engine instance on the next load.
         forceStopEngineProcess()
         context.stopService(Intent(context, InferenceService::class.java))
-        Thread.sleep(300)
+        val releaseDeadline = System.currentTimeMillis() + 8000
+        while (!enginePortAvailable() && System.currentTimeMillis() < releaseDeadline) Thread.sleep(100)
+        check(enginePortAvailable()) {
+            "推理端口 $enginePort 仍被占用；旧推理进程已停止请求，请关闭占用端口的进程后重试。"
+        }
     }
+
+    /** Attempts a real loopback bind; GET /health is insufficient when an old process owns the port. */
+    private fun enginePortAvailable(): Boolean = try {
+        ServerSocket().use { socket ->
+            socket.reuseAddress = true
+            socket.bind(InetSocketAddress("127.0.0.1", enginePort))
+        }
+        true
+    } catch (_: Exception) { false }
 
     /** The HTTP listener may itself be wedged inside native initialization; stop its isolated process as fallback. */
     private fun forceStopEngineProcess() {
@@ -101,7 +132,7 @@ internal class EngineController(
         val pid = activityManager.runningAppProcesses
             ?.firstOrNull { it.processName == expectedName }
             ?.pid ?: return
-        Log.w(TAG, "Force-stopping unresponsive inference process pid=$pid")
+        Log.i(TAG, "Stopping isolated inference process pid=$pid before model load")
         android.os.Process.killProcess(pid)
     }
 
@@ -112,7 +143,7 @@ internal class EngineController(
                 .putExtra(InferenceService.EXTRA_PORT, enginePort)
         )
         val deadline = System.currentTimeMillis() + 20000
-        while (!engineAlive()) {
+        while (!engineReady()) {
             check(System.currentTimeMillis() < deadline) { "推理进程启动超时" }
             Thread.sleep(150)
         }

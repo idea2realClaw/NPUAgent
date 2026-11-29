@@ -217,7 +217,7 @@ const base = () => 'http://127.0.0.1:18181';
 // /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
 // 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
 const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
-const STALL_MS = 90000;      // 发出请求后这么久没有收到任何数据, 视为服务卡死
+const STALL_MS = nativeAndroid ? 10 * 60 * 1000 : 90000;  // Android 给长 prompt prefill 留出时间
 let stallTimer = null, stalled = false;
 let cachedIds = [];
 let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
@@ -703,7 +703,7 @@ async function sendMessage() {
   history.push(newUser);
   const hasImageHistory = history.some(message => Array.isArray(message.content) &&
     message.content.some(part => part.type === 'image_url'));
-  const requestStallMs = nativeAndroid && hasImageHistory ? 240000 : STALL_MS;
+  const requestStallMs = nativeAndroid && hasImageHistory ? 15 * 60 * 1000 : STALL_MS;
   addMsg('user', {text, image: img});
   $('input').value = ''; $('input').style.height = 'auto';
   pendingImage = null; $('preview').classList.remove('show');
@@ -726,13 +726,14 @@ async function sendMessage() {
   const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
   if (body.stream) body.stream_options = { include_usage:true };
 
-  const ui = addMsg('assistant', {});
-  showThinking(ui);
+  let ui = null;
+  let probeNote = null;
+  let probing = nativeAndroid;
   controller = new AbortController(); setBusy(true);
   stalled = false;
   const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, requestStallMs); };
   armStall();
-  const t0 = performance.now(); let ttft = null, think = '', answer = '', usage = null, nchunks = 0;
+  let t0 = 0, ttft = null, think = '', answer = '', usage = null, nchunks = 0;
   let toolLog = null;                       // 本轮工具调用(名称/参数/结果), 随对话一起保存
   const session = chatSession, convId = conversationId;   // 本轮所属对话; 中途点“新对话”后 session 会变
   if (history.length === 1) setTopTitle(text || '图片对话');   // 对话第一条消息作标题
@@ -756,6 +757,38 @@ async function sendMessage() {
   };
 
   try {
+    if (nativeAndroid) {
+      probeNote = addMsg('assistant', {});
+      probeNote.body.textContent = '正在检查本机 LLM 是否能生成响应…';
+      probeNote.bubble.style.opacity = '.75';
+      ui = probeNote;
+      const checkResponse = await fetch(base()+'/v1/chat/completions', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          model: body.model,
+          messages: [{role:'user', content:'请只回复“收到”。'}],
+          stream: false, temperature: 0, max_tokens: 32, enable_thinking: false,
+          reset_context_after: true
+        }),
+        signal: controller.signal
+      });
+      armStall();
+      if (!checkResponse.ok) {
+        const detail = (await checkResponse.text()).slice(0, 400);
+        throw new Error(`LLM 响应检测失败 (HTTP ${checkResponse.status}): ${detail}`);
+      }
+      const checkData = await checkResponse.json();
+      const checkMessage = checkData.choices?.[0]?.message;
+      const checkText = [checkMessage?.content, checkMessage?.reasoning_content]
+        .filter(value => typeof value === 'string').join('').trim();
+      if (!checkText) throw new Error('LLM 响应检测失败：模型未返回文本，未继续本轮推理。');
+      probeNote.body.textContent = '收到';
+      console.info('收到');
+      probing = false;
+    }
+    ui = addMsg('assistant', {});
+    showThinking(ui);
+    t0 = performance.now();
     let r;
     let activeMessages = messages;
     try {
@@ -913,11 +946,16 @@ async function sendMessage() {
     saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: ui.stats.textContent });
   } catch (e) {
     if (session !== chatSession) return;      // 已切到新对话: 旧请求被中止是预期行为, 不报错也不改历史
+    if (!ui) ui = probeNote || addMsg('assistant', {});
     if (e.name === 'AbortError' && stalled) {
       history.pop();
       ui.bubble.parentElement.classList.add('error');
-      ui.body.textContent = '服务超过 ' + (requestStallMs/1000) + ' 秒没有响应, 已停止等待。';
-      ui.stats.textContent = '生成线程可能已卡死(状态灯仍是绿色, 因为只检测连通性)。请查看 本机推理服务 窗口, 必要时关闭后重新运行 应用控制栏。';
+      ui.body.textContent = probing
+        ? 'LLM 响应检测超过 ' + (requestStallMs/1000) + ' 秒没有响应，本轮推理未继续。'
+        : '服务超过 ' + (requestStallMs/1000) + ' 秒没有响应, 已停止等待。';
+      ui.stats.textContent = probing
+        ? '检查本机推理服务是否仍在运行；原问题未发送给模型。'
+        : '生成线程可能已卡住(状态灯仍是绿色, 因为只检测连通性)。请检查 本机推理服务；等待时间已延长, 避免长 prompt 预填充被过早中止。';
       $('input').value = text;
       if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
     } else if (e.name === 'AbortError') {
@@ -925,13 +963,26 @@ async function sendMessage() {
       ui.body.querySelectorAll('.thinking').forEach(el => el.remove());   // 还没出字就停止: 去掉动态提示
       if (!ui.body.textContent.trim() && !ui.body.children.length) ui.body.textContent = '(已停止)';
       if (answer) { history.push({role:'assistant', content: answer}); saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: '已停止' }); }
-      else history.pop();
+      else {
+        history.pop();
+        if (probing) {
+          ui.body.textContent = 'LLM 响应检测已停止，本轮推理未继续。';
+          $('input').value = text;
+          if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        }
+      }
     } else {
       history.pop();   // 失败的这轮不留在上下文里
       ui.bubble.parentElement.classList.add('error');
-      ui.body.textContent = String(e.message || e);
+      ui.body.textContent = probing
+        ? 'LLM 响应检测失败，本轮推理未继续：' + String(e.message || e)
+        : String(e.message || e);
       let hint = '';
-      if (e instanceof TypeError && /fetch|network|Load failed/i.test(String(e.message))) {
+      if (probing) {
+        hint = '检查服务状态后可直接重试；原问题和图片已保留。';
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+      } else if (e instanceof TypeError && /fetch|network|Load failed/i.test(String(e.message))) {
         ui.body.textContent = 'Local LLM 连接中断:手机本机推理服务没有响应(可能已关闭或崩溃)。';
         hint = '请重新运行 应用控制栏;状态灯变绿后再发送。刚才这条消息已保留在输入框。';
         $('input').value = text;

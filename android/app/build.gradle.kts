@@ -4,7 +4,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.0.7"
+val appVersion = "0.0.8"
 
 android {
     namespace = "com.qualcomm.localllmtest"
@@ -15,7 +15,7 @@ android {
         applicationId = "com.qualcomm.localllmtest"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
+        versionCode = 6
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }

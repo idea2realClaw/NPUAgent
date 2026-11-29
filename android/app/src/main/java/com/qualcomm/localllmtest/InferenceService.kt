@@ -27,7 +27,7 @@ class InferenceService : Service() {
     }
 
     override fun onDestroy() {
-        engine?.let { runCatching { it.stopModel() } }
+        engine?.let { runCatching { it.close() } }
         engine = null
         super.onDestroy()
     }

@@ -465,6 +465,7 @@ internal class GenieXInferenceServer(
         lastAssistantText = generatedText.toString()
         previousMessageCount = request.messages.size
         previousImageCount = plan.imageCount
+        if (request.resetContextAfter) resetContext(active)
         profile
     }
 
@@ -575,7 +576,8 @@ internal class GenieXInferenceServer(
                 messages = normalizedMessages,
                 enableThinking = body.optBoolean("enable_thinking", true),
                 generationConfig = generationConfig,
-                imageFiles = imageFiles
+                imageFiles = imageFiles,
+                resetContextAfter = body.optBoolean("reset_context_after", false)
             )
         } catch (e: Exception) {
             imageFiles.forEach { it.delete() }
@@ -711,14 +713,21 @@ internal class GenieXInferenceServer(
         addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
     }
 
-    override fun close() = stopModel()
+    override fun close() {
+        try {
+            if (serverStarted.compareAndSet(true, false)) stop()
+        } finally {
+            stopModel()
+        }
+    }
 
     private data class PreparedRequest(
         val requestId: String,
         val messages: Array<VlmChatMessage>,
         val enableThinking: Boolean,
         val generationConfig: GenerationConfig,
-        val imageFiles: List<File>
+        val imageFiles: List<File>,
+        val resetContextAfter: Boolean
     )
 
     /**
