@@ -26,7 +26,8 @@ import java.util.UUID
 internal class EngineController(
     private val context: Context,
     publicPort: Int,
-    private val enginePort: Int
+    private val enginePort: Int,
+    private val controlToken: String
 ) : NanoHTTPD("127.0.0.1", publicPort), AutoCloseable {
     private data class LoadArgs(val modelPath: String, val mmprojPath: String, val contextSize: Int, val modelId: String)
 
@@ -206,6 +207,31 @@ internal class EngineController(
 
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri
+        if (session.method == Method.OPTIONS) {
+            return newFixedLengthResponse(Response.Status.OK, "text/plain", "").apply {
+                addHeader("Access-Control-Allow-Origin", "*")
+                addHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Local-LLM-Token")
+                addHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+            }
+        }
+        if (uri == "/recover") {
+            if (session.method != Method.POST) return plain(Response.Status.BAD_REQUEST, "POST required")
+            if (session.headers["x-local-llm-token"] != controlToken) {
+                return plain(Response.Status.FORBIDDEN, "forbidden")
+            }
+            runCatching { readUtf8Body(session) }.getOrElse {
+                return plain(Response.Status.BAD_REQUEST, "读取恢复请求失败：${it.message}")
+            }
+            return try {
+                recoverEngine()
+                newFixedLengthResponse(Response.Status.OK, "application/json; charset=utf-8", "{\"ok\":true}").apply {
+                    addHeader("Access-Control-Allow-Origin", "*")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Automatic inference-process recovery failed", e)
+                plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程自动重启失败：${e.message}")
+            }
+        }
         if (uri.startsWith("/internal/")) return plain(Response.Status.NOT_FOUND, "Not found")
         val body = if (session.method == Method.POST || session.method == Method.PUT) {
             readUtf8Body(session)

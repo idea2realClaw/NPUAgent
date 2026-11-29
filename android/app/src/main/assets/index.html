@@ -193,6 +193,7 @@ const localApiHeaders = (headers = {}) => {
   return {...headers, 'X-Local-LLM-Token': token};
 };
 let controller = null;
+let recoveryPromise = null, recoveryInProgress = false;
 let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
 let history = [];          // {role, content}  content: string | array
 let pendingImage = null;   // data URI
@@ -217,16 +218,56 @@ const base = () => 'http://127.0.0.1:18181';
 // /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
 // 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
 const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
-const STALL_MS = nativeAndroid ? 10 * 60 * 1000 : 90000;  // Android 给长 prompt prefill 留出时间
+const STALL_MS = 90000;      // 超过 90 秒没有收到数据就停止等待
 let stallTimer = null, stalled = false;
 let cachedIds = [];
 let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
 function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
 function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
 function updateSendEnabled() {
-  const busy = controller !== null;
+  const busy = controller !== null || recoveryInProgress;
   $('send').disabled = busy || !online || !modelReady;
   $('send').title = !online ? 'Local LLM 未连接,请先运行 应用控制栏' : (!modelReady ? '模型不可用' : '');
+}
+async function recoverAndroidEngine(ui = null) {
+  if (!nativeAndroid) return false;
+  if (!recoveryPromise) {
+    recoveryInProgress = true;
+    setStatus('warn', '推理进程正在重启并重新加载模型…');
+    updateSendEnabled();
+    recoveryPromise = (async () => {
+      const response = await fetch(base() + '/recover', {
+        method: 'POST',
+        headers: localApiHeaders({'Content-Type':'application/json'}),
+        body: '{}',
+        cache: 'no-store'
+      });
+      const detail = await response.text();
+      if (!response.ok) throw new Error(detail || ('HTTP ' + response.status));
+      return true;
+    })().catch(error => {
+      console.error('[inference-recovery] automatic restart failed', error);
+      return false;
+    }).finally(() => {
+      recoveryPromise = null;
+      recoveryInProgress = false;
+      updateSendEnabled();
+    });
+  }
+  const recovered = await recoveryPromise;
+  if (!recovered) {
+    online = false; modelReady = false; modelChecked = false;
+    setStatus('bad', '推理服务恢复失败');
+    updateSendEnabled();
+  } else {
+    setStatus('ok', '推理服务已恢复');
+  }
+  if (ui) {
+    ui.stats.textContent = recovered
+      ? '推理进程已重启并重新加载模型；本轮不会自动重放，请确认输入后重试。'
+      : '自动重启失败；请手动停止并重新加载模型。原输入已保留。';
+  }
+  return recovered;
 }
 async function probe(path, timeoutMs) {
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), timeoutMs);
@@ -397,10 +438,12 @@ function showThinking(ui, append = false) {
   main.scrollTop = main.scrollHeight;
 }
 function paint(ui, think, answer) {
+  const toolPanels = Array.from(ui.body.querySelectorAll('.tool-call-panel'));
   let h = '';
   if (think) h += `<details class="think" ${answer?'':'open'}><summary>思考过程</summary>${esc(think)}</details>`;
   h += renderText(answer);
   ui.body.innerHTML = h;
+  for (let i = toolPanels.length - 1; i >= 0; i--) ui.body.insertBefore(toolPanels[i], ui.body.firstChild);
   main.scrollTop = main.scrollHeight;
 }
 function parseToolArgs(call) {
@@ -449,6 +492,7 @@ function setBusy(b) {
 // 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
 const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
 const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
+const MAX_PREFILL_TOKENS = 6144; // 限制长对话的输入预填充, 避免一次请求长时间无首 token
 const CTX_L = () => (CFG.nctx || 32000);
 function estTokens(str) {
   if (!str) return 0;
@@ -493,6 +537,25 @@ async function loadSkills() {
     if (!r.ok) return '';
     return (await r.text()).trim();
   } catch { return ''; }
+}
+function selectSkillsForRequest(skills, text, hist) {
+  if (!skills) return '';
+  const recentUsers = (hist || []).filter(m => m.role === 'user').slice(-4).map(m =>
+    typeof m.content === 'string' ? m.content : (m.content || []).filter(p => p.type === 'text').map(p => p.text).join(' ')
+  );
+  const context = [text, ...recentUsers].join('\n');
+  const h24Start = skills.indexOf('---\nname: history24-search');
+  const bioStart = skills.indexOf('---\nname: Biographies-search');
+  const boundary = [h24Start, bioStart].filter(i => i >= 0);
+  const mobileNote = skills.slice(0, boundary.length ? Math.min(...boundary) : skills.length).trim();
+  const selected = [mobileNote];
+  if (/历史|古代|朝代|二十四史|正史|史记|三国志|史书|history24-search|history_search/i.test(context) && h24Start >= 0) {
+    selected.push(skills.slice(h24Start, bioStart > h24Start ? bioStart : skills.length).trim());
+  }
+  if (/传记|近现代|现代人物|竺可桢|biographies-search|biography_search/i.test(context) && bioStart >= 0) {
+    selected.push(skills.slice(bioStart).trim());
+  }
+  return selected.filter(Boolean).join('\n\n');
 }
 const TOOL_DEFS = [
   {type:'function', function:{name:'read', description:'Read the contents of a file. Output is truncated to 2000 lines or 50KB. Use offset/limit for large files.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
@@ -568,33 +631,42 @@ function normalizeToolCalls(msg) {
   }
   return calls;
 }
-function appendToolPanel(ui, call, result) {
+function appendToolPanel(ui, call, result, pending = false) {
   const name = call?.function?.name || call?.name || 'tool';
   const panel = document.createElement('div');
   panel.className = 'tool-call-panel';
 
   const title = document.createElement('div');
   title.className = 'tool-call-title';
-  title.textContent = `🧰 工具调用 · ${name}`;
+  title.textContent = `🧰 工具调用 · ${name}${pending ? ' · 执行中' : ''}`;
   panel.appendChild(title);
 
   const inputBox = document.createElement('div');
   inputBox.className = 'tool-call-box';
-  inputBox.innerHTML = '<div class="tool-call-label">输入</div><div class="tool-call-content"></div>';
+  inputBox.innerHTML = '<div class="tool-call-label">调用指令</div><div class="tool-call-content"></div>';
   inputBox.querySelector('.tool-call-content').textContent = toolInputText(call);
   panel.appendChild(inputBox);
 
   const outputBox = document.createElement('div');
   outputBox.className = 'tool-call-box';
   outputBox.innerHTML = '<div class="tool-call-label">输出</div><div class="tool-call-content"></div>';
-  outputBox.querySelector('.tool-call-content').textContent = String(result ?? '').slice(0, 4000);
+  const output = outputBox.querySelector('.tool-call-content');
+  output.textContent = pending ? '正在执行工具，等待结果…' : String(result ?? '').slice(0, 4000);
   panel.appendChild(outputBox);
 
   ui.body.appendChild(panel);
   main.scrollTop = main.scrollHeight;
+  return { name, title, output };
 }
-function appendToolPanels(ui, calls, results) {
-  (calls || []).forEach((call, i) => appendToolPanel(ui, call, results?.[i]));
+function appendToolPanels(ui, calls, results, pending = false) {
+  return (calls || []).map((call, i) => appendToolPanel(ui, call, results?.[i], pending));
+}
+function finishToolPanels(panels, results) {
+  (panels || []).forEach((panel, i) => {
+    panel.title.textContent = `🧰 工具调用 · ${panel.name} · 已完成`;
+    panel.output.textContent = String(results?.[i] ?? '').slice(0, 4000);
+  });
+  main.scrollTop = main.scrollHeight;
 }
 
 // 系统消息 = 工具说明 + 长期记忆(Soul.md)
@@ -609,17 +681,18 @@ function buildSystem(soul, skills) {
 }
 // 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
 // 若丢到只剩本轮输入仍超限, 由调用方报"上下文超过 L"。
-function fitHistory(sysMsg, hist) {
+function fitHistory(sysMsg, hist, extraTokens = 0) {
   const L = CTX_L();
-  const fixed = sysMsg ? msgTokens(sysMsg) : 0;
+  const limit = Math.min(L, MAX_PREFILL_TOKENS);
+  const fixed = (sysMsg ? msgTokens(sysMsg) : 0) + extraTokens;
   let kept = hist.slice(), dropped = 0;
   const total = () => fixed + sumTokens(kept) + REPLY_RESERVE;
-  while (kept.length > 1 && total() >= L) {
+  while (kept.length > 1 && total() >= limit) {
     // 成对丢弃(user+assistant), 保证剩下的仍以 user 开头
     kept.shift(); dropped++;
     if (kept.length > 1 && kept[0].role === 'assistant') { kept.shift(); dropped++; }
   }
-  return { kept, dropped, fixed, used: total() };
+  return { kept, dropped, fixed, used: total(), limit, overBudget: total() >= limit };
 }
 
 // 服务端(GenieX v0.9.1)对"提示词超过上下文窗口"返回 HTTP 400:
@@ -647,7 +720,7 @@ function dropMore(kept, extra) {
 
 let sendInProgress = false;
 async function send() {
-  if (sendInProgress || controller) return;
+  if (sendInProgress || controller || recoveryInProgress) return;
   sendInProgress = true;
   try { await sendMessage(); }
   finally { sendInProgress = false; }
@@ -685,12 +758,14 @@ async function sendMessage() {
 
   // 长期记忆(每次都读最新的 Soul.md)+ 上下文预算检查
   const soul = await loadSoul();
-  const skills = await loadSkills();
+  const skills = selectSkillsForRequest(await loadSkills(), text, history);
   const sysText = buildSystem(soul, skills);
   const sysMsg = sysText ? {role:'system', content: sysText} : null;
   const newUser = {role:'user', content};
   const L = CTX_L();
-  const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + msgTokens(newUser) + REPLY_RESERVE;
+  const canUseTools = !img && toolsEnabled();
+  const toolSchemaTokens = canUseTools ? Math.ceil(JSON.stringify(TOOL_DEFS).length / 2) : 0;
+  const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + toolSchemaTokens + msgTokens(newUser) + REPLY_RESERVE;
   if (base0 >= L) {
     // 规则 4: 输入提示词 + 系统提示词 + 长期记忆 已经超过 L -> 先在聊天流里打印"上下文超过 L"
     const ui0 = addMsg('assistant', {cls:'error'});
@@ -703,25 +778,24 @@ async function sendMessage() {
   history.push(newUser);
   const hasImageHistory = history.some(message => Array.isArray(message.content) &&
     message.content.some(part => part.type === 'image_url'));
-  const requestStallMs = nativeAndroid && hasImageHistory ? 15 * 60 * 1000 : STALL_MS;
+  const requestStallMs = STALL_MS;
   addMsg('user', {text, image: img});
   $('input').value = ''; $('input').style.height = 'auto';
   pendingImage = null; $('preview').classList.remove('show');
 
-  // 规则 1: 历史从最旧开始丢弃, 保证发给 LLM 的总长度 < L
-  const fit = fitHistory(sysMsg, history);
+  // 优先控制首 token 延迟；估算包含 system、近期历史、工具 schema 和回复预留。
+  const fit = fitHistory(sysMsg, history, toolSchemaTokens);
   const messages = [];
   if (sysMsg) messages.push(sysMsg);
   messages.push(...fit.kept);
   if (fit.dropped > 0) {
     const note = addMsg('assistant', {});
-    note.body.textContent = `(上下文接近 L=${L} tokens: 已丢弃最早的 ${fit.dropped} 条历史消息)`;
+    note.body.textContent = `(为控制首次响应时间：估算 ${fit.used}/${fit.limit} tokens，已裁剪最早的 ${fit.dropped} 条历史消息)`;
     note.bubble.style.opacity = '.65';
   }
 
   const body = { model:$('model').value.trim(), messages, stream:$('stream').checked,
                  temperature:parseFloat($('temp').value) };
-  const canUseTools = !img && toolsEnabled();
   if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
   const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
   if (body.stream) body.stream_options = { include_usage:true };
@@ -867,12 +941,16 @@ async function sendMessage() {
     {
       const calls = canUseTools ? normalizeToolCalls(msg) : [];
       if (calls.length) {
-        const toolResults = await Promise.all(calls.map(runToolCall));
-        toolLog = calls.map((c, i) => ({ name: c?.function?.name || c?.name || 'tool', arguments: parseToolArgs(c), result: String(toolResults[i] ?? '').slice(0, 20000) }));
         answer = msg.content || '';
-        paint(ui, think, answer || '正在调用工具…');
-        appendToolPanels(ui, calls, toolResults);
-        showThinking(ui, true);     // 工具已执行, 等待模型根据结果生成最终回答
+        paint(ui, think, answer || '模型已请求调用工具。');
+        const pendingToolPanels = appendToolPanels(ui, calls, null, true);
+        // 工具执行期间没有模型 SSE 数据，不应占用推理流的 90 秒无数据计时。
+        clearTimeout(stallTimer);
+        const toolResults = await Promise.all(calls.map(runToolCall));
+        finishToolPanels(pendingToolPanels, toolResults);
+        armStall();
+        toolLog = calls.map((c, i) => ({ name: c?.function?.name || c?.name || 'tool', arguments: parseToolArgs(c), result: String(toolResults[i] ?? '').slice(0, 20000) }));
+        showThinking(ui, true);     // 工具已完成，等待模型根据结果生成最终回答
         // Qwen/llama.cpp chat template 要求 system message 必须只出现在最开头。
         // 工具回填后的约束不能追加 role=system，否则会触发：
         // "System message must be at the beginning"，服务端返回 HTTP 500。
@@ -890,7 +968,6 @@ async function sendMessage() {
           const msg2 = j2.choices?.[0]?.message || {};
           answer = msg2.content || ''; think = msg2.reasoning_content || ''; usage = j2.usage || usage;
           paint(ui, think, answer);
-          appendToolPanels(ui, calls, toolResults);
           appendAnswerSummary(ui, answer);
         } else {
           answer = ''; think = ''; nchunks = 0;
@@ -913,7 +990,6 @@ async function sendMessage() {
             }
           }
           paint(ui, think, answer);
-          appendToolPanels(ui, calls, toolResults);
           appendAnswerSummary(ui, answer);
         }
       } else {
@@ -955,7 +1031,7 @@ async function sendMessage() {
         : '服务超过 ' + (requestStallMs/1000) + ' 秒没有响应, 已停止等待。';
       ui.stats.textContent = probing
         ? '检查本机推理服务是否仍在运行；原问题未发送给模型。'
-        : '生成线程可能已卡住(状态灯仍是绿色, 因为只检测连通性)。请检查 本机推理服务；等待时间已延长, 避免长 prompt 预填充被过早中止。';
+        : `已收到短探测；正式请求无新数据。估算输入 ${fit.used}/${fit.limit} tokens（模型 nctx=${L}），裁剪历史 ${fit.dropped} 条；预估包含系统提示、工具定义和回复预留。`;
       $('input').value = text;
       if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
     } else if (e.name === 'AbortError') {
@@ -967,6 +1043,9 @@ async function sendMessage() {
         history.pop();
         if (probing) {
           ui.body.textContent = 'LLM 响应检测已停止，本轮推理未继续。';
+          $('input').value = text;
+          if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        } else {
           $('input').value = text;
           if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
         }
@@ -1000,6 +1079,19 @@ async function sendMessage() {
       }
       ui.stats.textContent = hint;
     }
+    const nativeRecoveryNeeded = nativeAndroid && (
+      e.name === 'AbortError' || /Multimodal generation failed|-201201|VLM generate fail|wait_signal_locked|DSPQUEUE/i.test(String(e))
+    );
+    if (nativeRecoveryNeeded) {
+      if (!probing && /Multimodal generation failed|-201201|VLM generate fail|wait_signal_locked|DSPQUEUE/i.test(String(e))) {
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+      }
+      if (ui) ui.stats.textContent = stalled
+        ? '90 秒无数据，正在强制重启隔离推理进程并重新加载模型…'
+        : '正在结束本轮推理并重启隔离推理进程…';
+      await recoverAndroidEngine(ui);
+    }
   } finally { if (session === chatSession) { clearTimeout(stallTimer); setBusy(false); controller = null; } }
 }
 
@@ -1025,6 +1117,7 @@ async function saveExchange(ui, convId, ex) {
 function newChat() {
   chatSession++;
   clearTimeout(stallTimer); stalled = false;
+  if (nativeAndroid && controller) void recoverAndroidEngine();
   controller?.abort(); controller = null;
   setBusy(false);
   conversationId = newId();

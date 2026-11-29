@@ -47,7 +47,7 @@ import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
-    private val inference by lazy { EngineController(applicationContext, API_PORT, ENGINE_PORT) }
+    private val inference by lazy { EngineController(applicationContext, API_PORT, ENGINE_PORT, apiToken) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val memoryStatusUpdater = object : Runnable {
         override fun run() {
