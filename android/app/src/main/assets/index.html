@@ -164,9 +164,13 @@
 <script>
 const $ = id => document.getElementById(id);
 const nativeAndroid = !!window.LocalLLMNative;
-if (nativeAndroid) { $('stream').checked = true; $('stream').disabled = true; }
 const chat = $('chat'), main = $('main');
 const FOCUS_MODE_KEY = 'gx_focus_mode';
+const STREAM_MODE_KEY = 'gx_stream';
+const savedStream = localStorage.getItem(STREAM_MODE_KEY);
+if (savedStream !== null) $('stream').checked = savedStream === '1';
+$('stream').addEventListener('change', () =>
+  localStorage.setItem(STREAM_MODE_KEY, $('stream').checked ? '1' : '0'));
 function setFocusMode(collapsed) {
   document.body.classList.toggle('focus-mode', collapsed);
   try { window.LocalLLMNative?.setFocusMode?.(collapsed); } catch {}
@@ -715,7 +719,7 @@ async function sendMessage() {
     note.bubble.style.opacity = '.65';
   }
 
-  const body = { model:$('model').value.trim(), messages, stream:nativeAndroid || $('stream').checked,
+  const body = { model:$('model').value.trim(), messages, stream:$('stream').checked,
                  temperature:parseFloat($('temp').value) };
   const canUseTools = !img && toolsEnabled();
   if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
@@ -736,7 +740,7 @@ async function sendMessage() {
   // 发一次请求。成功返回 Response; HTTP 失败抛 Error, 其中 e.status / e.bodyText 供上层判断。
   const doRequest = async (msgs, opts = {}) => {
     body.messages = msgs;
-    body.stream = nativeAndroid || (opts.stream ?? body.stream);
+    body.stream = opts.stream ?? body.stream;
     if (body.stream) body.stream_options = { include_usage:true }; else delete body.stream_options;
     const resp = await fetch(base()+'/v1/chat/completions', {
       method:'POST', headers:{'Content-Type':'application/json'},
