@@ -1,0 +1,159 @@
+# LocalLLMTest
+
+本地运行的**端侧多模态大模型（LLM + VLM）测试与 WebUI**，把推理完全放在本机/本机的 NPU 上，数据不出设备。项目提供两种形态：
+
+- **Windows 端**：GenieX CLI + PowerShell WebUI（`Start.bat` 一键启动）
+- **Android 端**：原生 llama.cpp + Hexagon HTP（NPU）的独立 App（`com.qualcomm.localllmtest`）
+
+两端共用一套聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
+
+---
+
+## ✨ 已实现功能
+
+### 对话与推理
+- **OpenAI 兼容接口**：`/v1/chat/completions`、`/v1/models`、`/health`，可直接对接任何 OpenAI SDK
+- **真·流式输出（SSE）**：逐字到达即渲染，支持中途「停止」；服务端关闭自动 gzip，避免整段缓冲
+- **思考链 / reasoning**：区分 `think` 与正文，独立折叠展示
+- **工具调用（tool_calls）**：原生 `tools` 参数优先，不兼容时自动降级为提示词式 `<tool_call>` 并重试
+- **上下文预算管理**：长对话按 token 估算自动裁剪历史，限制预填充长度，防止长提示阻塞首字
+- **可调参数**：模型、temperature、max_tokens、上下文窗口、流式开关、工具开关；设置本地持久化
+
+### 多模态
+- **图片输入**：上传 / 粘贴 / 按文件名或路径自动读取本地图片，缩放后送 VLM
+- **VLM 专用配置**：Windows 端 `VIT_COMPUTE=HTP0`，视觉编码器与文本模型共用 NPU 会话，规避 HTP1 崩溃
+- **mmproj 配对**：Android 端可导入 `mmproj` 投影文件启用视觉（如 Qwen3.5-4B）
+
+### 工具（Windows WebUI / Android App 均可用，能力略有差异）
+| 工具 | Windows | Android | 说明 |
+|---|:---:|:---:|---|
+| `web_search` | ✅ | ✅ | 多引擎并行（Bing / DuckDuckGo / 百度）合并排序 |
+| `webfetch` | ✅ | — | 读取指定 URL 网页 |
+| `history_search` | ✅ | ✅ | 《二十四史》全文检索（约 7.6 万段文言文） |
+| `biography_search` | ✅ | ✅ | 本地人物传记检索（近现代人物） |
+| `exec` | ✅ | — | 执行本机 cmd 命令 |
+| `read` / `write` / `edit` / `glob` / `grep` | ✅ | — | 本地文件读写与检索 |
+| `calculator` / `get_current_time` | ✅ | ✅ | 计算器与时间 |
+
+> Android 端 `history_search` / `biography_search` 走 FTS5（不支持时回退 LIKE），无桌面端 NPU 向量语义重排。
+
+### 检索增强（RAG）
+- **二十四史混合检索**：NPU（QNN HTP）bge 向量语义 + SQLite FTS5 关键词，常驻 Python 服务，首次加载 QNN 上下文后查询约 40 ms
+- **人物传记检索**：单 PDF 构建 contentless FTS5 索引
+- 索引与语料放在 `data/`，均为 git-ignored（需自行导入）
+
+### 长期记忆与会话
+- **长期记忆**：每次发送前读取 `Memory/Soul.md`，改文件即时生效；Android 端通过 App 内 WebView 提供同名资源
+- **会话持久化（Windows）**：SQLite 保存对话与消息（含 thinking、image、tool_calls、stats），支持会话列表与历史恢复
+
+### 性能观测
+- 每条回复末尾展示实测指标：**模型 TTFT、首字到达时间、Prefill tok/s、Decode tok/s、端到端 tok/s、总耗时、token 数**
+- llama.cpp 在 SSE 末帧返回 `timings` 对象，前端直接读取，无估算（仅缺失时回退到自算）
+
+---
+
+## 📱 支持平台与设备
+
+### Android App
+| 项目 | 要求 |
+|---|---|
+| 架构 | **仅 ARM64（`arm64-v8a`）**，无 32 位 / x86 包 |
+| 系统版本 | `minSdk 28`（Android 9）起，`targetSdk 35` |
+| NPU | **必须有 Hexagon HTP（CDSP）**：模型只加载到 NPU `HTP0`，**无 CPU 回退**；加载失败直接报错 |
+| CPU 基线 | 编译面向 Snapdragon 8 Elite 级（ARM v8.6-A + FP16 + dotprod + i8mm），启用 KleidiAI 加速核 |
+| 实测设备 | 小米 15 系列（`2509FPN0BC`，代号 popsicle，HyperOS V816），v0.0.13 安装与启动验证通过 |
+
+> 理论上兼容搭载 Hexagon NPU 的高通骁龙 ARM64 机型（8 Gen / 8 Elite 系列等）。非骁龙或无 HTP 的设备**无法运行**（无 CPU fallback）。安装需开启「开发者选项 → USB 安装」。
+
+### Windows 端
+- **ARM64 Windows（Windows on Snapdragon）**：依赖 GenieX CLI 的 QNN HTP NPU 运行时
+- 需安装 GenieX CLI（`geniex`）、PowerShell 5+、curl
+- RAG 的 NPU 编码需要 ARM64 Python venv（含 `qai_appbuilder`）；无索引时自动降级为 `rag=disabled`，不影响启动
+
+---
+
+## ⚡ 性能
+
+> **口径**：tok/s 为运行时实测值，取决于设备、模型与量化精度，App 在每条回复后直接显示，此处不写死任何吞吐数字。以下为源码/构建中可核对的工程数据，均标注出处。
+
+| 指标 | 数值 | 出处 / 时间 |
+|---|---|---|
+| 默认上下文窗口 | 32K（`nctx=32000`） | `Start.bat:12`（仓库文件） |
+| Android 预填充上限 | 6144 tokens（防长对话无首字） | `index.html:495`（Android assets） |
+| 模型首次加载 | 10–60 s | `Start.bat:68` 注释 |
+| RAG 查询延迟 | QNN 上下文首次加载约 3 s，之后约 **40 ms/次** | `serve.ps1:238` 注释 |
+| RAG 索引体积 | 877 MB → **163 MB** | git commit `3d36a85`（2026-11-17） |
+| RAG 常驻内存 | 659 MB → **200 MB**（tokenizer 替代 transformers、懒加载 QNN、fp16 mmap 向量） | git commit `3d36a85`（2026-11-17） |
+| 24 史语料规模 | 约 7.6 万段文言文 | `index.html` 工具描述（仓库文件） |
+| 完整编译（含 native/HTP） | **BUILD SUCCESSFUL，4 分 38 秒**（仅 SDK 头文件 warning） | `logs/build_20261130_sdk.log`（2026-11-30） |
+| Kotlin 增量编译（SSE 修复） | 14 s（native up-to-date） | `logs/build_sse_fix.log`（2026-11-30） |
+
+性能优化手段：`GGML_HEXAGON=ON`（HTP0 NPU）、`GGML_CPU_KLEIDIAI=ON`、`GGML_OPENMP=OFF`、单进程常驻推理服务、推理服务独立进程（`:llm`）避免阻塞 UI。
+
+---
+
+## 🚀 快速开始
+
+### Windows（一键）
+1. 安装 GenieX CLI 并确保 `geniex` 在 PATH（或 `%LOCALAPPDATA%\GenieX CLI\geniex.exe`）
+2. 双击 `Start.bat`，脚本依次完成：检查/拉取模型 → 启动 GenieX 服务（`:18181`）→ 预热模型 → 启动 WebUI（`:18690`）→ 预热 NPU 检索
+3. 浏览器打开 `http://127.0.0.1:18690/`
+
+首启会自动 `geniex pull unsloth/Qwen3.5-4B-GGUF:Q4_0 --model-type vlm`。
+
+### Android（源码编译）
+1. 准备 JDK 17、Android SDK（Platform 36 / NDK 29.0.13113456 / CMake 3.31.6）、Hexagon SDK 6.7.0.0
+2. 设置环境变量：
+   ```bash
+   export HEXAGON_SDK_ROOT=/path/to/Hexagon_SDK/6.7.0.0
+   export HEXAGON_TOOLS_ROOT=$HEXAGON_SDK_ROOT/tools/HEXAGON_Tools/21.0.04
+   ```
+3. 初始化 submodule：`git submodule update --init --recursive`
+4. 编译：
+   ```bash
+   cd android && ./gradlew assembleDebug
+   ```
+5. 产物：`android/app/build/outputs/apk/debug/app-debug.apk`（`arm64-v8a` 单架构）
+6. 安装：`adb install -r app-debug.apk`（旧签名版需先卸载；小米需开启「USB 安装」）
+
+### 模型导入（Android）
+App 内点「导入 GGUF」选主模型、`导入 mmproj` 选视觉投影文件。文件经系统文件选择器复制到 App 私有目录 `files/models/`（非 root 无法直接 adb 推送）。主模型 + mmproj 配对示例：`ggml_Qwen3.5-4B-Q4_0-imatembd.gguf` + `qwen35-4b-mmproj-f16.gguf`。
+
+---
+
+## 📁 目录结构
+
+```
+LocalLLMTest/
+├── index.html          # Windows WebUI（聊天前端）
+├── serve.ps1           # WebUI 服务 + SQLite 会话 + 本地工具（:18690）
+├── Start.bat           # 一键启动（GenieX + WebUI + RAG 预热）
+├── websearch.ps1       # 多引擎联网搜索
+├── watch-geniex.ps1    # GenieX 日志看门狗
+├── android/            # Android App（Kotlin + llama.cpp JNI）
+│   └── app/src/main/
+│       ├── assets/index.html   # 端内 WebUI（与 Windows 版同源）
+│       ├── cpp/                # llama_android.cpp + CMakeLists（HTP0）
+│       └── java/.../           # MainActivity / InferenceService / EngineController
+├── third_party/llama.cpp       # llama.cpp submodule（v1.0.0-411-ge0f884d40）
+├── rag/                # RAG 索引构建 / 查询 / NPU 编码 / 常驻服务
+├── skills/             # biography-search / history24-search 技能
+├── data/               # 模型与索引（git-ignored）
+└── logs/               # 构建与运行日志（git-ignored）
+```
+
+---
+
+## 🔧 技术栈与版本
+
+- 版本：**v0.0.13**（versionCode 11，git tag `v0.0.13`）
+- 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
+- Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
+- 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
+
+## ⚠️ 已知限制
+
+- Android 端为 NPU-only，无 CPU 回退；非骁龙 HTP 设备不可用
+- 仅提供 ARM64 APK
+- 模型、RAG 索引、个人记忆（`Memory/Soul.md`）不纳入版本控制
+- Windows 端工具 `exec` 可执行本机命令，仅建议在可信本地环境启用

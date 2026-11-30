@@ -43,6 +43,14 @@ internal class EngineController(
 
     fun isModelLoaded(): Boolean = loaded
 
+    /**
+     * Never gzip responses. NanoHTTPD's default enables gzip for text/* and */json when the browser
+     * sends "Accept-Encoding: gzip"; GZIPOutputStream buffers the entire body before flushing, which
+     * turns the SSE chat stream into a single all-at-once blob. Every response here is streamed, so
+     * gzip must be off regardless of what the client asks for.
+     */
+    override fun useGzipWhenAccepted(response: Response?): Boolean = false
+
     fun loadModel(modelPath: String, mmprojPath: String, contextSize: Int, modelId: String, onProgress: (Int, String) -> Unit) {
         synchronized(lifecycle) {
             val args = LoadArgs(modelPath, mmprojPath, contextSize, modelId)
