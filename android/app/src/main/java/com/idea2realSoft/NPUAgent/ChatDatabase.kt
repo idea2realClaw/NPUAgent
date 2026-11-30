@@ -1,4 +1,4 @@
-package com.qualcomm.localllmtest
+package com.idea2realSoft.NPUAgent
 
 import android.content.ContentValues
 import android.content.Context

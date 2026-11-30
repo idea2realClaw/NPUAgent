@@ -1,4 +1,4 @@
-package com.qualcomm.localllmtest
+package com.idea2realSoft.NPUAgent
 
 import android.app.Notification
 import android.app.NotificationChannel

@@ -1,4 +1,4 @@
-package com.qualcomm.localllmtest
+package com.idea2realSoft.NPUAgent
 
 /** JNI bridge to llama.cpp's llama-server (see app/src/main/cpp/llama_android.cpp). Used only in the ":llm" process. */
 object NativeBridge {

@@ -31,7 +31,7 @@ std::string from_jstring(JNIEnv * env, jstring value) {
 } // namespace
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_qualcomm_localllmtest_NativeBridge_startServer(
+Java_com_idea2realSoft_NPUAgent_NativeBridge_startServer(
         JNIEnv * env, jobject, jstring model_path, jstring mmproj_path, jint context_size, jstring model_id,
         jint port, jstring native_lib_dir) {
     const std::string model = from_jstring(env, model_path);
@@ -87,7 +87,7 @@ Java_com_qualcomm_localllmtest_NativeBridge_startServer(
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_qualcomm_localllmtest_NativeBridge_stopServer(JNIEnv *, jobject) {
+Java_com_idea2realSoft_NPUAgent_NativeBridge_stopServer(JNIEnv *, jobject) {
     std::lock_guard<std::mutex> guard(server_mutex);
     if (!server_thread.joinable()) return;
     while (server_running.load()) {
@@ -100,11 +100,11 @@ Java_com_qualcomm_localllmtest_NativeBridge_stopServer(JNIEnv *, jobject) {
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_qualcomm_localllmtest_NativeBridge_isRunning(JNIEnv *, jobject) {
+Java_com_idea2realSoft_NPUAgent_NativeBridge_isRunning(JNIEnv *, jobject) {
     return server_running.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_qualcomm_localllmtest_NativeBridge_exitCode(JNIEnv *, jobject) {
+Java_com_idea2realSoft_NPUAgent_NativeBridge_exitCode(JNIEnv *, jobject) {
     return server_exit_code.load();
 }

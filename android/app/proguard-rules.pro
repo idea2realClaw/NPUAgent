@@ -1,1 +1,1 @@
--keep class com.qualcomm.localllmtest.NativeBridge { *; }
+-keep class com.idea2realSoft.NPUAgent.NativeBridge { *; }

@@ -3,7 +3,7 @@
 本地运行的**端侧多模态大模型（LLM + VLM）测试与 WebUI**，把推理完全放在本机/本机的 NPU 上，数据不出设备。项目提供两种形态：
 
 - **Windows 端**：GenieX CLI + PowerShell WebUI（`Start.bat` 一键启动）
-- **Android 端**：原生 llama.cpp + Hexagon HTP（NPU）的独立 App（`com.qualcomm.localllmtest`）
+- **Android 端**：原生 llama.cpp + Hexagon HTP（NPU）的独立 App（`com.idea2realSoft.NPUAgent`）
 
 两端共用一套聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
 
@@ -116,7 +116,7 @@
 5. 产物：`android/app/build/outputs/apk/debug/LMTest.apk`（文件名固定，无版本后缀；`arm64-v8a` 单架构）
 6. 安装：`adb install -r LMTest.apk`（旧签名版需先卸载；小米需开启「USB 安装」）
 
-   > Android 以 `applicationId`（`com.qualcomm.localllmtest`）+ 签名证书判定应用身份，**与 APK 文件名无关**。只要这两者不变，改名的 APK 仍是同应用升级，导入的模型、设置、会话等 App 私有数据全部保留，不需要重建环境。
+   > Android 以 `applicationId`（`com.idea2realSoft.NPUAgent`）+ 签名证书判定应用身份，**与 APK 文件名无关**。只要这两者不变，改名的 APK 仍是同应用升级，导入的模型、设置、会话等 App 私有数据全部保留，不需要重建环境。
 
 ### 模型导入（Android）
 App 内点「导入 GGUF」选主模型、`导入 mmproj` 选视觉投影文件。文件经系统文件选择器复制到 App 私有目录 `files/models/`（非 root 无法直接 adb 推送）。主模型 + mmproj 配对示例：`ggml_Qwen3.5-4B-Q4_0-imatembd.gguf` + `qwen35-4b-mmproj-f16.gguf`。
@@ -148,7 +148,7 @@ LocalLLMTest/
 
 ## 🔧 技术栈与版本
 
-- 版本：**v0.0.14**（versionCode 12，git tag `v0.0.14`）
+- 版本：**v0.0.15**（versionCode 13，git tag `v0.0.15`）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
