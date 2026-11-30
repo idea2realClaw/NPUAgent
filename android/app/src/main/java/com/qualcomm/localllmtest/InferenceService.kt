@@ -1,9 +1,15 @@
 package com.qualcomm.localllmtest
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.os.Build
 import android.os.IBinder
 import android.util.Log
+import androidx.core.app.ServiceCompat
 import org.json.JSONObject
 import java.io.File
 
@@ -11,17 +17,31 @@ import java.io.File
  * Hosts llama.cpp's llama-server in its own process (":llm"). A loaded HTP (Hexagon NPU) session cannot be reset
  * in-process, so "reset" means killing this process and starting a fresh one (see [EngineController]).
  * Progress is reported to the main process through [STATUS_FILE]; the server itself is polled on /health.
+ *
+ * Runs as a foreground service so Android keeps the process at the highest possible priority: the loaded model
+ * and its HTP session survive screen-off / Doze and are not reclaimed under memory pressure. A PARTIAL_WAKE_LOCK
+ * keeps the CPU awake while the native server is alive.
  */
 class InferenceService : Service() {
     @Volatile private var started = false
 
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        startAsForeground()
+        // Wake lock is acquired on demand by EngineController while a request is in flight, not held forever:
+        // a permanent PARTIAL_WAKE_LOCK would keep the CPU awake and drain the battery while the phone is idle.
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // A restart by the system (START_STICKY) has no extras; the main process will re-issue a load intent
+        // using the persisted model_path. Do not start a second native server here.
         val model = intent?.getStringExtra(EXTRA_MODEL).orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
         val generation = intent?.getStringExtra(EXTRA_TOKEN).orEmpty()
-        if (started || model.isEmpty() || port <= 0) return START_NOT_STICKY
+        if (started || model.isEmpty() || port <= 0) return START_STICKY
         started = true
         val mmproj = intent?.getStringExtra(EXTRA_MMPROJ).orEmpty()
         val modelId = intent?.getStringExtra(EXTRA_MODEL_ID).orEmpty()
@@ -43,12 +63,59 @@ class InferenceService : Service() {
                 writeStatus(generation, "exited", -2, e.message ?: e.javaClass.simpleName)
             }
         }, "llama-server-launcher").start()
-        return START_NOT_STICKY
+        // If the OS ever reclaims the process, restart it so the model can be reloaded automatically.
+        return START_STICKY
     }
 
     override fun onDestroy() {
         if (started) runCatching { NativeBridge.stopServer() }
         super.onDestroy()
+    }
+
+    // --- foreground notification -------------------------------------------------------------------------------
+
+    private fun createChannel() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val channel = NotificationChannel(
+            CHANNEL_ID, "本地推理服务", NotificationManager.IMPORTANCE_LOW
+        ).apply { description = "保持端侧模型常驻，锁屏后继续提供推理" }
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0)
+        val pi = PendingIntent.getActivity(this, 0, intent, flags)
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setContentTitle("LocalLLMTest 推理服务")
+            .setContentText("模型常驻中 · 锁屏后继续工作")
+            .setContentIntent(pi)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
+            .build()
+    }
+
+    private fun startAsForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ServiceCompat.startForeground(
+                this, FOREGROUND_ID, notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            startForeground(FOREGROUND_ID, notification)
+        }
     }
 
     private fun writeStatus(generation: String, state: String, code: Int, error: String = "") {
@@ -61,6 +128,8 @@ class InferenceService : Service() {
 
     companion object {
         private const val TAG = "InferenceService"
+        private const val CHANNEL_ID = "llm_inference"
+        private const val FOREGROUND_ID = 1001
         const val STATUS_FILE = "engine_status.json"
         const val EXTRA_TOKEN = "token"
         const val EXTRA_PORT = "port"

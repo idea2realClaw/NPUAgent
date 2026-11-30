@@ -3,6 +3,7 @@ package com.qualcomm.localllmtest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
@@ -36,6 +37,18 @@ internal class EngineController(
     @Volatile private var lastLoad: LoadArgs? = null
     @Volatile private var loaded = false
     @Volatile var progressListener: ((Int, String) -> Unit)? = null
+
+    // Held only while an inference request is in flight, so the CPU does not sleep mid-generation but the phone
+    // can still doze between requests. Timeout is a safety net in case a response stream is never consumed.
+    private val wakeLock: PowerManager.WakeLock? = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+        ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG::inference")
+        ?.apply { setReferenceCounted(false) }
+    private fun acquireWakeLock() {
+        runCatching { wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS) }
+    }
+    private fun releaseWakeLock() {
+        runCatching { wakeLock?.let { if (it.isHeld) it.release() } }
+    }
 
     /** Reports the selected backend after a successful load; empty otherwise. */
     @Volatile var backendLabel: String = ""
@@ -140,15 +153,20 @@ internal class EngineController(
     private fun startAndWait(args: LoadArgs, onProgress: (Int, String) -> Unit) {
         val generation = UUID.randomUUID().toString()
         runCatching { statusFile().delete() }
-        context.startService(
-            Intent(context, InferenceService::class.java)
-                .putExtra(InferenceService.EXTRA_TOKEN, generation)
-                .putExtra(InferenceService.EXTRA_PORT, enginePort)
-                .putExtra(InferenceService.EXTRA_MODEL, args.modelPath)
-                .putExtra(InferenceService.EXTRA_MMPROJ, args.mmprojPath)
-                .putExtra(InferenceService.EXTRA_MODEL_ID, args.modelId)
-                .putExtra(InferenceService.EXTRA_CONTEXT, args.contextSize)
-        )
+        val serviceIntent = Intent(context, InferenceService::class.java)
+            .putExtra(InferenceService.EXTRA_TOKEN, generation)
+            .putExtra(InferenceService.EXTRA_PORT, enginePort)
+            .putExtra(InferenceService.EXTRA_MODEL, args.modelPath)
+            .putExtra(InferenceService.EXTRA_MMPROJ, args.mmprojPath)
+            .putExtra(InferenceService.EXTRA_MODEL_ID, args.modelId)
+            .putExtra(InferenceService.EXTRA_CONTEXT, args.contextSize)
+        // O+ requires startForegroundService() for a foreground service; the service calls
+        // startForeground() in onCreate() so the 5-second window is met synchronously.
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            context.startForegroundService(serviceIntent)
+        } else {
+            context.startService(serviceIntent)
+        }
         val target = "NPU (HTP0)"
         val startedAt = SystemClock.elapsedRealtime()
         val deadline = startedAt + MODEL_LOAD_TIMEOUT_MS
@@ -217,6 +235,7 @@ internal class EngineController(
             readUtf8Body(session)
         } else null
         val query = session.queryParameterString?.let { "?$it" } ?: ""
+        acquireWakeLock()
         var attempt = 0
         while (true) {
             val connection = URL("http://127.0.0.1:$enginePort$uri$query").openConnection() as HttpURLConnection
@@ -238,14 +257,18 @@ internal class EngineController(
             } catch (e: IOException) {
                 connection.disconnect()
                 if (attempt++ == 0 && lastLoad != null && uri.startsWith("/v1/chat")) {
-                    runCatching { recoverEngine() }.onFailure { return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程恢复失败：${it.message}") }
+                    runCatching { recoverEngine() }.onFailure {
+                        releaseWakeLock()
+                        return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程恢复失败：${it.message}")
+                    }
                     continue
                 }
+                releaseWakeLock()
                 return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程不可用：${e.message}")
             }
             val stream: InputStream = (if (status >= 400) connection.errorStream else connection.inputStream) ?: "".byteInputStream()
             val mime = connection.contentType ?: "application/json; charset=utf-8"
-            val response = FlushingResponse(Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR, mime, stream)
+            val response = FlushingResponse(Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR, mime, stream, ::releaseWakeLock)
             response.addHeader("Access-Control-Allow-Origin", "*")
             response.addHeader("Access-Control-Allow-Headers", "Content-Type")
             response.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -262,18 +285,26 @@ internal class EngineController(
         }
     }
 
-    private class FlushingResponse(status: Status, mime: String, data: InputStream) : Response(status, mime, data, -1L) {
+    private class FlushingResponse(
+        status: Status, mime: String, data: InputStream, private val onSent: () -> Unit
+    ) : Response(status, mime, data, -1L) {
         override fun send(outputStream: OutputStream) {
             val target = outputStream
-            super.send(object : FilterOutputStream(target) {
-                override fun write(value: Int) { target.write(value); target.flush() }
-                override fun write(buffer: ByteArray, offset: Int, length: Int) { target.write(buffer, offset, length); target.flush() }
-            })
+            try {
+                super.send(object : FilterOutputStream(target) {
+                    override fun write(value: Int) { target.write(value); target.flush() }
+                    override fun write(buffer: ByteArray, offset: Int, length: Int) { target.write(buffer, offset, length); target.flush() }
+                })
+            } finally {
+                // Release the CPU wake lock only after the whole streamed body has been written to the socket.
+                onSent()
+            }
         }
     }
 
     private companion object {
         const val TAG = "EngineController"
         const val MODEL_LOAD_TIMEOUT_MS = 15 * 60 * 1000L
+        const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
     }
 }

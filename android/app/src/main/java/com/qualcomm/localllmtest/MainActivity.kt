@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
@@ -12,10 +13,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -76,6 +79,7 @@ class MainActivity : Activity() {
         const val REQ_HISTORY_DB = 103
         const val REQ_BIOGRAPHY_DB = 104
         const val REQ_WORKSPACE = 105
+        const val REQ_NOTIFICATION = 106
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val ENGINE_PORT = 18182
@@ -299,6 +303,51 @@ class MainActivity : Activity() {
         webView.loadUrl("http://127.0.0.1:$UI_PORT/")
         updateModelInfo()
         updateConfigStatus()
+        requestKeepAlivePermissions()
+    }
+
+    /**
+     * Foreground service notification (Android 13+) and battery-optimization exemption are both required for the
+     * inference process to survive screen-off / Doze without unloading the model. Ask once, silently skip if
+     * already granted. Xiaomi/HyperOS users additionally need to enable autostart in system settings (manual).
+     */
+    private fun requestKeepAlivePermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                REQ_NOTIFICATION
+            )
+        }
+        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm != null && !pm.isIgnoringBatteryOptimizations(packageName) &&
+            prefs.getBoolean("battery_opt_asked", false).not()
+        ) {
+            prefs.edit().putBoolean("battery_opt_asked", true).apply()
+            AlertDialog.Builder(this)
+                .setTitle("保持模型常驻")
+                .setMessage("为让锁屏后推理不中断、模型不被系统回收，需要将本应用加入电池优化白名单。\n\n小米用户还需在「设置 → 应用设置 → 授权管理 → 自启动管理」中允许本应用自启动，并在最近任务中锁定本应用。")
+                .setNegativeButton("暂不", null)
+                .setPositiveButton("去设置") { _, _ ->
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:$packageName")
+                        })
+                    }.onFailure {
+                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                    }
+                }
+                .show()
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_NOTIFICATION) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            Toast.makeText(this, if (granted) "通知已允许，推理服务将常驻" else "未允许通知，锁屏后模型可能被系统回收", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun addButton(parent: LinearLayout, title: String, action: () -> Unit): Button {
@@ -791,8 +840,10 @@ class MainActivity : Activity() {
         imageCallback?.onReceiveValue(null)
         webView.stopLoading()
         webView.destroy()
+        // Do NOT stop the inference service here: it runs as a foreground service in the :llm process so the
+        // loaded model and HTP session survive Activity recreation / screen-off. Re-attaching to the existing
+        // proxy port on the next launch is enough; stopping here forced a full model reload every time.
         helperServer?.stop()
-        Thread { try { inference.close() } catch (_: Exception) { } }.start()
         super.onDestroy()
     }
 }
