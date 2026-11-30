@@ -5,7 +5,13 @@ rem (without it run_pipeline.py treats this x64-emulated venv as an x64 host and
 setlocal
 set "HERE=%~dp0"
 set "PROJ=%HERE%.."
-set "MB=C:\Users\xdzhu\Github\QAIModelBuilder\versions\3.2.0\factory\chat_features\model-builder\scripts"
+rem MODEL_BUILDER_SCRIPTS must point to the QAIModelBuilder model-builder\scripts directory.
+rem Example: set MODEL_BUILDER_SCRIPTS=D:\tools\QAIModelBuilder\versions\3.2.0\factory\chat_features\model-builder\scripts
+if "%MODEL_BUILDER_SCRIPTS%"=="" (
+    echo [ERROR] MODEL_BUILDER_SCRIPTS is not set. Point it to the QAIModelBuilder model-builder\scripts directory.
+    exit /b 1
+)
+set "MB=%MODEL_BUILDER_SCRIPTS%"
 set "X64=%LOCALAPPDATA%\QAIModelBuilder\envs\.venv_x64_310\Scripts\python.exe"
 set "BGE=%BGE_MODEL%"
 if "%BGE%"=="" set "BGE=C:\Temp\ershisi\model"
