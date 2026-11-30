@@ -4,7 +4,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.0.13"
+val appVersion = "0.0.14"
 
 val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
 val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
@@ -18,7 +18,7 @@ android {
         applicationId = "com.qualcomm.localllmtest"
         minSdk = 28
         targetSdk = 35
-        versionCode = 11
+        versionCode = 12
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
@@ -55,6 +55,16 @@ android {
     }
     buildFeatures { buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true } }
+
+    // Stable artifact name. Android identifies an app by applicationId + signing key,
+    // never by the APK file name, so keep the output predictable for adb install.
+    applicationVariants.all {
+        outputs.all {
+            if (this is com.android.build.gradle.internal.api.BaseVariantOutputImpl) {
+                outputFileName = "LMTest.apk"
+            }
+        }
+    }
 }
 
 kotlin {

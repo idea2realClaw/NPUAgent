@@ -113,8 +113,10 @@
    ```bash
    cd android && ./gradlew assembleDebug
    ```
-5. 产物：`android/app/build/outputs/apk/debug/app-debug.apk`（`arm64-v8a` 单架构）
-6. 安装：`adb install -r app-debug.apk`（旧签名版需先卸载；小米需开启「USB 安装」）
+5. 产物：`android/app/build/outputs/apk/debug/LMTest.apk`（文件名固定，无版本后缀；`arm64-v8a` 单架构）
+6. 安装：`adb install -r LMTest.apk`（旧签名版需先卸载；小米需开启「USB 安装」）
+
+   > Android 以 `applicationId`（`com.qualcomm.localllmtest`）+ 签名证书判定应用身份，**与 APK 文件名无关**。只要这两者不变，改名的 APK 仍是同应用升级，导入的模型、设置、会话等 App 私有数据全部保留，不需要重建环境。
 
 ### 模型导入（Android）
 App 内点「导入 GGUF」选主模型、`导入 mmproj` 选视觉投影文件。文件经系统文件选择器复制到 App 私有目录 `files/models/`（非 root 无法直接 adb 推送）。主模型 + mmproj 配对示例：`ggml_Qwen3.5-4B-Q4_0-imatembd.gguf` + `qwen35-4b-mmproj-f16.gguf`。
@@ -146,7 +148,7 @@ LocalLLMTest/
 
 ## 🔧 技术栈与版本
 
-- 版本：**v0.0.13**（versionCode 11，git tag `v0.0.13`）
+- 版本：**v0.0.14**（versionCode 12，git tag `v0.0.14`）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
