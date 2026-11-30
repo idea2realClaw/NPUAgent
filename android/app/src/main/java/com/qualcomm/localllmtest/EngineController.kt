@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.util.Log
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
+import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -18,10 +19,10 @@ import java.net.URL
 import java.util.UUID
 
 /**
- * Main-process facade on the public loopback port. The GenieX engine lives in the ":llm" process; this class
- * starts/kills it, loads models into it and proxies the OpenAI-compatible API. When the engine reports that a
- * request needs a clean context (HTTP 409) or the engine process died, the engine is restarted, the last model is
- * reloaded and the request is replayed transparently.
+ * Main-process facade on the public loopback port. llama.cpp's llama-server lives in the ":llm" process
+ * ([InferenceService]); this class starts/kills it, waits for /health and proxies the OpenAI-compatible API.
+ * The model is loaded only on the Hexagon NPU (HTP0); failures are reported without a CPU fallback.
+ * When the engine process died the engine is restarted, the last model is reloaded and the request is replayed.
  */
 internal class EngineController(
     private val context: Context,
@@ -31,11 +32,14 @@ internal class EngineController(
 ) : NanoHTTPD("127.0.0.1", publicPort), AutoCloseable {
     private data class LoadArgs(val modelPath: String, val mmprojPath: String, val contextSize: Int, val modelId: String)
 
-    private val token = UUID.randomUUID().toString()
     private val lifecycle = Any()
     @Volatile private var lastLoad: LoadArgs? = null
     @Volatile private var loaded = false
     @Volatile var progressListener: ((Int, String) -> Unit)? = null
+
+    /** Reports the selected backend after a successful load; empty otherwise. */
+    @Volatile var backendLabel: String = ""
+        private set
 
     fun isModelLoaded(): Boolean = loaded
 
@@ -44,10 +48,11 @@ internal class EngineController(
             val args = LoadArgs(modelPath, mmprojPath, contextSize, modelId)
             loaded = false
             lastLoad = null
+            backendLabel = ""
             killEngine()
             try {
-                startEngine()
-                runLoad(args, onProgress)
+                startAndWait(args, onProgress)
+                backendLabel = "NPU (HTP0)"
                 lastLoad = args
                 loaded = true
                 if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
@@ -65,6 +70,7 @@ internal class EngineController(
         synchronized(lifecycle) {
             loaded = false
             lastLoad = null
+            backendLabel = ""
             killEngine()
         }
     }
@@ -73,48 +79,26 @@ internal class EngineController(
 
     // --- engine process management -------------------------------------------------------------------------------
 
-    private fun engineCall(method: String, path: String, body: String? = null, timeoutMs: Int = 5000): Pair<Int, String> {
-        val c = URL("http://127.0.0.1:$enginePort$path").openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = 1500
+    private fun healthCode(timeoutMs: Int = 800): Int {
+        val c = URL("http://127.0.0.1:$enginePort/health").openConnection() as HttpURLConnection
+        return try {
+            c.connectTimeout = 800
             c.readTimeout = timeoutMs
-            c.requestMethod = method
-            c.setRequestProperty("X-Engine-Token", token)
-            if (body != null) {
-                c.doOutput = true
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            }
-            val code = c.responseCode
-            val text = (if (code >= 400) c.errorStream else c.inputStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-            return code to text
+            c.requestMethod = "GET"
+            c.responseCode
+        } catch (_: Exception) {
+            -1
         } finally {
             c.disconnect()
         }
     }
 
-    private fun engineAlive(): Boolean = try { engineCall("GET", "/health", timeoutMs = 800).first == 200 } catch (_: Exception) { false }
-
-    /** Health alone can belong to a stale listener; the private endpoint also verifies this process token. */
-    private fun engineReady(): Boolean = try {
-        engineCall("GET", "/internal/status", timeoutMs = 800).first == 200
-    } catch (_: Exception) { false }
-
     private fun killEngine() {
-        if (engineAlive()) {
-            runCatching { engineCall("POST", "/internal/exit", "{}") }
-            val gracefulDeadline = System.currentTimeMillis() + 2000
-            while (!enginePortAvailable() && System.currentTimeMillis() < gracefulDeadline) Thread.sleep(100)
-        }
-        // Also discard a service process whose HTTP listener already failed to bind; otherwise
-        // startService may reuse its stale in-memory engine instance on the next load.
         forceStopEngineProcess()
         context.stopService(Intent(context, InferenceService::class.java))
         val releaseDeadline = System.currentTimeMillis() + 8000
         while (!enginePortAvailable() && System.currentTimeMillis() < releaseDeadline) Thread.sleep(100)
-        check(enginePortAvailable()) {
-            "推理端口 $enginePort 仍被占用；旧推理进程已停止请求，请关闭占用端口的进程后重试。"
-        }
+        check(enginePortAvailable()) { "推理端口 $enginePort 仍被占用，请重启应用后再加载模型" }
     }
 
     /** Attempts a real loopback bind; GET /health is insufficient when an old process owns the port. */
@@ -126,78 +110,66 @@ internal class EngineController(
         true
     } catch (_: Exception) { false }
 
-    /** The HTTP listener may itself be wedged inside native initialization; stop its isolated process as fallback. */
+    /** The llama-server may itself be wedged inside native initialization; kill its isolated process. */
     private fun forceStopEngineProcess() {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
         val expectedName = "${context.packageName}:llm"
         val pid = activityManager.runningAppProcesses
             ?.firstOrNull { it.processName == expectedName }
             ?.pid ?: return
-        Log.i(TAG, "Stopping isolated inference process pid=$pid before model load")
+        Log.i(TAG, "Stopping isolated inference process pid=$pid")
         android.os.Process.killProcess(pid)
     }
 
-    private fun startEngine() {
+    private fun statusFile() = File(context.filesDir, InferenceService.STATUS_FILE)
+
+    private fun readExitedStatus(generation: String): JSONObject? = try {
+        JSONObject(statusFile().readText()).takeIf {
+            it.optString("token") == generation && it.optString("state") == "exited"
+        }
+    } catch (_: Exception) { null }
+
+    private fun startAndWait(args: LoadArgs, onProgress: (Int, String) -> Unit) {
+        val generation = UUID.randomUUID().toString()
+        runCatching { statusFile().delete() }
         context.startService(
             Intent(context, InferenceService::class.java)
-                .putExtra(InferenceService.EXTRA_TOKEN, token)
+                .putExtra(InferenceService.EXTRA_TOKEN, generation)
                 .putExtra(InferenceService.EXTRA_PORT, enginePort)
+                .putExtra(InferenceService.EXTRA_MODEL, args.modelPath)
+                .putExtra(InferenceService.EXTRA_MMPROJ, args.mmprojPath)
+                .putExtra(InferenceService.EXTRA_MODEL_ID, args.modelId)
+                .putExtra(InferenceService.EXTRA_CONTEXT, args.contextSize)
         )
-        val deadline = System.currentTimeMillis() + 20000
-        while (!engineReady()) {
-            check(System.currentTimeMillis() < deadline) { "推理进程启动超时" }
-            Thread.sleep(150)
-        }
-    }
-
-    private fun runLoad(args: LoadArgs, onProgress: (Int, String) -> Unit) {
+        val target = "NPU (HTP0)"
         val startedAt = SystemClock.elapsedRealtime()
         val deadline = startedAt + MODEL_LOAD_TIMEOUT_MS
-        var lastStatus: JSONObject? = null
-        try {
-            val body = JSONObject().put("modelPath", args.modelPath).put("mmprojPath", args.mmprojPath)
-                .put("contextSize", args.contextSize).put("modelId", args.modelId).toString()
-            val started = engineCall("POST", "/internal/load", body)
-            check(started.first == 200) { "推理进程拒绝加载：${started.second}" }
-            var lastStage = ""
-            var lastReportedSecond = -1L
-            while (true) {
-                val remaining = deadline - SystemClock.elapsedRealtime()
-                if (remaining <= 0L) {
-                    val stage = lastStatus?.optString("stage")?.takeIf { it.isNotBlank() } ?: "等待 GenieX 初始化"
-                    error("模型加载超过 15 分钟；最后阶段：$stage。已停止无响应的推理进程，请检查内存余量及 GGUF/mmproj 配对后重试。")
-                }
-                Thread.sleep(minOf(300L, remaining))
-                val status = JSONObject(engineCall("GET", "/internal/status").second)
-                lastStatus = status
-                val stage = status.optString("stage").ifBlank { "加载模型" }
-                val elapsedSeconds = (SystemClock.elapsedRealtime() - startedAt) / 1000L
-                if (stage != lastStage || elapsedSeconds != lastReportedSecond) {
-                    onProgress(status.optInt("pct"), "$stage · 已用 ${elapsedSeconds / 60}分${elapsedSeconds % 60}秒")
-                    lastStage = stage
-                    lastReportedSecond = elapsedSeconds
-                }
-                when (status.optString("state")) {
-                    "ready" -> return
-                    "error" -> error(status.optString("error", "加载失败"))
-                }
+        var lastReportedSecond = -1L
+        while (true) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) error("模型加载超过 15 分钟（$target），已放弃；请检查 GGUF/mmproj 文件是否完整")
+            Thread.sleep(minOf(300L, remaining))
+            if (healthCode() == 200) return
+            readExitedStatus(generation)?.let { exited ->
+                val detail = exited.optString("error").ifBlank { "退出码 ${exited.optInt("code")}" }
+                error("llama-server 在 $target 上启动失败：$detail")
             }
-        } catch (e: Exception) {
-            runCatching { killEngine() }
-                .onFailure { Log.w(TAG, "Failed to stop inference process after model-load failure", it) }
-            throw e
+            val elapsedSeconds = (SystemClock.elapsedRealtime() - startedAt) / 1000L
+            if (elapsedSeconds != lastReportedSecond) {
+                lastReportedSecond = elapsedSeconds
+                onProgress(minOf(95, (elapsedSeconds * 2).toInt()), "加载模型到 $target · 已用 ${elapsedSeconds / 60}分${elapsedSeconds % 60}秒")
+            }
         }
     }
 
-    /** Fresh engine process + same model; used when a request needs a clean context or the engine died. */
+    /** Fresh engine process + same model; used when the engine died. */
     private fun recoverEngine() {
         synchronized(lifecycle) {
             val args = lastLoad ?: error("No model loaded")
             Log.i(TAG, "[RESET] restarting engine process and reloading the model")
             loaded = false
             killEngine()
-            startEngine()
-            runLoad(args) { pct, stage -> progressListener?.invoke(minOf(pct, 99), stage) }
+            startAndWait(args) { pct, stage -> progressListener?.invoke(minOf(pct, 99), stage) }
             loaded = true
             progressListener?.invoke(100, "")
         }
@@ -229,7 +201,7 @@ internal class EngineController(
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Automatic inference-process recovery failed", e)
-                plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程自动重启失败：${e.message}")
+                plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程恢复失败：${e.message}")
             }
         }
         if (uri.startsWith("/internal/")) return plain(Response.Status.NOT_FOUND, "Not found")
@@ -258,19 +230,10 @@ internal class EngineController(
             } catch (e: IOException) {
                 connection.disconnect()
                 if (attempt++ == 0 && lastLoad != null && uri.startsWith("/v1/chat")) {
-                    runCatching { recoverEngine() }.onFailure { return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程重启失败：${it.message}") }
+                    runCatching { recoverEngine() }.onFailure { return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程恢复失败：${it.message}") }
                     continue
                 }
                 return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程不可用：${e.message}")
-            }
-            if (status == 409 && attempt++ == 0 && lastLoad != null) {
-                val text = connection.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
-                connection.disconnect()
-                if (text.contains("context_reset_required")) {
-                    runCatching { recoverEngine() }.onFailure { return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程重启失败：${it.message}") }
-                    continue
-                }
-                return plain(Response.Status.CONFLICT, text)
             }
             val stream: InputStream = (if (status >= 400) connection.errorStream else connection.inputStream) ?: "".byteInputStream()
             val mime = connection.contentType ?: "application/json; charset=utf-8"

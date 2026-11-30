@@ -4,7 +4,10 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.0.11"
+val appVersion = "0.0.12"
+
+val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
+val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
 
 android {
     namespace = "com.qualcomm.localllmtest"
@@ -15,11 +18,27 @@ android {
         applicationId = "com.qualcomm.localllmtest"
         minSdk = 28
         targetSdk = 35
-        versionCode = 9
+        versionCode = 10
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_shared"
+                arguments += "-DCMAKE_BUILD_TYPE=Release"
+                arguments += "-DGGML_HEXAGON=ON"
+                arguments += "-DPREBUILT_LIB_DIR=android_aarch64"
+                arguments += "-DHEXAGON_SDK_ROOT=$hexagonSdkRoot"
+                arguments += "-DHEXAGON_TOOLS_ROOT=$hexagonToolsRoot"
+            }
+        }
+    }
 
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
+        }
     }
 
     buildTypes {
@@ -50,6 +69,5 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.qualcomm.qti:geniex-android:0.3.19")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 }
