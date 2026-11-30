@@ -807,7 +807,7 @@ async function sendMessage() {
   stalled = false;
   const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, requestStallMs); };
   armStall();
-  let t0 = 0, ttft = null, think = '', answer = '', usage = null, nchunks = 0;
+  let t0 = 0, ttft = null, think = '', answer = '', usage = null, timings = null, nchunks = 0;
   let toolLog = null;                       // 本轮工具调用(名称/参数/结果), 随对话一起保存
   const session = chatSession, convId = conversationId;   // 本轮所属对话; 中途点“新对话”后 session 会变
   if (history.length === 1) setTopTitle(text || '图片对话');   // 对话第一条消息作标题
@@ -873,7 +873,8 @@ async function sendMessage() {
         const tip = addMsg('assistant', {});
         tip.body.textContent = '当前接口不接受原生 tools 参数，已切换为提示词式工具调用并自动重试一次…';
         tip.bubble.style.opacity = '.75';
-        r = await doRequest(activeMessages, {stream: false});
+        // Dropping unsupported tool parameters must not silently disable the user's stream setting.
+        r = await doRequest(activeMessages, {stream: body.stream});
       } else if (!isContextTooLong(e1.status, e1.bodyText)) throw e1;
       else {
       // 上下文太长: 先提示, 再多丢几条旧消息, 重试一次
@@ -901,7 +902,7 @@ async function sendMessage() {
       const j = await r.json();
       if (j.error) throw new Error(j.error.message || JSON.stringify(j));
       msg = j.choices?.[0]?.message || {};
-      usage = j.usage; ttft = performance.now()-t0;
+      usage = j.usage; timings = j.timings || j.usage?.timings || null; ttft = performance.now()-t0;
     } else {
       const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''; const toolAcc = [];
       while (true) {
@@ -915,6 +916,7 @@ async function sendMessage() {
           let j; try { j = JSON.parse(s); } catch { continue; }
           if (j.error) throw new Error(j.error.message || JSON.stringify(j));
           if (j.usage) usage = j.usage;
+          if (j.timings) timings = j.timings;
           const d = j.choices?.[0]?.delta; if (!d) continue;
           if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {   // 流式 tool_calls: 按 index 累积(arguments 可能分片)
             const k = tc.index ?? 0; const a = toolAcc[k] || (toolAcc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
@@ -967,6 +969,7 @@ async function sendMessage() {
           if (j2.error) throw new Error(j2.error.message || JSON.stringify(j2));
           const msg2 = j2.choices?.[0]?.message || {};
           answer = msg2.content || ''; think = msg2.reasoning_content || ''; usage = j2.usage || usage;
+          timings = j2.timings || j2.usage?.timings || timings;
           paint(ui, think, answer);
           appendAnswerSummary(ui, answer);
         } else {
@@ -982,6 +985,7 @@ async function sendMessage() {
               let j2; try { j2 = JSON.parse(s); } catch { continue; }
               if (j2.error) throw new Error(j2.error.message || JSON.stringify(j2));
               if (j2.usage) usage = j2.usage;
+              if (j2.timings) timings = j2.timings;
               const d = j2.choices?.[0]?.delta; if (!d) continue;
               const rc = d.reasoning_content || '', c = d.content || '';
               if (rc || c) nchunks++;
@@ -1002,12 +1006,14 @@ async function sendMessage() {
 
     const total = (performance.now()-t0)/1000;
     const ct = usage?.completion_tokens ?? nchunks;
-    const metrics = usage?.geniex_metrics || {};
-    const modelTtftMs = Number(metrics.ttft_ms);
-    const prefillSpeed = Number(metrics.prefill_tokens_per_second);
-    const decodeSpeed = Number(metrics.decode_tokens_per_second);
-    const promptTimeMs = Number(metrics.prompt_time_ms);
-    const decodeTimeMs = Number(metrics.decode_time_ms);
+    const legacyMetrics = usage?.geniex_metrics || {};
+    const modelTtftMs = Number(legacyMetrics.ttft_ms);
+    // llama.cpp reports these in the final SSE chunk's top-level `timings` object.
+    // Keep the legacy names as a fallback for compatible older servers.
+    const prefillSpeed = Number(timings?.prompt_per_second ?? legacyMetrics.prefill_tokens_per_second);
+    const decodeSpeed = Number(timings?.predicted_per_second ?? legacyMetrics.decode_tokens_per_second);
+    const promptTimeMs = Number(timings?.prompt_ms ?? legacyMetrics.prompt_time_ms);
+    const decodeTimeMs = Number(timings?.predicted_ms ?? legacyMetrics.decode_time_ms);
     const stats = [];
     if (Number.isFinite(modelTtftMs) && modelTtftMs > 0) stats.push(`模型 TTFT ${(modelTtftMs/1000).toFixed(2)}s`);
     if (body.stream && ttft !== null) stats.push(`首字到达 ${(ttft/1000).toFixed(2)}s`);
