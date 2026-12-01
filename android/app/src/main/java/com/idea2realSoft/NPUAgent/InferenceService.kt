@@ -19,8 +19,10 @@ import java.io.File
  * Progress is reported to the main process through [STATUS_FILE]; the server itself is polled on /health.
  *
  * Runs as a foreground service so Android keeps the process at the highest possible priority: the loaded model
- * and its HTP session survive screen-off / Doze and are not reclaimed under memory pressure. A PARTIAL_WAKE_LOCK
- * keeps the CPU awake while the native server is alive.
+ * and its HTP session survive screen-off / Doze and are not reclaimed under memory pressure. No wake lock is
+ * held while idle — the device is free to enter deep sleep on screen-off. The liveness check below runs slowly
+ * (once a minute) purely to detect a crashed server; a tight loop here would keep the CPU awake and heat the
+ * phone all night.
  */
 class InferenceService : Service() {
     @Volatile private var started = false
@@ -56,7 +58,9 @@ class InferenceService : Service() {
                     writeStatus(generation, "exited", -1, "llama-server 启动参数无效")
                     return@Thread
                 }
-                while (NativeBridge.isRunning()) Thread.sleep(300)
+                // Slow liveness poll: a 300ms loop kept the CPU awake all night and heated the phone.
+                // Once a minute is enough to notice a crashed llama-server and write the exited status.
+                while (NativeBridge.isRunning()) Thread.sleep(LIVENESS_POLL_INTERVAL_MS)
                 writeStatus(generation, "exited", NativeBridge.exitCode())
             } catch (e: Throwable) {
                 Log.e(TAG, "llama-server failed", e)
@@ -130,6 +134,7 @@ class InferenceService : Service() {
         private const val TAG = "InferenceService"
         private const val CHANNEL_ID = "llm_inference"
         private const val FOREGROUND_ID = 1001
+        private const val LIVENESS_POLL_INTERVAL_MS = 60_000L
         const val STATUS_FILE = "engine_status.json"
         const val EXTRA_TOKEN = "token"
         const val EXTRA_PORT = "port"
