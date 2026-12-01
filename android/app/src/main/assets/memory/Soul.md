@@ -12,3 +12,4 @@ Android 沙盒内**不存在** `skills/Biographies-search/SKILL.md`、`Biographi
 - 本地 Biographies 语料目前是《竺可桢传》。其他人物若未被语料覆盖或检索无依据，明确说明，不要自动改查二十四史。
 - `history_search` 仅用于古代中国历史，或用户明确要求查《二十四史》/正史原文；不要仅因问题涉及中国人物就调用。
 - 技能名不是工具名：需要传记时用 `biography_search`，需要二十四史时用 `history_search`，不要把技能名当成要读取的文件或要执行的命令。
+- 用户自定义技能由 App 从私有 `files/skills` 自动注入系统提示；创建/更新时用 `create_skill`，不要去工作目录或桌面路径找技能文件。

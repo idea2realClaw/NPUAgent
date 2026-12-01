@@ -34,6 +34,7 @@
 | `exec` | ✅ | — | 执行本机 cmd 命令 |
 | `read` / `write` / `edit` / `glob` / `grep` | ✅ | — | 本地文件读写与检索 |
 | `calculator` / `get_current_time` | ✅ | ✅ | 计算器与时间 |
+| `create_skill` | — | ✅ | 创建/更新 Android 端用户自定义 Skill（保存在 App 私有 `files/skills/`，按触发词注入） |
 
 > Android 端 `history_search` / `biography_search` 走 FTS5（不支持时回退 LIKE），无桌面端 NPU 向量语义重排。
 
@@ -44,6 +45,7 @@
 
 ### 长期记忆与会话
 - **长期记忆**：每次发送前读取 `Memory/Soul.md`，改文件即时生效；Android 端通过 App 内 WebView 提供同名资源
+- **自定义 Skill（Android）**：内建 `create-skill` 技能会指导模型调用 `create_skill` 工具，把技能写入 App 私有 `files/skills/`；`/skills` 会合并内嵌技能与用户技能，后续对话按 `match`/`tags` 触发词自动注入
 - **会话持久化（Windows）**：SQLite 保存对话与消息（含 thinking、image、tool_calls、stats），支持会话列表与历史恢复
 
 ### 性能观测
@@ -147,6 +149,7 @@ LocalLLMTest/
 ├── android/            # Android App（Kotlin + llama.cpp JNI）
 │   └── app/src/main/
 │       ├── assets/index.html   # 端内 WebUI（与 Windows 版同源）
+│       ├── assets/skills/       # history24-search / Biographies-search / create-skill
 │       ├── cpp/                # llama_android.cpp + CMakeLists（HTP0）
 │       └── java/.../           # MainActivity / InferenceService / EngineController
 ├── third_party/llama.cpp       # llama.cpp submodule（v1.0.0-411-ge0f884d40）
@@ -160,7 +163,7 @@ LocalLLMTest/
 
 ## 🔧 技术栈与版本
 
-- 版本：**v0.1.5**（versionCode 19，git tag `v0.1.5`）
+- 版本：**v0.1.6**（versionCode 20，git tag `v0.1.6`）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）

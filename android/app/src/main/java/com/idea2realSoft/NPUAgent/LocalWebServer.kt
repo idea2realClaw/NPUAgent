@@ -12,7 +12,8 @@ internal class LocalWebServer(
     private val apiToken: String
 ) : NanoHTTPD("127.0.0.1", 18690) {
     private val chats = ChatDatabase(appContext)
-    private val tools = LocalTools(appContext, preferences)
+    private val skillStore = SkillStore(appContext)
+    private val tools = LocalTools(appContext, preferences, skillStore)
 
     override fun serve(session: IHTTPSession): Response {
         return try {
@@ -107,11 +108,12 @@ internal class LocalWebServer(
             use it for online research and do not claim that Android has no search tool. Use webfetch for a URL
             supplied by the user. Search results require an active network connection.
             Android retrieval is keyword-based (not the desktop HTP/vector semantic reranker).
+            User-created skills live in the app-private files/skills directory and are appended after built-in skills.
+            Use create_skill to create or update them; a skill's `match` frontmatter decides when it is injected later.
+            Do not look for desktop skills/*/SKILL.md paths inside the Android sandbox.
         """.trimIndent()
-        val loaded = listOf("skills/history24-search.md", "skills/Biographies-search.md").mapNotNull { path ->
-            try { appContext.assets.open(path).bufferedReader().use { it.readText() } } catch (_: Exception) { null }
-        }
-        return text((listOf(mobileNote) + loaded).joinToString("\n\n"), "text/plain; charset=utf-8")
+        val body = listOf(mobileNote, skillStore.allText()).filter { it.isNotBlank() }.joinToString("\n\n")
+        return text(body, "text/plain; charset=utf-8")
     }
 
     private fun image(name: String): Response {

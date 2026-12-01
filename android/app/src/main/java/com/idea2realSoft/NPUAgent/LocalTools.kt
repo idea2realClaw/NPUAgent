@@ -26,7 +26,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-internal class LocalTools(context: Context, private val preferences: SharedPreferences) {
+internal class LocalTools(
+    context: Context,
+    private val preferences: SharedPreferences,
+    private val skills: SkillStore = SkillStore(context.applicationContext)
+) {
     private val appContext = context.applicationContext
     private val workspace = WorkspaceFiles(appContext, preferences)
     private val rag = LocalRag(appContext, preferences)
@@ -69,6 +73,14 @@ internal class LocalTools(context: Context, private val preferences: SharedPrefe
             "calculator" -> Expression(args.optString("expression")).evaluate()
             "history_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "history")
             "biography_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "biography")
+            "create_skill" -> skills.create(
+                name = args.optString("name"),
+                description = args.optString("description"),
+                body = args.optString("body"),
+                tags = args.optString("tags"),
+                match = args.optString("match"),
+                overwrite = args.optBoolean("overwrite", false)
+            )
             else -> "[tool_error] Unsupported Android tool: $name"
         }
     } catch (e: Exception) {
