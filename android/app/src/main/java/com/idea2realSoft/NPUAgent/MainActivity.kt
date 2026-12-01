@@ -25,6 +25,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.JavascriptInterface
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -67,6 +68,8 @@ class MainActivity : Activity() {
     private var helperServer: LocalWebServer? = null
     private var imageCallback: android.webkit.ValueCallback<Array<Uri>>? = null
     private var serverReady = false
+    private var webRetryCount = 0
+    private val uiUrl = "http://127.0.0.1:$UI_PORT/"
     private var contextSize = 16_384
     private var workspaceUri: Uri? = null
 
@@ -85,6 +88,10 @@ class MainActivity : Activity() {
         const val ENGINE_PORT = 18182
         const val MEMORY_REFRESH_INTERVAL_MS = 2_000L
         const val MEMORY_GREEN_THRESHOLD_BYTES = 6L * 1024L * 1024L * 1024L
+        const val WEB_LOAD_MAX_RETRIES = 5
+        const val WEB_LOAD_RETRY_DELAY_MS = 800L
+        const val WEB_SERVER_MAX_RETRIES = 4
+        const val WEB_SERVER_RETRY_DELAY_MS = 600L
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -256,8 +263,29 @@ class MainActivity : Activity() {
                     return url.host != "127.0.0.1" && url.host != "localhost"
                 }
 
+                /**
+                 * First launch after install (or after the process was reclaimed) can race the local
+                 * web server: WebView requests :18690 before NanoHTTPD finished binding, showing
+                 * "webpage not available" with no way back. Retry the main document a few times.
+                 */
+                override fun onReceivedError(
+                    view: WebView?, request: WebResourceRequest?, error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    val isMainDoc = request?.isForMainFrame == true && request.url?.toString() == uiUrl
+                    if (!isMainDoc || view == null || webRetryCount >= WEB_LOAD_MAX_RETRIES) return
+                    if (isFinishing || isDestroyed) return
+                    val delay = WEB_LOAD_RETRY_DELAY_MS * (webRetryCount + 1)
+                    webRetryCount++
+                    android.util.Log.w("LocalLLM-Web", "UI load failed (${error?.description}); retry #$webRetryCount in ${delay}ms")
+                    mainHandler.postDelayed({
+                        if (!isFinishing && !isDestroyed) view.loadUrl(uiUrl)
+                    }, delay)
+                }
+
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (view == null || url?.startsWith("http://127.0.0.1:$UI_PORT/") != true) return
+                    webRetryCount = 0
                     // The bridge should already expose this; inject the same process token as a fallback.
                     view.evaluateJavascript("window.__LOCAL_LLM_API_TOKEN = '$apiToken'; true;", null)
                     view.evaluateJavascript("(function(){var e=document.getElementById('appVersion');if(e)e.textContent='v${BuildConfig.APP_VERSION}';return true;})()", null)
@@ -295,17 +323,34 @@ class MainActivity : Activity() {
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
 
-        try {
-            helperServer = LocalWebServer(applicationContext, prefs, apiToken).also { it.start() }
-        } catch (e: Exception) {
-            setStatus("本机 Web 服务启动失败：${e.message}")
-        }
-        webView.loadUrl("http://127.0.0.1:$UI_PORT/")
+        startLocalWebServer(0)
+        webView.loadUrl(uiUrl)
         updateModelInfo()
         updateConfigStatus()
         requestKeepAlivePermissions()
         startKeepAliveService()
         autoAttachEngine()
+    }
+
+    /**
+     * Bind the local UI server, retrying briefly. On first launch after install (or right after the old app
+     * version was replaced) :18690 can still be in TIME_WAIT / held by the previous process, so a single
+     * start() failure used to leave the WebView stuck on "webpage not available" forever.
+     */
+    private fun startLocalWebServer(attempt: Int) {
+        try {
+            helperServer = LocalWebServer(applicationContext, prefs, apiToken).also { it.start() }
+            android.util.Log.i("LocalLLM-Web", "local web server started on :$UI_PORT (attempt $attempt)")
+        } catch (e: Exception) {
+            android.util.Log.w("LocalLLM-Web", "local web server bind failed (attempt $attempt): ${e.message}")
+            if (attempt < WEB_SERVER_MAX_RETRIES) {
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) startLocalWebServer(attempt + 1)
+                }, WEB_SERVER_RETRY_DELAY_MS * (attempt + 1))
+            } else {
+                setStatus("本机 Web 服务启动失败：${e.message}")
+            }
+        }
     }
 
     /** Keep the main process (UI + API proxy + local web server) resident alongside the :llm engine process. */
