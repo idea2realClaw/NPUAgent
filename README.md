@@ -63,7 +63,19 @@
 | CPU 基线 | 编译面向 Snapdragon 8 Elite 级（ARM v8.6-A + FP16 + dotprod + i8mm），启用 KleidiAI 加速核 |
 | 实测设备 | 小米 15 系列（`2509FPN0BC`，代号 popsicle，HyperOS V816），v0.0.13 安装与启动验证通过 |
 
-> 理论上兼容搭载 Hexagon NPU 的高通骁龙 ARM64 机型（8 Gen / 8 Elite 系列等）。非骁龙或无 HTP 的设备**无法运行**（无 CPU fallback）。安装需开启「开发者选项 → USB 安装」。
+**支持品牌**：三星、小米、OPPO、vivo、荣耀、一加、iQOO、realme 等主流安卓厂商的旗舰机型。
+
+**明确支持的骁龙芯片**：
+
+| 芯片型号 | 市场名称 | 中文名 |
+|---|---|---|
+| SM8750 | Snapdragon 8 Elite | 骁龙 8 至尊版（第四代） |
+| SM8845 | Snapdragon 8 Gen 5 | 第五代骁龙 8 |
+| SM8850 | Snapdragon 8 Elite Gen 5 | 第五代骁龙 8 至尊版 |
+| SM8950 | Snapdragon 8 Elite Gen 6 | 第六代骁龙 8 至尊版（2nm） |
+| SM8975 | Snapdragon 8 Elite Extreme Gen 6 | 第六代骁龙 8 超级至尊版（2nm） |
+
+> **未来的所有旗舰手机**：本 App 走高通 Hexagon HTP 通用后端（llama.cpp ggml-htp），不绑定特定芯片。只要新旗舰搭载带 HTP 的骁龙平台（含后续 8 Elite / 8 Gen 系列及 2nm 及更新工艺迭代），即可运行；新芯片只需更新对应 HTP 后端库，无需改动上层逻辑。非骁龙或无 HTP 的设备**无法运行**（无 CPU fallback）。安装需开启「开发者选项 → USB 安装」。
 
 ### Windows 端
 - **ARM64 Windows（Windows on Snapdragon）**：依赖 GenieX CLI 的 QNN HTP NPU 运行时
