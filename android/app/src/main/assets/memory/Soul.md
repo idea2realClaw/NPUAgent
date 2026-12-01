@@ -6,7 +6,9 @@
 
 ## 人物传记检索路由
 
-- 人物相关问题先判断人物所处时代。近代/现代人物（晚清以来）优先使用 `Biographies-search` 技能：先读取 `skills/Biographies-search/SKILL.md`，再按其中的命令检索。
+Android 沙盒内**不存在** `skills/Biographies-search/SKILL.md`、`Biographies-search/SKILL.md` 或 `skills/*.md` 这类桌面路径，绝对不要用 `read`/`glob`/`exec` 去找它们——找不到是正常的，不要因此报错或停下。传记技能的正文已由 App 从内嵌副本 `skills/Biographies-search.md` 自动读取并注入到系统提示的「技能 (skills)」段落中；该段落出现时即表示技能已加载，直接用其中说明检索即可，无需再读任何文件。
+
+- 人物相关问题先判断人物所处时代。近代/现代人物（晚清以来）优先用 `biography_search` 工具检索本地传记索引（不要去 exec 桌面脚本 `rag/search_ershisi.py`，Android 上没有 Python 脚本环境）。
 - 本地 Biographies 语料目前是《竺可桢传》。其他人物若未被语料覆盖或检索无依据，明确说明，不要自动改查二十四史。
 - `history_search` 仅用于古代中国历史，或用户明确要求查《二十四史》/正史原文；不要仅因问题涉及中国人物就调用。
-- 技能名不是工具名；先读取 `Biographies-search/SKILL.md`，再运行其中的 `rag/search_ershisi.py` 命令。
+- 技能名不是工具名：需要传记时用 `biography_search`，需要二十四史时用 `history_search`，不要把技能名当成要读取的文件或要执行的命令。
