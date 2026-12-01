@@ -33,6 +33,10 @@ internal class EngineController(
 ) : NanoHTTPD("127.0.0.1", publicPort), AutoCloseable {
     private data class LoadArgs(val modelPath: String, val mmprojPath: String, val contextSize: Int, val modelId: String)
 
+    // Shared with MainActivity (and readable by the :llm process, same package). Persisting the loaded
+    // state lets a recreated main process reattach to a still-running engine instead of reloading the model.
+    private val prefs = context.getSharedPreferences("local_llm", Context.MODE_PRIVATE)
+
     private val lifecycle = Any()
     @Volatile private var lastLoad: LoadArgs? = null
     @Volatile private var loaded = false
@@ -76,6 +80,7 @@ internal class EngineController(
                 backendLabel = "NPU (HTP0)"
                 lastLoad = args
                 loaded = true
+                persistLoaded(args)
                 if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
             } catch (e: Exception) {
                 loaded = false
@@ -92,8 +97,53 @@ internal class EngineController(
             loaded = false
             lastLoad = null
             backendLabel = ""
+            clearPersisted()
             killEngine()
         }
+    }
+
+    /**
+     * Reattach this (possibly freshly created) proxy to an engine process that is STILL running.
+     * Used when Android reclaimed the main process while the :llm foreground service kept the model
+     * resident: the proxy port dies with the main process, but llama-server and the HTP session live on.
+     * Returns true only if /health answers and we adopted it — crucially WITHOUT killing/reloading the model.
+     */
+    fun reattachToRunningEngine(): Boolean {
+        if (healthCode() != 200) return false
+        val stored = readPersisted() ?: return false
+        synchronized(lifecycle) {
+            lastLoad = stored
+            loaded = true
+            backendLabel = "NPU (HTP0)"
+            if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
+        }
+        return true
+    }
+
+    private fun persistLoaded(args: LoadArgs) {
+        prefs.edit()
+            .putBoolean(PREF_ENGINE_LOADED, true)
+            .putString(PREF_ENGINE_MODEL, args.modelPath)
+            .putString(PREF_ENGINE_MMPROJ, args.mmprojPath)
+            .putInt(PREF_ENGINE_CONTEXT, args.contextSize)
+            .putString(PREF_ENGINE_MODEL_ID, args.modelId)
+            .apply()
+    }
+
+    private fun readPersisted(): LoadArgs? {
+        if (!prefs.getBoolean(PREF_ENGINE_LOADED, false)) return null
+        val model = prefs.getString(PREF_ENGINE_MODEL, null) ?: return null
+        if (model.isEmpty()) return null
+        return LoadArgs(
+            model,
+            prefs.getString(PREF_ENGINE_MMPROJ, "").orEmpty(),
+            prefs.getInt(PREF_ENGINE_CONTEXT, 16_384),
+            prefs.getString(PREF_ENGINE_MODEL_ID, "local/qwen3.5-4b").orEmpty()
+        )
+    }
+
+    private fun clearPersisted() {
+        prefs.edit().putBoolean(PREF_ENGINE_LOADED, false).apply()
     }
 
     override fun close() = stopModel()
@@ -306,5 +356,10 @@ internal class EngineController(
         const val TAG = "EngineController"
         const val MODEL_LOAD_TIMEOUT_MS = 15 * 60 * 1000L
         const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
+        const val PREF_ENGINE_LOADED = "engine_loaded"
+        const val PREF_ENGINE_MODEL = "engine_model_path"
+        const val PREF_ENGINE_MMPROJ = "engine_mmproj_path"
+        const val PREF_ENGINE_CONTEXT = "engine_context"
+        const val PREF_ENGINE_MODEL_ID = "engine_model_id"
     }
 }

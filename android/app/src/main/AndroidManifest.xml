@@ -37,5 +37,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="on_device_llm_inference" />
         </service>
+        <!-- Foreground service in the MAIN process: keeps UI + API proxy (:18181) resident so the model
+             does not appear "disconnected" after screen-off. No android:process => main process. -->
+        <service
+            android:name=".MainKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="on_device_llm_ui" />
+        </service>
     </application>
 </manifest>

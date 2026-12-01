@@ -304,6 +304,46 @@ class MainActivity : Activity() {
         updateModelInfo()
         updateConfigStatus()
         requestKeepAlivePermissions()
+        startKeepAliveService()
+        autoAttachEngine()
+    }
+
+    /** Keep the main process (UI + API proxy + local web server) resident alongside the :llm engine process. */
+    private fun startKeepAliveService() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(Intent(this, MainKeepAliveService::class.java))
+            } else {
+                startService(Intent(this, MainKeepAliveService::class.java))
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "keep-alive service start failed: ${e.message}")
+        }
+    }
+
+    /**
+     * On (re)launch, adopt an engine that is still running in :llm instead of asking the user to reload.
+     * Android may have reclaimed the main process (which owns the :18181 proxy) while the :llm foreground
+     * service kept the model on the NPU. Reattaching only reopens the proxy and restores state — it never
+     * kills the engine or reloads the 2.5 GB model.
+     */
+    private fun autoAttachEngine() {
+        Thread {
+            val attached = runCatching { inference.reattachToRunningEngine() }.getOrDefault(false)
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (attached) {
+                    serverReady = true
+                    loadButton.text = "停止模型"
+                    loadButton.isEnabled = true
+                    setStatus("模型已在本机就绪 · 上下文 ${contextSize / 1024}K")
+                    updateModelInfo()
+                    webView.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
+                } else {
+                    updateConfigStatus()
+                }
+            }
+        }.start()
     }
 
     /**
@@ -828,6 +868,9 @@ class MainActivity : Activity() {
         mainHandler.removeCallbacks(memoryStatusUpdater)
         updateMemoryStatus()
         mainHandler.postDelayed(memoryStatusUpdater, MEMORY_REFRESH_INTERVAL_MS)
+        // Screen-off / background suspends the WebView's long-lived fetch/SSE streams. Nudge the front-end
+        // to re-fetch models and reconnect as soon as we return to the foreground.
+        webView.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
     }
 
     override fun onPause() {
