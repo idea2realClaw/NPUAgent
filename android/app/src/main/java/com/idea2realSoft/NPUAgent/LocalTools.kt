@@ -29,7 +29,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 internal class LocalTools(
     context: Context,
     private val preferences: SharedPreferences,
-    private val skills: SkillStore = SkillStore(context.applicationContext)
+    private val skills: SkillStore = SkillStore(context.applicationContext),
+    private val memory: MemoryStore = MemoryStore(context.applicationContext)
 ) {
     private val appContext = context.applicationContext
     private val workspace = WorkspaceFiles(appContext, preferences)
@@ -43,6 +44,30 @@ internal class LocalTools(
 
     fun resolveWorkspaceFile(path: String): DocumentFile? = workspace.resolveFile(path)
 
+    private fun memoryRelative(path: String): String? {
+        val clean = path.replace('\\', '/').trim().removePrefix("./")
+        return when {
+            clean.equals("Memory", ignoreCase = true) -> null
+            clean.startsWith("Memory/", ignoreCase = true) -> clean.substring(7)
+            else -> null
+        }
+    }
+
+    private fun readTextFile(path: String, maxChars: Int = 200_000): String {
+        val relative = memoryRelative(path)
+        return if (relative != null) memory.read(relative).take(maxChars) else workspace.openText(path, maxChars)
+    }
+
+    private fun writeTextFile(path: String, content: String): String {
+        val relative = memoryRelative(path)
+        return if (relative != null) {
+            memory.write(relative, content)
+        } else {
+            workspace.writeText(path, content)
+            "Wrote $path"
+        }
+    }
+
     fun searchCorpusJson(query: String, count: Int, book: String, corpus: String): String =
         rag.searchJson(query, count, book, corpus)
 
@@ -50,16 +75,13 @@ internal class LocalTools(
         when (name.trim().lowercase(Locale.ROOT).replace(Regex("[\\s-]+"), "_")) {
             "read" -> {
                 val path = args.optString("path")
-                val content = workspace.openText(path, 200_000)
+                val content = readTextFile(path, 200_000)
                 val offset = (args.optInt("offset", 1) - 1).coerceAtLeast(0)
                 val limit = args.optInt("limit", 2000).coerceIn(1, 2000)
                 val lines = content.lines()
                 lines.drop(offset).take(limit).mapIndexed { i, line -> "${offset + i + 1}: $line" }.joinToString("\n")
             }
-            "write" -> {
-                workspace.writeText(args.optString("path"), args.optString("content"))
-                "Wrote ${args.optString("path")}"
-            }
+            "write" -> writeTextFile(args.optString("path"), args.optString("content"))
             "edit" -> editFile(args)
             "exec" -> {
                 check(preferences.getBoolean("shell_enabled", false)) { "沙盒 Shell 工具默认关闭；请先在 Android 工具栏手动启用。" }
@@ -89,7 +111,7 @@ internal class LocalTools(
 
     private fun editFile(args: JSONObject): String {
         val path = args.optString("path")
-        var content = workspace.openText(path)
+        var content = readTextFile(path)
         val edits = args.optJSONArray("edits") ?: throw IllegalArgumentException("edits array is required")
         for (i in 0 until edits.length()) {
             val edit = edits.optJSONObject(i) ?: continue
@@ -101,7 +123,7 @@ internal class LocalTools(
             require(content.indexOf(oldText, first + oldText.length) < 0) { "oldText is not unique in $path" }
             content = content.replaceRange(first, first + oldText.length, newText)
         }
-        workspace.writeText(path, content)
+        writeTextFile(path, content)
         return "Edited $path (${edits.length()} replacement(s))"
     }
 

@@ -213,5 +213,7 @@ __marimo__/
 # Local chat history (SQLite)
 data/
 
-# Personal long-term memory (local only)
+# Personal long-term memory and work logs (local only)
 Memory/Soul.md
+Memory/memory.md
+Memory/worklog/

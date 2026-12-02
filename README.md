@@ -44,7 +44,8 @@
 - 索引与语料放在 `data/`，均为 git-ignored（需自行导入）
 
 ### 长期记忆与会话
-- **长期记忆**：每次发送前读取 `Memory/Soul.md`，改文件即时生效；Android 端通过 App 内 WebView 提供同名资源
+- **长期记忆**：每次发送前同时读取 `Memory/Soul.md`（身份/准则）与 `Memory/memory.md`（任务上下文/进度），改文件即时生效；两份都注入系统提示
+- **工作日志**：每次用户指令与助手回复自动追加到 `Memory/worklog/YYYY-MM-DD.md`，可用 `read` 工具按 `Memory/worklog/...` 路径查看
 - **自定义 Skill（Android）**：内建 `create-skill` 技能会指导模型调用 `create_skill` 工具，把技能写入 App 私有 `files/skills/`；`/skills` 会合并内嵌技能与用户技能，后续对话按 `match`/`tags` 触发词自动注入
 - **会话持久化（Windows）**：SQLite 保存对话与消息（含 thinking、image、tool_calls、stats），支持会话列表与历史恢复
 
@@ -155,6 +156,7 @@ LocalLLMTest/
 ├── third_party/llama.cpp       # llama.cpp submodule（v1.0.0-411-ge0f884d40）
 ├── rag/                # RAG 索引构建 / 查询 / NPU 编码 / 常驻服务
 ├── skills/             # biography-search / history24-search 技能
+├── Memory/             # Soul.md / memory.md / worklog/YYYY-MM-DD.md（长期记忆与工作日志）
 ├── data/               # 模型与索引（git-ignored）
 └── logs/               # 构建与运行日志（git-ignored）
 ```
@@ -163,7 +165,7 @@ LocalLLMTest/
 
 ## 🔧 技术栈与版本
 
-- 版本：**v0.1.6**（versionCode 20，git tag `v0.1.6`）
+- 版本：**v0.1.7**（versionCode 21，git tag `v0.1.7`）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
@@ -172,5 +174,5 @@ LocalLLMTest/
 
 - Android 端为 NPU-only，无 CPU 回退；非骁龙 HTP 设备不可用
 - 仅提供 ARM64 APK
-- 模型、RAG 索引、个人记忆（`Memory/Soul.md`）不纳入版本控制
+- 模型、RAG 索引、个人记忆与工作日志（`Memory/Soul.md`、`Memory/memory.md`、`Memory/worklog/`）不纳入版本控制；Android 端从内嵌模板首次生成到 App 私有 `files/Memory/`
 - Windows 端工具 `exec` 可执行本机命令，仅建议在可信本地环境启用

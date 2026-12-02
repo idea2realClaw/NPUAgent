@@ -554,6 +554,34 @@ while ($listener.IsListening) {
             $soul = Join-Path (Join-Path $root 'Memory') 'Soul.md'
             $bytes = if (Test-Path $soul) { [IO.File]::ReadAllBytes($soul) } else { [byte[]]@() }
             $res.ContentType = 'text/plain; charset=utf-8'
+        } elseif ($path -eq '/memory/memory') {
+            # Long-term memory: Memory\memory.md is injected into every request together with Soul.md.
+            $mem = Join-Path (Join-Path $root 'Memory') 'memory.md'
+            $bytes = if (Test-Path $mem) { [IO.File]::ReadAllBytes($mem) } else { [byte[]]@() }
+            $res.ContentType = 'text/plain; charset=utf-8'
+        } elseif ($path -eq '/api/memory/worklog' -and $ctx.Request.HttpMethod -eq 'POST') {
+            # Work log: append one line per user instruction / assistant reply under Memory\worklog\.
+            $reader = [IO.StreamReader]::new($ctx.Request.InputStream, [Text.Encoding]::UTF8, $true)
+            $payload = $reader.ReadToEnd() | ConvertFrom-Json
+            $role = ([string]$payload.role).Replace("`r", ' ').Replace("`n", ' ').Trim()
+            if ($role.Length -gt 20) { $role = $role.Substring(0, 20) }
+            if ([string]::IsNullOrWhiteSpace($role)) { $role = '记录' }
+            $content = ([string]$payload.content).Replace("`r", ' ').Replace("`n", ' ').Trim()
+            if ($content.Length -gt 4000) { $content = $content.Substring(0, 4000) }
+            if ($content.Length -gt 0) {
+                $dir = Join-Path (Join-Path $root 'Memory') 'worklog'
+                if (-not (Test-Path $dir)) { [void](New-Item -ItemType Directory -Path $dir -Force) }
+                $day = Get-Date -Format 'yyyy-MM-dd'
+                $file = Join-Path $dir ($day + '.md')
+                if (-not (Test-Path $file)) {
+                    [IO.File]::WriteAllText($file, "# 工作日志 $day`r`n`r`n", [Text.Encoding]::UTF8)
+                }
+                $line = "- [$([DateTime]::Now.ToString('HH:mm:ss'))] ${role}: $content`r`n`r`n"
+                [IO.File]::AppendAllText($file, $line, [Text.Encoding]::UTF8)
+            }
+            $out = @{ ok = $true } | ConvertTo-Json -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($out)
+            $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/api/tool' -and $ctx.Request.HttpMethod -eq 'POST') {
             # Browser fetch sends JSON as UTF-8. HttpListener.Request.ContentEncoding may fall back to
             # the system ANSI code page when Content-Type does not include charset=utf-8, which turns

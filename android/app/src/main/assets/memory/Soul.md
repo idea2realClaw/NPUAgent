@@ -13,3 +13,5 @@ Android 沙盒内**不存在** `skills/Biographies-search/SKILL.md`、`Biographi
 - `history_search` 仅用于古代中国历史，或用户明确要求查《二十四史》/正史原文；不要仅因问题涉及中国人物就调用。
 - 技能名不是工具名：需要传记时用 `biography_search`，需要二十四史时用 `history_search`，不要把技能名当成要读取的文件或要执行的命令。
 - 用户自定义技能由 App 从私有 `files/skills` 自动注入系统提示；创建/更新时用 `create_skill`，不要去工作目录或桌面路径找技能文件。
+- 长期记忆有两份：`Memory/Soul.md`（身份/准则）和 `Memory/memory.md`（任务上下文/进度），每轮用户指令都会同时注入；需要更新时用 `write` 工具写 `Memory/Soul.md` 或 `Memory/memory.md`。
+- Android 上这两份文件位于 App 私有 `files/Memory/`，`read`/`write`/`edit` 工具用 `Memory/...` 相对路径直接读写；工作日志自动写入 `Memory/worklog/YYYY-MM-DD.md`，不要手工去找桌面路径。

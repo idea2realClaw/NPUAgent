@@ -13,7 +13,8 @@ internal class LocalWebServer(
 ) : NanoHTTPD("127.0.0.1", 18690) {
     private val chats = ChatDatabase(appContext)
     private val skillStore = SkillStore(appContext)
-    private val tools = LocalTools(appContext, preferences, skillStore)
+    private val memoryStore = MemoryStore(appContext)
+    private val tools = LocalTools(appContext, preferences, skillStore, memoryStore)
 
     override fun serve(session: IHTTPSession): Response {
         return try {
@@ -24,7 +25,10 @@ internal class LocalWebServer(
             when {
                 (path == "/" || path == "/index.html") && session.method == Method.GET -> asset("index.html", "text/html; charset=utf-8")
                 path == "/config.json" && session.method == Method.GET -> config()
-                path == "/memory/soul" && session.method == Method.GET -> asset("memory/Soul.md", "text/plain; charset=utf-8")
+                path == "/memory/soul" && session.method == Method.GET ->
+                    text(memoryStore.soul(), "text/plain; charset=utf-8")
+                path == "/memory/memory" && session.method == Method.GET ->
+                    text(memoryStore.memory(), "text/plain; charset=utf-8")
                 path == "/skills" && session.method == Method.GET -> skills()
                 path == "/api/chat/save" && session.method == Method.POST -> {
                     val body = readBody(session)
@@ -34,6 +38,11 @@ internal class LocalWebServer(
                     json(JSONObject().put("ok", true).put("result", chats.list()))
                 path == "/api/chat/get" && session.method == Method.GET ->
                     json(JSONObject().put("ok", true).put("result", chats.get(session.parameters["id"]?.firstOrNull().orEmpty())))
+                path == "/api/memory/worklog" && session.method == Method.POST -> {
+                    val payload = JSONObject(readBody(session))
+                    memoryStore.appendWorklog(payload.optString("role"), payload.optString("content"))
+                    json(JSONObject().put("ok", true))
+                }
                 path == "/api/tool" && session.method == Method.POST -> {
                     val payload = JSONObject(readBody(session))
                     val result = tools.execute(payload.optString("name"), payload.optJSONObject("arguments") ?: JSONObject())
@@ -110,7 +119,9 @@ internal class LocalWebServer(
             Android retrieval is keyword-based (not the desktop HTP/vector semantic reranker).
             User-created skills live in the app-private files/skills directory and are appended after built-in skills.
             Use create_skill to create or update them; a skill's `match` frontmatter decides when it is injected later.
-            Do not look for desktop skills/*/SKILL.md paths inside the Android sandbox.
+            Long-term memory lives in the app-private files/Memory directory: Soul.md and memory.md are injected every
+            turn, and work logs are appended to Memory/worklog/YYYY-MM-DD.md. read/write/edit tools expose these as
+            Memory/... relative paths. Do not look for desktop skills/*/SKILL.md or Memory/Soul.md absolute paths.
         """.trimIndent()
         val body = listOf(mobileNote, skillStore.allText()).filter { it.isNotBlank() }.joinToString("\n\n")
         return text(body, "text/plain; charset=utf-8")

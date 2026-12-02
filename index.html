@@ -426,13 +426,29 @@ async function refreshConfig() {
   }
   return 'same';
 }
-// 长期记忆: 每次发送前重新读取 Memory\Soul.md, 改文件即时生效, 内容每次都放入上下文。
+// 长期记忆: 每次发送前重新读取 Memory\Soul.md 与 Memory\memory.md, 改文件即时生效, 两份都放入上下文。
 async function loadSoul() {
   try {
     const r = await fetch('/memory/soul', { cache: 'no-store' });
     if (!r.ok) return '';
     return (await r.text()).trim();
   } catch { return ''; }
+}
+async function loadMemory() {
+  try {
+    const r = await fetch('/memory/memory', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+async function logWork(role, content) {
+  try {
+    await fetch('/api/memory/worklog', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json; charset=utf-8'},
+      body: JSON.stringify({role, content: String(content || '').slice(0, 4000)})
+    });
+  } catch { /* 工作日志失败不阻断对话 */ }
 }
 // 技能: 每次发送前重新读取 skills\*\SKILL.md (如 Biographies-search / history24-search), 改文件即时生效。
 async function loadSkills() {
@@ -443,8 +459,8 @@ async function loadSkills() {
   } catch { return ''; }
 }
 const TOOL_DEFS = [
-  {type:'function', function:{name:'read', description:'Read the contents of a file. Output is truncated to 2000 lines or 50KB. Use offset/limit for large files.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'write', description:'Write content to a file (complete overwrite only). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'read', description:'Read a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md / Memory/worklog/YYYY-MM-DD.md. Output is truncated to 2000 lines or 50KB.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'write', description:'Write a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md (complete overwrite). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'exec', description:'Execute shell commands on Windows via cmd.exe. Use CMD syntax. timeout=0 means no timeout.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'web_search', description:'Search the web (several engines queried in parallel, merged and ranked) and return a list of results (title, url, snippet). Use this FIRST for any web search task; do NOT fetch search-engine pages with webfetch.', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'The search query string.'}, count:{type:'number', description:'Number of results to return (1-10, default 5).'}, provider:{type:'string', description:'Optional engine id. Leave this empty so the system uses all available engines; do NOT pass engine names like bing or baidu.'}}, additionalProperties:false}, strict:false}},
@@ -543,14 +559,15 @@ function appendToolPanels(ui, calls, results) {
   (calls || []).forEach((call, i) => appendToolPanel(ui, call, results?.[i]));
 }
 
-// 系统消息 = 工具说明 + 长期记忆(Soul.md)
-function buildSystem(soul, skills) {
+// 系统消息 = 工具说明 + 长期记忆(Soul.md + memory.md)
+function buildSystem(soul, memory, skills) {
   const parts = [];
   const ti = toolInstructions();
   if (ti) parts.push(ti);
   if (toolsEnabled()) parts.push('人物相关问题先判断时代。近代/现代人物（晚清以来）优先使用 Biographies-search，先检查本地传记语料；history_search 仅用于古代中国史或用户明确要求《二十四史》/正史原文。语料不覆盖时如实说明，不要自动切换二十四史。');
   if (skills && toolsEnabled()) parts.push('# 技能 (skills)\n' + skills);
   if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
+  if (memory) parts.push('# 长期记忆 (Memory\\memory.md)\n' + memory);
   return parts.join('\n\n');
 }
 // 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
@@ -597,6 +614,7 @@ async function send() {
   if (!online) { await loadModels(); if (!online) return; }
   if (!modelReady && modelChecked) return;
   if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
+  logWork('用户', text || '[图片]');   // 工作日志: 每次收到用户指令自动记录
 
   let img = pendingImage;
   if (!img && text) img = await loadImageByName(text);   // 消息里写了图片文件名/路径 -> 自动读取
@@ -627,10 +645,11 @@ async function send() {
     return;
   }
 
-  // 长期记忆(每次都读最新的 Soul.md)+ 上下文预算检查
+  // 长期记忆(每次都读最新的 Soul.md + memory.md)+ 上下文预算检查
   const soul = await loadSoul();
+  const memory = await loadMemory();
   const skills = await loadSkills();
-  const sysText = buildSystem(soul, skills);
+  const sysText = buildSystem(soul, memory, skills);
   const sysMsg = sysText ? {role:'system', content: sysText} : null;
   const newUser = {role:'user', content};
   const L = CTX_L();
@@ -639,7 +658,7 @@ async function send() {
     // 规则 4: 输入提示词 + 系统提示词 + 长期记忆 已经超过 L -> 先在聊天流里打印"上下文超过 L"
     const ui0 = addMsg('assistant', {cls:'error'});
     ui0.body.textContent = `上下文超过 L (${L} tokens): 输入提示词 + 系统提示词 + 长期记忆 约 ${base0 - REPLY_RESERVE} tokens` +
-      `(另需预留回复 ${REPLY_RESERVE}), 无法发送。请缩短输入、系统提示词或 Memory\\Soul.md。`;
+      `(另需预留回复 ${REPLY_RESERVE}), 无法发送。请缩短输入、系统提示词或 Memory\\Soul.md / memory.md。`;
     ui0.stats.textContent = `估算值, 非精确: 系统+记忆 ≈ ${sysMsg ? msgTokens(sysMsg) : 0}, 本轮输入 ≈ ${msgTokens(newUser)}`;
     return;                                   // 不发送, 输入框内容保留
   }
@@ -831,6 +850,7 @@ async function send() {
         paint(ui, think, answer);
       }
     }
+    logWork('助手', answer);   // 工作日志: 记录最终回复
     if (session !== chatSession) return;     // 生成期间用户已切到新对话: 不再改动新对话的状态
     history.push({role:'assistant', content: answer});
 
