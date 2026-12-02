@@ -35,8 +35,11 @@
 | `read` / `write` / `edit` / `glob` / `grep` | ✅ | — | 本地文件读写与检索 |
 | `calculator` / `get_current_time` | ✅ | ✅ | 计算器与时间 |
 | `create_skill` | — | ✅ | 创建/更新 Android 端用户自定义 Skill（保存在 App 私有 `files/skills/`，按触发词注入） |
+| `mail` | — | ✅ | Android 端内嵌 Python 邮件工具（Gmail / 163，SMTP/IMAP 收发、搜索、附件） |
+| `run_python` / `python_probe` | — | ✅ | Android 端内嵌 CPython 3.13（仅标准库）执行短脚本 / 环境诊断 |
 
 > Android 端 `history_search` / `biography_search` 走 FTS5（不支持时回退 LIKE），无桌面端 NPU 向量语义重排。
+> Android 端 `mail` / `run_python` 默认关闭，需工具栏勾选「允许 Python / 邮件工具」；`mail` 集成 `Systools/mail` 的 `gmail_tool.py` / `mail163_tool.py`（字节级未改动），适配层见 `mail_bridge.py`。详见 `docs/python-integration-plan.md`。
 
 ### 检索增强（RAG）
 - **二十四史混合检索**：NPU（QNN HTP）bge 向量语义 + SQLite FTS5 关键词，常驻 Python 服务，首次加载 QNN 上下文后查询约 40 ms
@@ -165,7 +168,7 @@ LocalLLMTest/
 
 ## 🔧 技术栈与版本
 
-- 版本：**v0.1.7**（versionCode 21，git tag `v0.1.7`）
+- 版本：**v0.1.8**（versionCode 22，git tag `v0.1.8`，未发布）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）

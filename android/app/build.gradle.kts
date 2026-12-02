@@ -1,10 +1,11 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.chaquo.python")
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.1.7"
+val appVersion = "0.1.10"
 
 val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
 val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
@@ -18,7 +19,7 @@ android {
         applicationId = "com.idea2realSoft.NPUAgent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 21
+        versionCode = 24
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
@@ -70,6 +71,20 @@ android {
 kotlin {
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// Embedded CPython 3.13 for on-device scripts (mail tools + matplotlib charts).
+// matplotlib 3.8.4 and numpy 1.26.2 ship as cp313 arm64-v8a Android wheels in
+// Chaquopy's repository (API 24+). Do not pin a newer PyPI version: it has no
+// Android wheel and pip will fail with "No matching distributions available".
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        buildPython("D:/.venv/Scripts/python.exe")
+        pip {
+            install("matplotlib")
+        }
     }
 }
 

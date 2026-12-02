@@ -96,6 +96,13 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Chaquopy requires explicit start in a plain Activity (not PyApplication).
+        // This App is not a PyApplication, so init the embedded CPython here.
+        try {
+            com.chaquo.python.Python.start(com.chaquo.python.android.AndroidPlatform(applicationContext))
+        } catch (_: Exception) {
+            // Already started (e.g. process recreation) — safe to ignore.
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         contextSize = prefs.getInt("context_size", 16_384).coerceIn(12_288, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
@@ -210,6 +217,14 @@ class MainActivity : Activity() {
             setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("shell_enabled", checked).apply() }
         }
         controls.addView(shellToggle, LinearLayout.LayoutParams(-2, dp(44)))
+        val pythonToggle = CheckBox(this).apply {
+            text = "允许 Python / 邮件工具"
+            textSize = 12f
+            setTextColor(0xffe7eaf0.toInt())
+            isChecked = prefs.getBoolean("python_enabled", false)
+            setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("python_enabled", checked).apply() }
+        }
+        controls.addView(pythonToggle, LinearLayout.LayoutParams(-2, dp(44)))
 
         modelInfo = TextView(this).apply {
             setTextColor(0xffadb6c5.toInt())

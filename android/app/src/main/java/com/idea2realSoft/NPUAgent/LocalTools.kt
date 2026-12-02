@@ -25,6 +25,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import com.chaquo.python.Python
 
 internal class LocalTools(
     context: Context,
@@ -35,6 +36,8 @@ internal class LocalTools(
     private val appContext = context.applicationContext
     private val workspace = WorkspaceFiles(appContext, preferences)
     private val rag = LocalRag(appContext, preferences)
+    private val python by lazy { Python.getInstance() }
+    private val pythonHome: String by lazy { appContext.filesDir.absolutePath }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -103,6 +106,51 @@ internal class LocalTools(
                 match = args.optString("match"),
                 overwrite = args.optBoolean("overwrite", false)
             )
+            // OpenSSL/CryptoJS compatible AES(passphrase) via Android javax.crypto.
+            // No pip dependency and no opt-in switch: uses only platform APIs.
+            "crypto" -> when (args.optString("action").trim().lowercase(Locale.ROOT)) {
+                "probe" -> CryptoBridge.probe()
+                "python_probe" -> python.getModule("crypto_bridge").callAttr("probe").toString()
+                "encrypt" -> {
+                    val key = args.optString("key")
+                    require(key.isNotEmpty()) { "key（共享密钥）不能为空" }
+                    val text = args.optString("text")
+                    require(text.isNotEmpty()) { "text 不能为空" }
+                    CryptoBridge.encrypt(text, key)
+                }
+                "decrypt" -> {
+                    val key = args.optString("key")
+                    require(key.isNotEmpty()) { "key（共享密钥）不能为空" }
+                    val cipher = args.optString("cipher")
+                    require(cipher.isNotEmpty()) { "cipher 不能为空" }
+                    CryptoBridge.decrypt(cipher, key)
+                }
+                else -> "[tool_error] crypto action must be probe / encrypt / decrypt / python_probe"
+            }
+            // python_probe is read-only environment diagnostics — safe without the opt-in switch.
+            "python_probe" -> callPython("probe")
+            "run_python" -> {
+                check(preferences.getBoolean("python_enabled", false)) { "Python 执行工具默认关闭；请先在 Android 工具栏手动启用。" }
+                val code = args.optString("code")
+                require(code.isNotBlank()) { "code is required" }
+                callPython("run_code", code, pythonHome)
+            }
+            "mail" -> {
+                check(preferences.getBoolean("python_enabled", false)) { "邮件工具依赖 Python，默认关闭；请先在 Android 工具栏手动启用。" }
+                val provider = args.optString("provider").trim().lowercase(Locale.ROOT)
+                require(provider == "gmail" || provider == "163" || provider == "mail163") { "provider must be gmail or 163" }
+                val argvArray = args.optJSONArray("argv")
+                require(argvArray != null && argvArray.length() > 0) { "argv is required (CLI-style arguments)" }
+                // Chaquopy converts a Kotlin Array<String> to a native Python list;
+                // a Kotlin List becomes a non-iterable Java ArrayList proxy.
+                val argv = (0 until argvArray.length()).map { argvArray.optString(it) }.toTypedArray()
+                // Credentials: prefer explicit args, fall back to private conf written earlier.
+                val email = args.optString("email", "")
+                val secret = args.optString("password", args.optString("auth_code", ""))
+                val timeout = args.optInt("timeout", 30).coerceIn(1, 60)
+                val callArgs: Array<Any> = arrayOf(provider, argv, pythonHome, email, secret)
+                runPythonWithTimeout(timeout, "mail_bridge", "run", *callArgs)
+            }
             else -> "[tool_error] Unsupported Android tool: $name"
         }
     } catch (e: Exception) {
@@ -152,6 +200,32 @@ internal class LocalTools(
         } finally {
             readers.shutdownNow()
             process.destroy()
+        }
+    }
+
+    /** Call a mail_bridge function on the current thread. Used for quick probes. */
+    private fun callPython(function: String, vararg arguments: Any): String =
+        python.getModule("mail_bridge").callAttr(function, *arguments).toString()
+
+    /**
+     * Run a mail_bridge function on a background thread with a hard timeout.
+     * Chaquopy calls hold the GIL, so Future.cancel cannot interrupt Python code;
+     * on timeout we return an error and discard this executor (a fresh one is created
+     * next call) to avoid reusing a potentially stuck thread.
+     */
+    private fun runPythonWithTimeout(timeoutSeconds: Int, module: String, function: String, vararg arguments: Any): String {
+        val executor = Executors.newSingleThreadExecutor()
+        val future = executor.submit(Callable { python.getModule(module).callAttr(function, *arguments).toString() })
+        return try {
+            val result = future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS)
+            result
+        } catch (e: java.util.concurrent.TimeoutException) {
+            future.cancel(true)
+            "[tool_error] Python call timed out after ${timeoutSeconds}s (mail server may be unreachable)"
+        } catch (e: Exception) {
+            "[tool_error] Python call failed: ${e.message ?: e.javaClass.simpleName}"
+        } finally {
+            executor.shutdownNow()
         }
     }
 

@@ -492,7 +492,11 @@ function setBusy(b) {
 // 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
 const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
 const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
-const MAX_PREFILL_TOKENS = 6144; // 限制长对话的输入预填充, 避免一次请求长时间无首 token
+// 限制长对话的输入预填充, 避免一次请求长时间无首 token。
+// 6144 太小: 实测工具 schema(4091) + Soul.md(989) + memory.md(332) 已约 5412,
+// 再算工具说明和命中的 skills 就逼近/超过预算, fitHistory 会把所有历史丢光,
+// 模型只看得到当前这一句。24576 给历史留出真实空间, 同时仍能限制超长上下文的预填充。
+const MAX_PREFILL_TOKENS = 24576;
 const CTX_L = () => (CFG.nctx || 32000);
 function estTokens(str) {
   if (!str) return 0;
@@ -555,7 +559,8 @@ async function loadSkills() {
   } catch { return ''; }
 }
 function parseSkillText(text) {
-  const lines = (text || '').split('\n');
+  // Normalize CRLF so frontmatter names don't keep a trailing \r and get filtered out.
+  const lines = (text || '').replace(/\r\n?/g, '\n').split('\n');
   const starts = [];
   for (let i = 0; i < lines.length - 1; i++) {
     if (lines[i].trim() === '---' && /^name:\s*\S/.test(lines[i + 1])) starts.push(i);
@@ -599,7 +604,8 @@ function selectSkillsForRequest(skills, text, hist) {
   const specials = [
     { name: 'history24-search', re: /历史|古代|朝代|二十四史|正史|史记|三国志|史书|history24-search|history_search/i },
     { name: 'biographies-search', re: /传记|近现代|现代人物|竺可桢|biographies-search|biography_search/i },
-    { name: 'create-skill', re: /技能|skill|创建|新建|自定义|编写|沉淀/i }
+    // create-skill 只在用户明确说「创建Skill」或「创建技能」时触发，避免泛词误命中
+    { name: 'create-skill', re: /创建skill|创建技能/i }
   ];
   for (const skill of parsed.skills) {
     const name = skill.name.toLowerCase();
@@ -614,6 +620,10 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'write', description:'Write a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md (complete overwrite). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'exec', description:'Execute a short command inside the isolated Android app sandbox using /system/bin/sh. This is not Windows or PowerShell and has no access outside the app sandbox. timeout is limited to 30 seconds.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds (1-30)'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'mail', description:'在 Android 设备上运行内嵌的 Python 邮件工具（Gmail 或 163），通过 SMTP/IMAP 收发、搜索、读取邮件。args.argv 是命令行参数数组，与桌面 gmail_tool.py / mail163_tool.py 用法一致，例如 gmail 的 ["inbox","5"] 或 ["send","收件人","主题","正文"]；163 的 ["list","-n","10"] 或 ["send","--to","x@163.com","--subject","主题","--body","正文"]。首次使用需传 email 与 password（Gmail 用应用专用密码，163 用授权码），会写入 App 私有配置；之后可省略。用户要求发邮件、查邮件、搜索邮件、回复邮件时必须调用本工具，不要只写操作说明。', parameters:{type:'object', required:['provider','argv'], properties:{provider:{type:'string', enum:['gmail','163'], description:'邮箱服务商：gmail 或 163。'}, argv:{type:'array', items:{type:'string'}, description:'命令行参数数组，见工具描述中的示例。'}, email:{type:'string', description:'邮箱地址，首次或换账号时提供。'}, password:{type:'string', description:'Gmail 应用专用密码 / 163 授权码，首次或换账号时提供。'}, timeout:{type:'number', description:'超时秒数 1-60，默认 30。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'crypto', description:'在 Android 设备上用系统 javax.crypto 处理 CryptoJS/OpenSSL 共享密钥密文（U2FsdGVkX1...），AES-256-CBC + MD5 EVP_BytesToKey，与桌面 crypto_secret.py 完全兼容，零新增依赖。action=probe 探测环境；action=decrypt 传入 cipher 与 key 解密；action=encrypt 传入 text 与 key 加密；action=python_probe 验证 Chaquopy Java 桥。用户要求解密后使用、加密后返回，或提到 U2FsdGVkX1/共享密钥/CryptoJS 时必须调用本工具。', parameters:{type:'object', required:['action'], properties:{action:{type:'string', enum:['probe','decrypt','encrypt','python_probe'], description:'操作类型。'}, cipher:{type:'string', description:'Base64 密文，以 U2FsdGVkX1 开头；decrypt 时必填。'}, text:{type:'string', description:'待加密明文；encrypt 时必填。'}, key:{type:'string', description:'共享密钥口令；encrypt/decrypt 时必填。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'run_python', description:'在 Android 设备内嵌的 CPython 3.13 中执行一段短 Python 代码。仅标准库可用，无第三方包；输出最多 20000 字符。用于临时计算、文本/JSON 处理、验证 Python 环境。需要操作邮件请用 mail 工具。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'要执行的 Python 代码。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'python_probe', description:'检查 Android 设备上内嵌 CPython 的 ssl/socket/imaplib/smtplib/email 等模块是否可用，用于邮件工具排障。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'web_search', description:'Android 上可用的联网搜索工具，由应用并行查询 Bing、DuckDuckGo、百度并合并结果。用户要求搜索网页/最新信息时必须调用本工具，不要声称 Android 没有搜索工具。只有用户提供明确 URL 并要求读取时才使用 webfetch。返回结果字段包括 title、url、snippet。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'搜索查询。'}, count:{type:'number', description:'返回结果数 1-10，默认 5。'}, provider:{type:'string', description:'可省略；Android 会自动并行查询可用引擎。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
