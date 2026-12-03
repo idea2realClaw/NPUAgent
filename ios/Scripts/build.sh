@@ -55,7 +55,16 @@ fi
 echo "==> building NPUAgent for $SDK ($CONFIG)"
 XCODEBUILD_ARGS=()
 if [[ "$MODE" == "device" ]]; then
-    XCODEBUILD_ARGS+=(-allowProvisioningUpdates CODE_SIGN_STYLE="$CODE_SIGN_STYLE")
+    XCODEBUILD_ARGS+=(CODE_SIGN_STYLE="$CODE_SIGN_STYLE")
+    if [[ "$CODE_SIGN_STYLE" == "Automatic" ]]; then
+        XCODEBUILD_ARGS+=(-allowProvisioningUpdates)
+    fi
+fi
+if [[ -n "${PROVISIONING_PROFILE_SPECIFIER:-}" ]]; then
+    XCODEBUILD_ARGS+=(PROVISIONING_PROFILE_SPECIFIER="$PROVISIONING_PROFILE_SPECIFIER")
+fi
+if [[ -n "${CODE_SIGN_IDENTITY:-}" ]]; then
+    XCODEBUILD_ARGS+=(CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY")
 fi
 xcodebuild \
     -project "$IOS/NPUAgent.xcodeproj" \
