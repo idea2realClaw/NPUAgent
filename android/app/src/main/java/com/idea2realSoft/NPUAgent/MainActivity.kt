@@ -83,6 +83,7 @@ class MainActivity : Activity() {
         const val REQ_BIOGRAPHY_DB = 104
         const val REQ_WORKSPACE = 105
         const val REQ_NOTIFICATION = 106
+        const val REQ_LOCATION_MEDIA = 107
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val ENGINE_PORT = 18182
@@ -343,8 +344,43 @@ class MainActivity : Activity() {
         updateModelInfo()
         updateConfigStatus()
         requestKeepAlivePermissions()
+        requestLocationAndMediaPermissions()
         startKeepAliveService()
         autoAttachEngine()
+    }
+
+    /**
+     * Runtime permissions for the get_location / list_media / read_media tools.
+     * Location is a dangerous permission on every supported API; media read is split into
+     * READ_MEDIA_* on Android 13+ and READ_EXTERNAL_STORAGE on older devices. Requesting them
+     * at startup (once) keeps tool calls synchronous — a tool may be invoked from the local
+     * HTTP thread where no Activity is available to show a permission dialog.
+     */
+    private fun requestLocationAndMediaPermissions() {
+        val needed = ArrayList<String>()
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(android.Manifest.permission.ACCESS_FINE_LOCATION)
+            needed.add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            for (p in arrayOf(
+                android.Manifest.permission.READ_MEDIA_IMAGES,
+                android.Manifest.permission.READ_MEDIA_VIDEO,
+                android.Manifest.permission.READ_MEDIA_AUDIO
+            )) {
+                if (checkSelfPermission(p) != android.content.pm.PackageManager.PERMISSION_GRANTED) needed.add(p)
+            }
+        } else if (checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        if (needed.isNotEmpty()) {
+            android.util.Log.i("MainActivity", "requesting ${needed.size} location/media permissions")
+            requestPermissions(needed.toTypedArray(), REQ_LOCATION_MEDIA)
+        }
     }
 
     /**
@@ -447,6 +483,16 @@ class MainActivity : Activity() {
         if (requestCode == REQ_NOTIFICATION) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
             Toast.makeText(this, if (granted) "通知已允许，推理服务将常驻" else "未允许通知，锁屏后模型可能被系统回收", Toast.LENGTH_LONG).show()
+        }
+        if (requestCode == REQ_LOCATION_MEDIA) {
+            val all = grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+            val count = grantResults.count { it == android.content.pm.PackageManager.PERMISSION_GRANTED }
+            android.util.Log.i("MainActivity", "location/media permissions: $count/${grantResults.size} granted")
+            Toast.makeText(
+                this,
+                if (all) "定位与媒体读取已授权，Agent 可用 get_location / list_media" else "部分权限未授予（$count/${grantResults.size}），相关工具会返回权限提示",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 

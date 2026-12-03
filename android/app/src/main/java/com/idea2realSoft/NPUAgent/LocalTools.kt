@@ -2,7 +2,18 @@ package com.idea2realSoft.NPUAgent
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
 import android.net.Uri
+import android.os.Build
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
 import androidx.documentfile.provider.DocumentFile
 import org.jsoup.Jsoup
 import org.json.JSONArray
@@ -17,6 +28,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
@@ -95,6 +107,9 @@ internal class LocalTools(
             "glob" -> glob(args.optString("pattern"), args.optString("cwd", ""))
             "grep" -> grep(args)
             "get_current_time" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date())
+            "get_location" -> getLocation(args)
+            "list_media" -> listMedia(args)
+            "read_media" -> readMedia(args)
             "calculator" -> Expression(args.optString("expression")).evaluate()
             "history_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "history")
             "biography_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "biography")
@@ -133,7 +148,14 @@ internal class LocalTools(
                 check(preferences.getBoolean("python_enabled", false)) { "Python 执行工具默认关闭；请先在 Android 工具栏手动启用。" }
                 val code = args.optString("code")
                 require(code.isNotBlank()) { "code is required" }
-                callPython("run_code", code, pythonHome)
+                runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome)
+            }
+            "plot" -> {
+                check(preferences.getBoolean("python_enabled", false)) { "Python 绘图工具默认关闭；请先在 Android 工具栏手动启用。" }
+                val code = args.optString("code")
+                require(code.isNotBlank()) { "code is required" }
+                val title = args.optString("title", "")
+                runPythonWithTimeout(60, "plot_bridge", "draw", code, pythonHome, title)
             }
             "mail" -> {
                 check(preferences.getBoolean("python_enabled", false)) { "邮件工具依赖 Python，默认关闭；请先在 Android 工具栏手动启用。" }
@@ -155,6 +177,224 @@ internal class LocalTools(
         }
     } catch (e: Exception) {
         "[tool_error] ${e.message ?: e.javaClass.simpleName}"
+    }
+
+    // ---------- Location & public media ----------
+    // These tools read runtime-granted permissions requested once at Activity startup, so they
+    // work from the local HTTP thread without an Activity to host a permission dialog.
+
+    private fun permissionGranted(permission: String): Boolean =
+        appContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+    private fun mediaPermission(kind: String): String = when (kind.lowercase(Locale.ROOT)) {
+        "image", "images", "photo", "photos" ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        "video", "videos" ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                android.Manifest.permission.READ_MEDIA_VIDEO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        "audio", "music" ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+                android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+        else -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
+            android.Manifest.permission.READ_MEDIA_IMAGES else android.Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
+    /**
+     * get_location: prefer a fresh single fix for up to `maxWaitMs`, fall back to the cached
+     * last-known location. Returns JSON so the LLM gets machine-readable coordinates.
+     */
+    private fun getLocation(args: JSONObject): String {
+        val fine = android.Manifest.permission.ACCESS_FINE_LOCATION
+        val coarse = android.Manifest.permission.ACCESS_COARSE_LOCATION
+        if (!permissionGranted(fine) && !permissionGranted(coarse)) {
+            return "[tool_error] 定位权限未授予；请在 App 启动时允许位置权限。"
+        }
+        val lm = appContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            ?: return "[tool_error] LocationManager 不可用"
+        val provider = when {
+            permissionGranted(fine) && lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+            else -> return "[tool_error] 设备未开启定位服务（GPS 和网络定位均关闭）。"
+        }
+        val maxWaitMs = args.optInt("maxWaitMs", 4_000).coerceIn(0, 15_000)
+        var fresh: Location? = null
+        if (maxWaitMs > 0) {
+            val latch = CountDownLatch(1)
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) { fresh = location; latch.countDown() }
+                override fun onProviderDisabled(provider: String) { latch.countDown() }
+                override fun onProviderEnabled(provider: String) {}
+            }
+            try {
+                @Suppress("MissingPermission")
+                lm.requestLocationUpdates(provider, 0L, 0f, listener, Looper.getMainLooper())
+                latch.await(maxWaitMs.toLong(), TimeUnit.MILLISECONDS)
+            } catch (e: SecurityException) {
+                return "[tool_error] 定位权限被拒绝: ${e.message}"
+            } finally {
+                lm.removeUpdates(listener)
+            }
+        }
+        val loc = fresh ?: try {
+            @Suppress("MissingPermission")
+            lm.getLastKnownLocation(provider)
+        } catch (e: SecurityException) {
+            return "[tool_error] 定位权限被拒绝: ${e.message}"
+        } ?: return "[tool_error] 暂时无法获取定位（可能室内无 GPS 信号且无缓存）；稍后重试。"
+        val out = JSONObject().apply {
+            put("latitude", loc.latitude)
+            put("longitude", loc.longitude)
+            put("accuracyMeters", loc.accuracy.toDouble())
+            put("provider", loc.provider)
+            put("altitudeMeters", if (loc.hasAltitude()) loc.altitude else JSONObject.NULL)
+            put("speedMps", if (loc.hasSpeed()) loc.speed.toDouble() else JSONObject.NULL)
+            put("timestamp", SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(loc.time)))
+            put("fresh", fresh != null)
+        }
+        return out.toString()
+    }
+
+    private fun mediaCollection(kind: String): Uri = when (kind.lowercase(Locale.ROOT)) {
+        "image", "images", "photo", "photos" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        "video", "videos" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        "audio", "music" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        "download", "downloads", "file", "files", "document", "documents" -> MediaStore.Files.getContentUri("external")
+        else -> MediaStore.Files.getContentUri("external")
+    }
+
+    /** list_media: enumerate public media through MediaStore (no raw filesystem paths). */
+    private fun listMedia(args: JSONObject): String {
+        val kind = args.optString("kind", "image").ifBlank { "image" }
+        val permission = mediaPermission(kind)
+        if (!permissionGranted(permission)) {
+            return "[tool_error] 媒体读取权限未授予（$permission）；请在 App 启动时允许照片/视频/音乐权限。"
+        }
+        val limit = args.optInt("limit", 20).coerceIn(1, 100)
+        val nameFilter = args.optString("nameContains", "")
+        val collection = mediaCollection(kind)
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.MIME_TYPE,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+        val selection: String?
+        val selectionArgs: Array<String>?
+        if (nameFilter.isNotBlank()) {
+            selection = "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?"
+            selectionArgs = arrayOf("%$nameFilter%")
+        } else {
+            selection = null
+            selectionArgs = null
+        }
+        val rows = ArrayList<JSONObject>()
+        try {
+            // MediaStore/SQLite on Android rejects a raw "LIMIT" in sortOrder ("Invalid token LIMIT");
+            // sort descending and stop after `limit` rows in the cursor loop instead.
+            appContext.contentResolver.query(
+                collection, projection, selection, selectionArgs,
+                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )?.use { c ->
+                val idI = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                val nameI = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                val mimeI = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                val sizeI = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                val dateI = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                val relI = c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                while (c.moveToNext() && rows.size < limit) {
+                    val id = if (idI >= 0) c.getLong(idI) else -1L
+                    rows.add(JSONObject().apply {
+                        put("id", id)
+                        put("name", if (nameI >= 0) c.getString(nameI) else "")
+                        put("mime", if (mimeI >= 0) c.getString(mimeI) else "")
+                        put("sizeBytes", if (sizeI >= 0) c.getLong(sizeI) else 0L)
+                        put("modified", if (dateI >= 0) SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(c.getLong(dateI) * 1000)) else "")
+                        put("relativePath", if (relI >= 0) c.getString(relI) else "")
+                        put("uri", if (id >= 0) "$collection/$id" else "")
+                    })
+                }
+            }
+        } catch (e: Exception) {
+            return "[tool_error] MediaStore 查询失败: ${e.message ?: e.javaClass.simpleName}"
+        }
+        val arr = org.json.JSONArray()
+        rows.forEach { arr.put(it) }
+        return if (rows.isEmpty()) "没有找到匹配的公共媒体文件（kind=$kind）。"
+        else "共 ${rows.size} 项（public media）：\n" + arr.toString(2)
+    }
+
+    /**
+     * read_media: read a public media document by content:// uri or by kind+id.
+     * Text-like files are returned as text (truncated); images may be downsampled to a
+     * data: URI for direct display in a chat bubble.
+     */
+    private fun readMedia(args: JSONObject): String {
+        val kind = args.optString("kind", "image").ifBlank { "image" }
+        val permission = mediaPermission(kind)
+        if (!permissionGranted(permission)) {
+            return "[tool_error] 媒体读取权限未授予（$permission）；请在 App 启动时允许照片/视频/音乐权限。"
+        }
+        val uri: Uri = args.optString("uri", "").takeIf { it.startsWith("content://") }?.let(Uri::parse)
+            ?: args.optLong("id", -1L).takeIf { it > 0 }?.let { android.content.ContentUris.withAppendedId(mediaCollection(kind), it) }
+            ?: return "[tool_error] 需要提供 content:// uri 或 id（先用 list_media 获取）。"
+        val asImageDataUri = args.optBoolean("asDataUri", false)
+        val maxChars = args.optInt("maxChars", 20_000).coerceIn(500, 200_000)
+        try {
+            if (asImageDataUri) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                val boundsStream = appContext.contentResolver.openInputStream(uri)
+                    ?: return "[tool_error] 无法打开媒体文件（uri=$uri）"
+                boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+                // decodeStream returns null with inJustDecodeBounds=true by design — only the
+                // Options dimensions matter. A missing dimension here is the real failure signal.
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                    return "[tool_error] 媒体不是可解码图片或尺寸无效（uri=$uri）"
+                }
+                val maxEdge = args.optInt("maxEdge", 1024).coerceIn(256, 2048)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) > maxEdge) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                var bitmap = appContext.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, opts)
+                } ?: return "[tool_error] 媒体解码失败"
+                val scale = minOf(1f, maxEdge.toFloat() / maxOf(bitmap.width, bitmap.height))
+                if (scale < 1f) {
+                    val resized = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+                    if (resized !== bitmap) { bitmap.recycle(); bitmap = resized }
+                }
+                val bytes = ByteArrayOutputStream().use { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)) { "无法编码图片" }
+                    out.toByteArray()
+                }
+                bitmap.recycle()
+                return "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            }
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { input ->
+                val capped = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (total < 500_000) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, 500_000 - total))
+                    if (read < 0) break
+                    capped.write(buffer, 0, read)
+                    total += read
+                }
+                capped.toByteArray()
+            } ?: return "[tool_error] 无法打开媒体文件（uri=$uri）"
+            if (bytes.isEmpty()) return "(空文件)"
+            val hasBinary = bytes.take(4096).any { b -> b == 0.toByte() }
+            if (hasBinary) {
+                return "[tool_error] 该媒体是二进制文件（图片/视频/音频）；如需在对话里显示图片，请用 asDataUri=true 读取并渲染。"
+            }
+            val text = String(bytes, Charsets.UTF_8)
+            return if (text.length > maxChars) text.take(maxChars) + "\n…[已截断 ${text.length - maxChars} 字符]" else text
+        } catch (e: Exception) {
+            return "[tool_error] 读取媒体失败: ${e.message ?: e.javaClass.simpleName}"
+        }
     }
 
     private fun editFile(args: JSONObject): String {

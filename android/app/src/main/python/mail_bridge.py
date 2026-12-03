@@ -167,4 +167,14 @@ def run_code(code: str, home: str) -> str:
         parts.append(text[:20000])
     if error:
         parts.append("[stderr]\n" + error[:8000])
+    # If the snippet drew a matplotlib figure, attach a plot marker so the WebView can
+    # render it in the answer bubble. Kept out of stdout to avoid polluting LLM context.
+    try:
+        if "matplotlib.pyplot" in sys.modules:
+            import plot_bridge
+            marker = plot_bridge.marker_from_current()
+            if marker:
+                parts.append(marker)
+    except Exception:
+        pass
     return "\n".join(parts)

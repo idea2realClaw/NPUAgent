@@ -91,6 +91,11 @@
   .msg:not(.user) .bubble { border-bottom-left-radius:4px; }
   .msg.user .bubble { background:var(--user-bubble); color:var(--user-text); border-color:transparent; border-bottom-right-radius:4px; }
   .bubble img { max-width:260px; max-height:200px; display:block; border-radius:8px; margin-bottom:8px; }
+  .plot-board { margin:10px 0 12px; padding:12px; border:1px solid rgba(92,84,232,.45); border-radius:var(--radius); background:linear-gradient(145deg, rgba(108,99,255,.12), rgba(0,0,0,.10)); box-shadow:0 8px 24px rgba(0,0,0,.18); }
+  .plot-board-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--accent); font-size:13px; font-weight:750; }
+  .plot-board-title .plot-save { margin-left:auto; padding:3px 10px; font-size:11px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text-primary); cursor:pointer; }
+  .plot-board img { max-width:100%; max-height:none; width:auto; display:block; border-radius:8px; background:#fff; margin:0 auto; }
+  .plot-board .plot-meta { margin-top:8px; color:var(--text-muted); font-size:11.5px; }
   .tool-call-panel { margin:8px 0 12px; padding:12px; border:1px solid rgba(255,152,0,.45); border-radius:var(--radius); background:linear-gradient(145deg, rgba(255,152,0,.14), rgba(108,99,255,.08)); box-shadow:0 12px 30px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08); }
   .tool-call-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--warning); font-size:13px; font-weight:750; }
   .tool-call-box { margin-top:8px; padding:10px; border:1px solid var(--border-light); border-radius:var(--radius-sm); background:rgba(0,0,0,.16); box-shadow:inset 0 1px 0 rgba(255,255,255,.05); }
@@ -438,12 +443,12 @@ function showThinking(ui, append = false) {
   main.scrollTop = main.scrollHeight;
 }
 function paint(ui, think, answer) {
-  const toolPanels = Array.from(ui.body.querySelectorAll('.tool-call-panel'));
+  const keep = Array.from(ui.body.querySelectorAll('.tool-call-panel, .plot-board'));
   let h = '';
   if (think) h += `<details class="think" ${answer?'':'open'}><summary>思考过程</summary>${esc(think)}</details>`;
   h += renderText(answer);
   ui.body.innerHTML = h;
-  for (let i = toolPanels.length - 1; i >= 0; i--) ui.body.insertBefore(toolPanels[i], ui.body.firstChild);
+  for (let i = keep.length - 1; i >= 0; i--) ui.body.insertBefore(keep[i], ui.body.firstChild);
   main.scrollTop = main.scrollHeight;
 }
 function parseToolArgs(call) {
@@ -622,7 +627,11 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'exec', description:'Execute a short command inside the isolated Android app sandbox using /system/bin/sh. This is not Windows or PowerShell and has no access outside the app sandbox. timeout is limited to 30 seconds.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds (1-30)'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'mail', description:'在 Android 设备上运行内嵌的 Python 邮件工具（Gmail 或 163），通过 SMTP/IMAP 收发、搜索、读取邮件。args.argv 是命令行参数数组，与桌面 gmail_tool.py / mail163_tool.py 用法一致，例如 gmail 的 ["inbox","5"] 或 ["send","收件人","主题","正文"]；163 的 ["list","-n","10"] 或 ["send","--to","x@163.com","--subject","主题","--body","正文"]。首次使用需传 email 与 password（Gmail 用应用专用密码，163 用授权码），会写入 App 私有配置；之后可省略。用户要求发邮件、查邮件、搜索邮件、回复邮件时必须调用本工具，不要只写操作说明。', parameters:{type:'object', required:['provider','argv'], properties:{provider:{type:'string', enum:['gmail','163'], description:'邮箱服务商：gmail 或 163。'}, argv:{type:'array', items:{type:'string'}, description:'命令行参数数组，见工具描述中的示例。'}, email:{type:'string', description:'邮箱地址，首次或换账号时提供。'}, password:{type:'string', description:'Gmail 应用专用密码 / 163 授权码，首次或换账号时提供。'}, timeout:{type:'number', description:'超时秒数 1-60，默认 30。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'crypto', description:'在 Android 设备上用系统 javax.crypto 处理 CryptoJS/OpenSSL 共享密钥密文（U2FsdGVkX1...），AES-256-CBC + MD5 EVP_BytesToKey，与桌面 crypto_secret.py 完全兼容，零新增依赖。action=probe 探测环境；action=decrypt 传入 cipher 与 key 解密；action=encrypt 传入 text 与 key 加密；action=python_probe 验证 Chaquopy Java 桥。用户要求解密后使用、加密后返回，或提到 U2FsdGVkX1/共享密钥/CryptoJS 时必须调用本工具。', parameters:{type:'object', required:['action'], properties:{action:{type:'string', enum:['probe','decrypt','encrypt','python_probe'], description:'操作类型。'}, cipher:{type:'string', description:'Base64 密文，以 U2FsdGVkX1 开头；decrypt 时必填。'}, text:{type:'string', description:'待加密明文；encrypt 时必填。'}, key:{type:'string', description:'共享密钥口令；encrypt/decrypt 时必填。'}}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'run_python', description:'在 Android 设备内嵌的 CPython 3.13 中执行一段短 Python 代码。仅标准库可用，无第三方包；输出最多 20000 字符。用于临时计算、文本/JSON 处理、验证 Python 环境。需要操作邮件请用 mail 工具。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'要执行的 Python 代码。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'run_python', description:'在 Android 设备内嵌的 CPython 3.13 中执行一段短 Python 代码。标准库 + matplotlib 3.8.4 / numpy 1.26.2 可用（需要 python_enabled 开关）；输出最多 20000 字符。用于临时计算、文本/JSON 处理、验证 Python 环境。如果代码里用 matplotlib 画图，图像会自动显示在回答气泡的画板里。需要操作邮件请用 mail 工具。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'要执行的 Python 代码。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'plot', description:'在 Android 设备内嵌 CPython 3.13 中用 matplotlib 3.8.4 绘图，并把 PNG 直接渲染到回答气泡的画板上（Agg 后端，无需 plt.show()）。用户要求画图、绘图、可视化、画图表、plot 时必须调用本工具，不要只把 matplotlib 代码写进 run_python 或回答里。code 中可直接用 plt（已 import）。默认字体无中文，中文标题会显示为方块。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'matplotlib 绘图代码，可直接使用 plt，例如 plt.plot([1,2,3]); plt.title("x")。'}, title:{type:'string', description:'画板标题，可选。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'get_location', description:'获取 Android 设备当前 GPS/网络定位（经纬度、精度、海拔、速度、时间）。用户询问“我在哪”“当前位置”“定位”“坐标”或需要基于位置的回答时必须调用本工具。需要 App 启动时授予定位权限且系统定位服务已开启。', parameters:{type:'object', properties:{maxWaitMs:{type:'number', description:'等待新鲜定位的最长毫秒数，默认 4000，范围 0-15000；0 表示只用缓存。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'list_media', description:'列出 Android 公共存储中的媒体文件（通过 MediaStore，无需绝对路径）。用户要找照片、视频、音乐、下载文件时调用，返回 id/name/mime/size/relativePath/uri；后续用 read_media 按 uri 或 id 读取。需要 App 启动时授予相应媒体权限。', parameters:{type:'object', required:['kind'], properties:{kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型：image/视频 video/音频 audio/下载与文档 download/file。'}, limit:{type:'number', description:'返回条数 1-100，默认 20。'}, nameContains:{type:'string', description:'可选文件名关键字过滤。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'read_media', description:'读取 Android 公共存储的媒体文件内容。文本类返回文本；图片在 asDataUri=true 时返回 data:image/jpeg;base64 并在回答气泡显示；二进制媒体会给出明确提示。先用 list_media 拿到 uri 或 id。', parameters:{type:'object', properties:{uri:{type:'string', description:'list_media 返回的 content:// uri。'}, kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型，配合 id 使用。'}, id:{type:'number', description:'list_media 返回的媒体 id（与 uri 二选一）。'}, asDataUri:{type:'boolean', description:'图片设为 true 返回可显示的 data URI，默认 false。'}, maxEdge:{type:'number', description:'图片缩放最大边长 256-2048，默认 1024。'}, maxChars:{type:'number', description:'文本最多返回字符数 500-200000，默认 20000。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'python_probe', description:'检查 Android 设备上内嵌 CPython 的 ssl/socket/imaplib/smtplib/email 等模块是否可用，用于邮件工具排障。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'web_search', description:'Android 上可用的联网搜索工具，由应用并行查询 Bing、DuckDuckGo、百度并合并结果。用户要求搜索网页/最新信息时必须调用本工具，不要声称 Android 没有搜索工具。只有用户提供明确 URL 并要求读取时才使用 webfetch。返回结果字段包括 title、url、snippet。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'搜索查询。'}, count:{type:'number', description:'返回结果数 1-10，默认 5。'}, provider:{type:'string', description:'可省略；Android 会自动并行查询可用引擎。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
@@ -729,6 +738,79 @@ function finishToolPanels(panels, results) {
     panel.title.textContent = `🧰 工具调用 · ${panel.name} · 已完成`;
     panel.output.textContent = String(results?.[i] ?? '').slice(0, 4000);
   });
+  main.scrollTop = main.scrollHeight;
+}
+
+// ---------- 绘图书板 (matplotlib / read_media 图片) ----------
+// 工具结果里可能夹带 __NL_PLOT__<dataURI> 标记或 {"__nl_plot":true,...} 信封。
+// 把图像提取出来渲染到回答气泡的画板，同时返回"给 LLM 看的干净结果"——base64 绝不进上下文。
+function extractPlots(rawResult) {
+  const text = String(rawResult ?? '');
+  let clean = text;
+  const plots = [];
+  // 1) plot 工具: JSON 信封
+  try {
+    const obj = JSON.parse(text);
+    if (obj && obj.__nl_plot === true) {
+      if (obj.ok === true && obj.image) {
+        plots.push({ image: obj.image, title: obj.title || 'matplotlib 绘图',
+                     meta: `${obj.bytes || 0} 字节 PNG · ${obj.figures || 1} 张图` });
+        const notes = [obj.stdout ? String(obj.stdout).slice(0, 400) : '', `图像已生成并在回答气泡画板中显示（${obj.bytes || 0} 字节）。`].filter(Boolean);
+        clean = notes.join('\n');
+      } else {
+        clean = '[tool_error] ' + (obj.error || '绘图失败');
+      }
+      return { clean, plots };
+    }
+  } catch (_) { /* 不是 JSON，继续按标记文本处理 */ }
+  // 2) run_python: 行内 __NL_PLOT__ 标记（可能多行）
+  const re = /__NL_PLOT__(data:image\/[a-zA-Z0-9+;,/=\-]+)/g;
+  let m;
+  while ((m = re.exec(text)) !== null) plots.push({ image: m[1], title: 'Python 绘图', meta: 'matplotlib · run_python' });
+  if (plots.length) {
+    clean = text.replace(re, '[图像已生成并在回答气泡画板中显示]').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  // 3) read_media asDataUri: 整段就是一个 data URI
+  if (!plots.length && /^data:image\/[a-zA-Z0-9+;,/=\-]+$/.test(text.trim())) {
+    plots.push({ image: text.trim(), title: '公共媒体图片', meta: 'read_media · MediaStore' });
+    clean = '[图片已在回答气泡画板中显示]';
+  }
+  return { clean, plots };
+}
+
+function appendPlotBoard(ui, plot) {
+  const board = document.createElement('div');
+  board.className = 'plot-board';
+  const title = document.createElement('div');
+  title.className = 'plot-board-title';
+  const label = document.createElement('span');
+  label.textContent = '📊 ' + (plot.title || '绘图画板');
+  title.appendChild(label);
+  const save = document.createElement('button');
+  save.className = 'plot-save';
+  save.textContent = '下载 PNG';
+  save.title = '保存图片到本地';
+  save.onclick = () => {
+    try {
+      const a = document.createElement('a');
+      a.href = plot.image; a.download = (plot.title || 'plot').replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.png';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { console.warn('plot download failed', e); }
+  };
+  title.appendChild(save);
+  board.appendChild(title);
+  const img = document.createElement('img');
+  img.src = plot.image;
+  img.alt = plot.title || '绘图输出';
+  img.loading = 'eager';
+  board.appendChild(img);
+  if (plot.meta) {
+    const meta = document.createElement('div');
+    meta.className = 'plot-meta';
+    meta.textContent = plot.meta;
+    board.appendChild(meta);
+  }
+  ui.body.appendChild(board);
   main.scrollTop = main.scrollHeight;
 }
 
@@ -1068,7 +1150,11 @@ async function sendMessage() {
       const pendingToolPanels = appendToolPanels(ui, calls, null, true);
       // 工具执行期间没有模型 SSE 数据，不应占用推理流的 90 秒无数据计时。
       clearTimeout(stallTimer);
-      const toolResults = await Promise.all(calls.map(runToolCall));
+      const rawResults = await Promise.all(calls.map(runToolCall));
+      // 提取绘图结果: 图像渲染到回答气泡的画板, base64 不回填给 LLM(省 context)。
+      const extracted = rawResults.map(extractPlots);
+      const toolResults = extracted.map(e => e.clean);
+      extracted.forEach(e => (e.plots || []).forEach(p => appendPlotBoard(ui, p)));
       finishToolPanels(pendingToolPanels, toolResults);
       armStall();
       for (let i = 0; i < calls.length; i++) {
