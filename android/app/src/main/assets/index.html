@@ -487,11 +487,23 @@ function appendAnswerSummary(ui, answer) {
 }
 
 // ---------- 发送 ----------
-function setBusy(b) {
-  $('send').style.display = b ? 'none' : ''; $('stop').style.display = b ? '' : 'none';
+// 忙碌三态：
+//   setBusy(false)        —— 空闲，显示"发送"
+//   setBusy(true, false)  —— 已发起请求但 LLM 尚未确认可用：发送键隐藏，停止键显示但禁用(文案"连接中…")
+//   setBusy(true, true)   —— LLM 已确认可用：停止键启用(文案"停止")
+// 目的：Android 端发送后会先跑一次 probe(带 reset_context_after)；若此时 abort，会被判为 AbortError
+// 触发 /recover 重启推理进程并重新加载模型 —— 表现为"发图后立刻点停止就失去连接"。故 probe 成功前禁止停止。
+function setBusy(b, stopReady = true) {
+  $('send').style.display = b ? 'none' : '';
+  $('stop').style.display = b ? '' : 'none';
+  $('stop').disabled = !!b && !stopReady;
+  $('stop').textContent = b && !stopReady ? '连接中…' : '停止';
+  $('stop').title = b && !stopReady ? '正在确认 LLM 可用，请稍候…' : '';
   $('input').disabled = b;
   if (!b) updateSendEnabled();
 }
+// probe 是否已确认 LLM 可用；未就绪时 stop 点击直接忽略。
+let stopReady = false;
 // ---------- 上下文预算 ----------
 // L = 模型上下文窗口(nctx)。每次发给 LLM 的 token 总数(系统提示词 + 长期记忆 + 历史 + 本轮输入)必须 < L。
 // 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
@@ -951,7 +963,9 @@ async function sendMessage() {
   let ui = null;
   let probeNote = null;
   let probing = nativeAndroid;
-  controller = new AbortController(); setBusy(true);
+  controller = new AbortController();
+  stopReady = !nativeAndroid;   // Android 需等 probe 成功；桌面无 probe，立即可停止
+  setBusy(true, stopReady);
   stalled = false;
   const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, requestStallMs); };
   armStall();
@@ -1007,6 +1021,9 @@ async function sendMessage() {
       probeNote.body.textContent = '收到';
       console.info('收到');
       probing = false;
+      // LLM 已确认可用：此时才允许点"停止"。在此之前点停止会被当成 AbortError
+      // 触发 /recover 重启推理进程 —— 这正是"发图后立刻停止就失联"的根因。
+      stopReady = true; setBusy(true, true);
     }
     ui = addMsg('assistant', {});
     showThinking(ui);
@@ -1278,7 +1295,7 @@ async function sendMessage() {
         : '正在结束本轮推理并重启隔离推理进程…';
       await recoverAndroidEngine(ui);
     }
-  } finally { if (session === chatSession) { clearTimeout(stallTimer); setBusy(false); controller = null; } }
+  } finally { if (session === chatSession) { clearTimeout(stallTimer); stopReady = false; setBusy(false); controller = null; } }
 }
 
 // ---------- 保存到 SQLite(serve.ps1 的 /api/chat/save 写入 data\chats.db) ----------
@@ -1315,7 +1332,7 @@ function newChat() {
 }
 $('newChat').onclick = newChat;
 $('send').onclick = send;
-$('stop').onclick = () => controller?.abort();
+$('stop').onclick = () => { if (stopReady && !$('stop').disabled) controller?.abort(); };
 let lastKeyboardRequestAt = 0;
 function ensureAndroidKeyboard() {
   if (!nativeAndroid || document.activeElement !== $('input')) return;
