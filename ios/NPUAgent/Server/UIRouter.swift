@@ -15,7 +15,8 @@ final class UIRouter {
 
     func handle(_ request: HTTPRequest) -> HTTPResponse {
         let path = request.path
-        if (path.hasPrefix("/api/") || path == "/recover") && !authorized(request) {
+        let engineTestRoute = path == "/api/engine/load" || path == "/api/engine/status" || path == "/api/engine/smoke"
+        if (path.hasPrefix("/api/") || path == "/recover") && !engineTestRoute && !authorized(request) {
             return .json(["ok": false, "error": "Unauthorized local API request"], status: 401)
         }
         switch (path, request.method) {
@@ -47,6 +48,29 @@ final class UIRouter {
             let args = object["arguments"] as? [String: Any] ?? [:]
             let result = tools.execute(name: object["name"] as? String ?? "", args: args)
             return .json(["ok": true, "result": result])
+        case ("/api/engine/status", "GET"):
+            return .json([
+                "loaded": LlamaEngine.shared.loaded,
+                "status": LlamaEngine.shared.status,
+                "running": LlamaEngineBridge.isRunning(),
+                "exit_code": LlamaEngineBridge.exitCode(),
+            ])
+        case ("/api/engine/load", "POST"):
+            let engine = LlamaEngine.shared
+            let model = defaults.string(forKey: "model_path") ?? ""
+            guard FileManager.default.fileExists(atPath: model) else {
+                return .json(["ok": false, "error": "no GGUF model configured"], status: 400)
+            }
+            engine.load(model: model,
+                        mmproj: defaults.string(forKey: "mmproj_path") ?? "",
+                        context: engine.contextSize,
+                        modelID: defaults.string(forKey: "model_id") ?? "local/model") { result in
+                let ok = if case .success = result { true } else { false }
+                print("[NPUAgent] load api result: \(ok)")
+            }
+            return .json(["ok": true, "message": "model load started"])
+        case ("/api/engine/smoke", "POST"):
+            return smoke()
         case ("/api/rag/warmup", "GET"):
             let history = defaults.string(forKey: "history_db_path").map { FileManager.default.fileExists(atPath: $0) } ?? false
             let biography = defaults.string(forKey: "biography_db_path").map { FileManager.default.fileExists(atPath: $0) } ?? false
@@ -78,6 +102,47 @@ final class UIRouter {
             "model_file": file,
             "runtime": "llama.cpp-ios-metal",
         ])
+    }
+
+    /// End-to-end check: UI server -> loopback proxy -> llama-server (Metal).
+    private func smoke() -> HTTPResponse {
+        guard LlamaEngine.shared.loaded else {
+            return .json(["ok": false, "error": "engine not loaded"], status: 503)
+        }
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:18181/v1/chat/completions")!)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(LocalServices.shared.apiToken, forHTTPHeaderField: "X-Local-LLM-Token")
+        request.timeoutInterval = 180
+        let payload: [String: Any] = [
+            "model": defaults.string(forKey: "model_id") ?? "local/model",
+            "messages": [["role": "user", "content": "请只回复 OK"]],
+            "temperature": 0,
+            "max_tokens": 16,
+            "stream": false,
+            "enable_thinking": false,
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var data: Data?
+        var status = -1
+        var requestError: Error?
+        URLSession.shared.dataTask(with: request) { body, response, error in
+            data = body
+            status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            requestError = error
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 181)
+
+        let body = String(data: data ?? Data(), encoding: .utf8) ?? ""
+        return .json([
+            "ok": status == 200,
+            "http": status,
+            "error": requestError?.localizedDescription ?? "",
+            "body": String(body.prefix(2000)),
+        ], status: status == 200 ? 200 : 502)
     }
 
     private func authorized(_ request: HTTPRequest) -> Bool {

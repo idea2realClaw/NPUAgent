@@ -29,13 +29,13 @@ final class WebViewModel: ObservableObject {
         refreshModelInfo()
     }
 
-    /// Pick up a GGUF placed directly into the app's Documents/models tree
+    /// Pick up GGUF files placed directly into the app's Documents/models tree
     /// (e.g. copied over USB with devicectl), so the user does not need to
-    /// re-import a multi-gigabyte model through the file picker.
+    /// re-import multi-gigabyte files through the file picker.
     private func adoptPreinstalledModelIfNeeded() {
         let fm = FileManager.default
-        if let path = defaults.string(forKey: "model_path"),
-           !path.isEmpty, fm.fileExists(atPath: path) { return }
+        var configChanged = false
+
         let candidates = (try? fm.contentsOfDirectory(at: AppPaths.models,
                                                       includingPropertiesForKeys: nil)) ?? []
         let nested = candidates.flatMap { url -> [URL] in
@@ -43,12 +43,31 @@ final class WebViewModel: ObservableObject {
                   let children = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { return [] }
             return children
         }
-        guard let model = (candidates + nested).first(where: {
-            $0.isFileURL && $0.pathExtension.lowercased() == "gguf"
-        }) else { return }
-        defaults.set(model.path, forKey: "model_path")
-        defaults.set(AppPaths.modelID(for: model.lastPathComponent), forKey: "model_id")
-        defaults.removeObject(forKey: "mmproj_path")
+        let all = candidates + nested
+
+        var modelURL: URL?
+        if let path = defaults.string(forKey: "model_path"),
+           !path.isEmpty, fm.fileExists(atPath: path) {
+            modelURL = URL(fileURLWithPath: path)
+        } else {
+            modelURL = all.first { $0.pathExtension.lowercased() == "gguf" && !$0.lastPathComponent.lowercased().contains("mmproj") }
+            if let modelURL {
+                defaults.set(modelURL.path, forKey: "model_path")
+                defaults.set(AppPaths.modelID(for: modelURL.lastPathComponent), forKey: "model_id")
+                configChanged = true
+            }
+        }
+
+        guard let model = modelURL else { return }
+        let siblingDir = model.deletingLastPathComponent()
+        let siblings = (try? fm.contentsOfDirectory(at: siblingDir, includingPropertiesForKeys: nil)) ?? []
+        if let mmproj = siblings.first(where: {
+            $0.pathExtension.lowercased() == "gguf" && $0.lastPathComponent.lowercased().contains("mmproj")
+        }), defaults.string(forKey: "mmproj_path") != mmproj.path {
+            defaults.set(mmproj.path, forKey: "mmproj_path")
+            configChanged = true
+        }
+        if configChanged { defaults.set(false, forKey: "engine_loaded") }
     }
 
     var modelInfo: String {

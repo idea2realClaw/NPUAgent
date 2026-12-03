@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Darwin
 
 /// Loads and owns the in-process llama-server. iOS cannot fork a persistent
 /// engine process like Android's `:llm` service, so the native server runs on a
@@ -23,6 +24,14 @@ final class LlamaEngine: ObservableObject {
     private let enginePort = 18_182
     private var lastLoad: LoadArgs?
 
+    /// llama-server writes diagnostics to stdout/stderr; persist them in the
+    /// app container so GPU-load failures can be inspected after the fact.
+    private static let logRedirect: Void = {
+        let path = AppPaths.documents.appendingPathComponent("llama-engine.log").path
+        _ = freopen(path, "a", stdout)
+        _ = freopen(path, "a", stderr)
+    }()
+
     init() {
         if defaults.bool(forKey: "engine_loaded"),
            let model = defaults.string(forKey: "engine_model_path"), !model.isEmpty {
@@ -45,6 +54,8 @@ final class LlamaEngine: ObservableObject {
     func load(model: String, mmproj: String, context: Int, modelID: String,
               completion: @escaping (Result<Void, NSError>) -> Void) {
         workQueue.async {
+            _ = Self.logRedirect
+            print("[NPUAgent] load model=\(model) mmproj=\(mmproj) ctx=\(context) id=\(modelID)")
             self.stopInternal()
             let args = LoadArgs(model: model, mmproj: mmproj, context: context, modelID: modelID)
             guard LlamaEngineBridge.start(withModel: model, mmproj: mmproj, contextSize: context,
@@ -55,9 +66,20 @@ final class LlamaEngine: ObservableObject {
             let deadline = Date().addingTimeInterval(15 * 60)
             var lastReport = -1
             while Date() < deadline {
+                if !LlamaEngineBridge.isRunning() {
+                    let code = LlamaEngineBridge.exitCode()
+                    print("[NPUAgent] engine exited early, code=\(code)")
+                    self.stopInternal()
+                    DispatchQueue.main.async {
+                        completion(.failure(NSError(domain: "LlamaEngine", code: 3,
+                            userInfo: [NSLocalizedDescriptionKey: "推理引擎提前退出（代码 \(code)），请查看 llama-engine.log"])))
+                    }
+                    return
+                }
                 if self.healthCode() == 200 {
                     self.lastLoad = args
                     self.persist(args)
+                    print("[NPUAgent] engine ready")
                     DispatchQueue.main.async {
                         self.loaded = true
                         self.progress = 100
