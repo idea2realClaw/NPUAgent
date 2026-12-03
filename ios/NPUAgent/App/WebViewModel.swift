@@ -25,7 +25,30 @@ final class WebViewModel: ObservableObject {
     init() {
         token = LocalServices.shared.apiToken
         LocalServices.shared.start()
+        adoptPreinstalledModelIfNeeded()
         refreshModelInfo()
+    }
+
+    /// Pick up a GGUF placed directly into the app's Documents/models tree
+    /// (e.g. copied over USB with devicectl), so the user does not need to
+    /// re-import a multi-gigabyte model through the file picker.
+    private func adoptPreinstalledModelIfNeeded() {
+        let fm = FileManager.default
+        if let path = defaults.string(forKey: "model_path"),
+           !path.isEmpty, fm.fileExists(atPath: path) { return }
+        let candidates = (try? fm.contentsOfDirectory(at: AppPaths.models,
+                                                      includingPropertiesForKeys: nil)) ?? []
+        let nested = candidates.flatMap { url -> [URL] in
+            guard url.hasDirectoryPath,
+                  let children = try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil) else { return [] }
+            return children
+        }
+        guard let model = (candidates + nested).first(where: {
+            $0.isFileURL && $0.pathExtension.lowercased() == "gguf"
+        }) else { return }
+        defaults.set(model.path, forKey: "model_path")
+        defaults.set(AppPaths.modelID(for: model.lastPathComponent), forKey: "model_id")
+        defaults.removeObject(forKey: "mmproj_path")
     }
 
     var modelInfo: String {
