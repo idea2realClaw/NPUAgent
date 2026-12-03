@@ -1,0 +1,48 @@
+name: NPUAgent
+options:
+  deploymentTarget:
+    iOS: 16.4
+  bundleIdPrefix: com.idea2realSoft
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+configFiles:
+  Debug: Config/iOS.xcconfig
+  Release: Config/iOS.xcconfig
+
+targets:
+  NPUAgent:
+    type: application
+    platform: iOS
+    bundleId: com.idea2realSoft.NPUAgent
+    deploymentTarget: 16.4
+    infoPlist:
+      path: NPUAgent/Supporting/Info.plist
+    sources:
+      - path: NPUAgent
+        excludes:
+          - NPUAgent/Resources
+          - NPUAgent/Supporting/Info.plist
+    resources:
+      - path: NPUAgent/Resources/index.html
+      - path: NPUAgent/Resources/skills/history24-search.md
+      - path: NPUAgent/Resources/skills/Biographies-search.md
+      - path: NPUAgent/Resources/skills/create-skill.md
+      - path: NPUAgent/Resources/memory/Soul.md
+      - path: NPUAgent/Resources/memory/memory.md
+    headers:
+      - path: NPUAgent/Engine/LlamaEngineBridge.h
+        public: true
+    settings:
+      PRODUCT_NAME: NPUAgent
+      PRODUCT_BUNDLE_IDENTIFIER: com.idea2realSoft.NPUAgent
+      SWIFT_OBJC_BRIDGING_HEADER: NPUAgent/Supporting/NPUAgent-Bridging-Header.h
+      SWIFT_VERSION: "5.0"
+      CLANG_ENABLE_MODULES: YES
+      CLANG_CXX_LANGUAGE_STANDARD: c++17
+      CLANG_CXX_LIBRARY: libc++
+      CODE_SIGNING_ALLOWED: NO
+      CODE_SIGNING_REQUIRED: NO
+      ALWAYS_SEARCH_USER_PATHS: NO
+      TARGETED_DEVICE_FAMILY: "1,2"
+      SUPPORTED_PLATFORMS: iphoneos iphonesimulator

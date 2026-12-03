@@ -217,3 +217,11 @@ data/
 Memory/Soul.md
 Memory/memory.md
 Memory/worklog/
+
+# iOS build artifacts and Xcode user data
+ios/build/
+ios/DerivedData/
+ios/NPUAgent.xcodeproj/project.xcworkspace/xcuserdata/
+ios/NPUAgent.xcodeproj/xcuserdata/
+
+.DS_Store

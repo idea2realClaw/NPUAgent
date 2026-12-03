@@ -1,0 +1,485 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		02BF3572F8FE84C8AE718141 /* LocalServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 550BEA10F8BA69413D11C660 /* LocalServices.swift */; };
+		0556A959B47CDC1B04DF792E /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C97BF252201B6DF251703DEA /* MemoryStore.swift */; };
+		1064DA88BE3D9B681B9E820E /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8F10222CC73160A2CD058FC /* ContentView.swift */; };
+		218569287048C964341FAD00 /* Biographies-search.md in Resources */ = {isa = PBXBuildFile; fileRef = 4254BA59A082F28BBE1DB15C /* Biographies-search.md */; };
+		27C616F87C495DD4A43D79AF /* create-skill.md in Resources */ = {isa = PBXBuildFile; fileRef = 0920992840A3EA38562996B6 /* create-skill.md */; };
+		38637FD892EC96FCAFAAB340 /* index.html in Resources */ = {isa = PBXBuildFile; fileRef = 33D2CF770C8F5ED6CA54A1C9 /* index.html */; };
+		3FB94B8F8F2A10302753DF6E /* WebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4AFEA642DD6CA5BF52777D4 /* WebView.swift */; };
+		40C20B9BDD1A0A7CB8FF7710 /* LocalTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1B37B4E346B426CE1AD6F4 /* LocalTools.swift */; };
+		4FD2CCFA77415C2A8311E1E5 /* LocalProxyServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD799972ADD56B8FC2593057 /* LocalProxyServer.swift */; };
+		5490FF29987C7749548B5480 /* NPUAgentApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 434D026CA808803997D960F0 /* NPUAgentApp.swift */; };
+		6AC9283FA1676A7BAF3E90EF /* llama_ios.cpp in Sources */ = {isa = PBXBuildFile; fileRef = A9DC29CD004FF9E0F30A3B91 /* llama_ios.cpp */; };
+		6E194A47030B64004B258692 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 707CE8406690C91E78CFEAD0 /* ChatStore.swift */; };
+		7B9659584CCFA140E9DF843F /* LocalHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB0546984FE3E5390037527D /* LocalHTTPServer.swift */; };
+		93A4E3160A03BB1C0B50699D /* memory.md in Resources */ = {isa = PBXBuildFile; fileRef = FBFC0F0F27A3FE5C6997E6B6 /* memory.md */; };
+		93F7F8D634451FDA605E0C7C /* SkillStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5711E7F44018EC32E804443 /* SkillStore.swift */; };
+		A19ADF65A19A3F02049910C1 /* Soul.md in Resources */ = {isa = PBXBuildFile; fileRef = 607AF7068876B06157131583 /* Soul.md */; };
+		A25810AD9990AFE1B43553C0 /* AppPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D0EFBC6C0A244C594DDD079 /* AppPaths.swift */; };
+		BBE29A0C86B89C18359CFC79 /* LlamaEngineBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = D9D52678CE5033E7C6776451 /* LlamaEngineBridge.mm */; };
+		C58BDA7A041DB1CF4B0B4B5B /* history24-search.md in Resources */ = {isa = PBXBuildFile; fileRef = E1A1E83209C21A343FC35C9C /* history24-search.md */; };
+		D4004EA896D45D003AA9CEAC /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5E029780ED76C64514E0A04 /* LlamaEngine.swift */; };
+		DD5264E2C3E02D4B15FB5C35 /* UIRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0514E6FD3CA1D9B37B44DF59 /* UIRouter.swift */; };
+		E7BF82646BE1B074D78BA6CA /* WebViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = E85A8947A1E5CF0CF6FA2781 /* WebViewModel.swift */; };
+		F31C0AC7D19309BAC558D3BA /* Importer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F5DD9C3CD41D39D08D0AAC0 /* Importer.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		0514E6FD3CA1D9B37B44DF59 /* UIRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIRouter.swift; sourceTree = "<group>"; };
+		0920992840A3EA38562996B6 /* create-skill.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "create-skill.md"; sourceTree = "<group>"; };
+		33D2CF770C8F5ED6CA54A1C9 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
+		4254BA59A082F28BBE1DB15C /* Biographies-search.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "Biographies-search.md"; sourceTree = "<group>"; };
+		434D026CA808803997D960F0 /* NPUAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NPUAgentApp.swift; sourceTree = "<group>"; };
+		49DB5CDC31B6A42EED8E3B56 /* NPUAgent.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = NPUAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4CA0CA45FC7B4D03A69EDB81 /* iOS.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = iOS.xcconfig; sourceTree = "<group>"; };
+		550BEA10F8BA69413D11C660 /* LocalServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServices.swift; sourceTree = "<group>"; };
+		607AF7068876B06157131583 /* Soul.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Soul.md; sourceTree = "<group>"; };
+		66A2E34D9C8898F93636AEB5 /* NPUAgent-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NPUAgent-Bridging-Header.h"; sourceTree = "<group>"; };
+		707CE8406690C91E78CFEAD0 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		874CF04FEB571DB98A6483F3 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		8F5DD9C3CD41D39D08D0AAC0 /* Importer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Importer.swift; sourceTree = "<group>"; };
+		9ADCC58607B8E6A5E7E41FD0 /* LlamaEngineBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LlamaEngineBridge.h; sourceTree = "<group>"; };
+		9D0EFBC6C0A244C594DDD079 /* AppPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPaths.swift; sourceTree = "<group>"; };
+		A5E029780ED76C64514E0A04 /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		A9DC29CD004FF9E0F30A3B91 /* llama_ios.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = llama_ios.cpp; sourceTree = "<group>"; };
+		AB0546984FE3E5390037527D /* LocalHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHTTPServer.swift; sourceTree = "<group>"; };
+		B4AFEA642DD6CA5BF52777D4 /* WebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebView.swift; sourceTree = "<group>"; };
+		B8F10222CC73160A2CD058FC /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BD799972ADD56B8FC2593057 /* LocalProxyServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalProxyServer.swift; sourceTree = "<group>"; };
+		C97BF252201B6DF251703DEA /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
+		D9D52678CE5033E7C6776451 /* LlamaEngineBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = LlamaEngineBridge.mm; sourceTree = "<group>"; };
+		E1A1E83209C21A343FC35C9C /* history24-search.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "history24-search.md"; sourceTree = "<group>"; };
+		E85A8947A1E5CF0CF6FA2781 /* WebViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewModel.swift; sourceTree = "<group>"; };
+		F5711E7F44018EC32E804443 /* SkillStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillStore.swift; sourceTree = "<group>"; };
+		FBFC0F0F27A3FE5C6997E6B6 /* memory.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = memory.md; sourceTree = "<group>"; };
+		FC1B37B4E346B426CE1AD6F4 /* LocalTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTools.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		0CAF7CD004AC03A3032341CD /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				1488FC87D67CB5BE922FC999 /* memory */,
+				F34633916565E1866C60AE75 /* skills */,
+				33D2CF770C8F5ED6CA54A1C9 /* index.html */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		1488FC87D67CB5BE922FC999 /* memory */ = {
+			isa = PBXGroup;
+			children = (
+				FBFC0F0F27A3FE5C6997E6B6 /* memory.md */,
+				607AF7068876B06157131583 /* Soul.md */,
+			);
+			path = memory;
+			sourceTree = "<group>";
+		};
+		28230C902BBF0D89F41AB692 /* Server */ = {
+			isa = PBXGroup;
+			children = (
+				AB0546984FE3E5390037527D /* LocalHTTPServer.swift */,
+				BD799972ADD56B8FC2593057 /* LocalProxyServer.swift */,
+				550BEA10F8BA69413D11C660 /* LocalServices.swift */,
+				0514E6FD3CA1D9B37B44DF59 /* UIRouter.swift */,
+			);
+			path = Server;
+			sourceTree = "<group>";
+		};
+		3ED8E27EC804F7054EDBEDFA /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				4CA0CA45FC7B4D03A69EDB81 /* iOS.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		7689A9E740FBBBE3B2EC7CD6 /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				A9DC29CD004FF9E0F30A3B91 /* llama_ios.cpp */,
+				A5E029780ED76C64514E0A04 /* LlamaEngine.swift */,
+				9ADCC58607B8E6A5E7E41FD0 /* LlamaEngineBridge.h */,
+				D9D52678CE5033E7C6776451 /* LlamaEngineBridge.mm */,
+			);
+			path = Engine;
+			sourceTree = "<group>";
+		};
+		A6C74B1229173D9A16C584DD /* App */ = {
+			isa = PBXGroup;
+			children = (
+				B8F10222CC73160A2CD058FC /* ContentView.swift */,
+				8F5DD9C3CD41D39D08D0AAC0 /* Importer.swift */,
+				434D026CA808803997D960F0 /* NPUAgentApp.swift */,
+				B4AFEA642DD6CA5BF52777D4 /* WebView.swift */,
+				E85A8947A1E5CF0CF6FA2781 /* WebViewModel.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		B3B24971FCB24201C052DB89 /* NPUAgent */ = {
+			isa = PBXGroup;
+			children = (
+				A6C74B1229173D9A16C584DD /* App */,
+				7689A9E740FBBBE3B2EC7CD6 /* Engine */,
+				0CAF7CD004AC03A3032341CD /* Resources */,
+				28230C902BBF0D89F41AB692 /* Server */,
+				FC44CFC08FBEB1F37D8CBE13 /* Storage */,
+				C82BF0702A07F3965C3D4100 /* Supporting */,
+				C4E754DD64C14E4B7B5F111C /* Tools */,
+			);
+			path = NPUAgent;
+			sourceTree = "<group>";
+		};
+		C4E754DD64C14E4B7B5F111C /* Tools */ = {
+			isa = PBXGroup;
+			children = (
+				FC1B37B4E346B426CE1AD6F4 /* LocalTools.swift */,
+			);
+			path = Tools;
+			sourceTree = "<group>";
+		};
+		C82BF0702A07F3965C3D4100 /* Supporting */ = {
+			isa = PBXGroup;
+			children = (
+				874CF04FEB571DB98A6483F3 /* Info.plist */,
+				66A2E34D9C8898F93636AEB5 /* NPUAgent-Bridging-Header.h */,
+			);
+			path = Supporting;
+			sourceTree = "<group>";
+		};
+		DDB1B8BEAA9F41A6A38CFC78 = {
+			isa = PBXGroup;
+			children = (
+				3ED8E27EC804F7054EDBEDFA /* Config */,
+				B3B24971FCB24201C052DB89 /* NPUAgent */,
+				F741C910CB5241FE7471EE80 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		F34633916565E1866C60AE75 /* skills */ = {
+			isa = PBXGroup;
+			children = (
+				4254BA59A082F28BBE1DB15C /* Biographies-search.md */,
+				0920992840A3EA38562996B6 /* create-skill.md */,
+				E1A1E83209C21A343FC35C9C /* history24-search.md */,
+			);
+			path = skills;
+			sourceTree = "<group>";
+		};
+		F741C910CB5241FE7471EE80 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				49DB5CDC31B6A42EED8E3B56 /* NPUAgent.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		FC44CFC08FBEB1F37D8CBE13 /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				9D0EFBC6C0A244C594DDD079 /* AppPaths.swift */,
+				707CE8406690C91E78CFEAD0 /* ChatStore.swift */,
+				C97BF252201B6DF251703DEA /* MemoryStore.swift */,
+				F5711E7F44018EC32E804443 /* SkillStore.swift */,
+			);
+			path = Storage;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7F008732A11C6DE49CFA0699 /* NPUAgent */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 488DF7269FDBFF31F0875908 /* Build configuration list for PBXNativeTarget "NPUAgent" */;
+			buildPhases = (
+				A6C3BA2C5F81EBD05DA4B3D4 /* Sources */,
+				C9AA317FEBEB287EA20E6711 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NPUAgent;
+			packageProductDependencies = (
+			);
+			productName = NPUAgent;
+			productReference = 49DB5CDC31B6A42EED8E3B56 /* NPUAgent.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		7A6C3C55E88DD69E4E59DF0E /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 881317AFCBF4D12C0D122F19 /* Build configuration list for PBXProject "NPUAgent" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = DDB1B8BEAA9F41A6A38CFC78;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = F741C910CB5241FE7471EE80 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7F008732A11C6DE49CFA0699 /* NPUAgent */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		C9AA317FEBEB287EA20E6711 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				218569287048C964341FAD00 /* Biographies-search.md in Resources */,
+				A19ADF65A19A3F02049910C1 /* Soul.md in Resources */,
+				27C616F87C495DD4A43D79AF /* create-skill.md in Resources */,
+				C58BDA7A041DB1CF4B0B4B5B /* history24-search.md in Resources */,
+				38637FD892EC96FCAFAAB340 /* index.html in Resources */,
+				93A4E3160A03BB1C0B50699D /* memory.md in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A6C3BA2C5F81EBD05DA4B3D4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A25810AD9990AFE1B43553C0 /* AppPaths.swift in Sources */,
+				6E194A47030B64004B258692 /* ChatStore.swift in Sources */,
+				1064DA88BE3D9B681B9E820E /* ContentView.swift in Sources */,
+				F31C0AC7D19309BAC558D3BA /* Importer.swift in Sources */,
+				D4004EA896D45D003AA9CEAC /* LlamaEngine.swift in Sources */,
+				BBE29A0C86B89C18359CFC79 /* LlamaEngineBridge.mm in Sources */,
+				7B9659584CCFA140E9DF843F /* LocalHTTPServer.swift in Sources */,
+				4FD2CCFA77415C2A8311E1E5 /* LocalProxyServer.swift in Sources */,
+				02BF3572F8FE84C8AE718141 /* LocalServices.swift in Sources */,
+				40C20B9BDD1A0A7CB8FF7710 /* LocalTools.swift in Sources */,
+				0556A959B47CDC1B04DF792E /* MemoryStore.swift in Sources */,
+				5490FF29987C7749548B5480 /* NPUAgentApp.swift in Sources */,
+				93F7F8D634451FDA605E0C7C /* SkillStore.swift in Sources */,
+				DD5264E2C3E02D4B15FB5C35 /* UIRouter.swift in Sources */,
+				3FB94B8F8F2A10302753DF6E /* WebView.swift in Sources */,
+				E7BF82646BE1B074D78BA6CA /* WebViewModel.swift in Sources */,
+				6AC9283FA1676A7BAF3E90EF /* llama_ios.cpp in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		40697125DB26C32A07117F7B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgent;
+				PRODUCT_NAME = NPUAgent;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = "NPUAgent/Supporting/NPUAgent-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		516C31C6A5CD99CFC4B1BE29 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				CODE_SIGNING_REQUIRED = NO;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgent;
+				PRODUCT_NAME = NPUAgent;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_OBJC_BRIDGING_HEADER = "NPUAgent/Supporting/NPUAgent-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		9E1B24697F1FD6172447D131 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 4CA0CA45FC7B4D03A69EDB81 /* iOS.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		CFC7A58C5EA68F4CCE0936A9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 4CA0CA45FC7B4D03A69EDB81 /* iOS.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		488DF7269FDBFF31F0875908 /* Build configuration list for PBXNativeTarget "NPUAgent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				516C31C6A5CD99CFC4B1BE29 /* Debug */,
+				40697125DB26C32A07117F7B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		881317AFCBF4D12C0D122F19 /* Build configuration list for PBXProject "NPUAgent" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9E1B24697F1FD6172447D131 /* Debug */,
+				CFC7A58C5EA68F4CCE0936A9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 7A6C3C55E88DD69E4E59DF0E /* Project object */;
+}

@@ -1,0 +1,141 @@
+import Foundation
+import SwiftUI
+import SQLite3
+import Darwin
+
+@MainActor
+final class WebViewModel: ObservableObject {
+    enum ImportKind: String, CaseIterable {
+        case model, mmproj, historyDB, biographyDB
+    }
+
+    @Published var status: String = "准备本机推理服务…"
+    @Published var availableMemory: String = "--.- GB"
+    @Published var focusMode = false
+    @Published var importing = false
+    @Published var importKind: ImportKind = .model
+    @Published var showingImporter = false
+    @Published var showingError = false
+    @Published var errorMessage = ""
+
+    let token: String
+    private let defaults = UserDefaults.standard
+    private let engine = LlamaEngine.shared
+
+    init() {
+        token = LocalServices.shared.apiToken
+        LocalServices.shared.start()
+        refreshModelInfo()
+    }
+
+    var modelInfo: String {
+        let model = defaults.string(forKey: "model_path").map { (($0 as NSString).lastPathComponent) }
+        let mmproj = defaults.string(forKey: "mmproj_path").map { (($0 as NSString).lastPathComponent) }
+        let main = model.map { "GGUF：\($0)" } ?? "尚未导入 GGUF 模型"
+        return main + (mmproj.map { " · mmproj：\($0)" } ?? " · 未导入视觉投影文件")
+    }
+
+    var contextLabel: String { "上下文 \(engine.contextSize / 1024)K" }
+
+    var loadButtonTitle: String { engine.loaded ? "停止模型" : "加载模型" }
+
+    // MARK: - JS bridge
+
+    func handleBridgeMessage(_ body: [String: Any]) {
+        guard let type = body["type"] as? String else { return }
+        if type == "focus" {
+            focusMode = body["collapsed"] as? Bool ?? false
+        }
+    }
+
+    // MARK: - toolbar actions
+
+    func choose(_ kind: ImportKind) {
+        importKind = kind
+        showingImporter = true
+    }
+
+    func importFile(at url: URL, kind: ImportKind) {
+        guard url.startAccessingSecurityScopedResource() else {
+            presentError("无法访问所选文件，请重试")
+            return
+        }
+        defer { url.stopAccessingSecurityScopedResource() }
+        importing = true
+        status = "正在导入 \(url.lastPathComponent)…"
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let destination = try Importer.copyImportedFile(url, kind: kind)
+                DispatchQueue.main.async {
+                    self.importing = false
+                    self.refreshModelInfo()
+                    self.status = "已导入 \(destination.lastPathComponent)"
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    self.importing = false
+                    self.presentError("导入失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func toggleModel() {
+        if engine.loaded {
+            engine.stop()
+            status = "本机模型已停止"
+        } else {
+            loadModel()
+        }
+    }
+
+    func cycleContext() {
+        let values = [12_288, 16_384, 32_768]
+        let current = engine.contextSize
+        let next = values.first { $0 > current } ?? values[0]
+        engine.contextSize = next
+        status = "上下文已设为 \(next / 1024)K\(engine.loaded ? "，重新加载模型后生效" : "")"
+    }
+
+    func refreshModelInfo() { objectWillChange.send() }
+
+    func refreshMemory() {
+        let bytes = os_proc_available_memory()
+        availableMemory = String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
+    }
+
+    // MARK: - internals
+
+    private func loadModel() {
+        let model = defaults.string(forKey: "model_path") ?? ""
+        guard FileManager.default.fileExists(atPath: model) else {
+            presentError("请先导入 GGUF 主模型")
+            return
+        }
+        status = "加载模型中…"
+        engine.load(model: model,
+                    mmproj: defaults.string(forKey: "mmproj_path") ?? "",
+                    context: engine.contextSize,
+                    modelID: defaults.string(forKey: "model_id") ?? "local/model") { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success:
+                self.status = "模型已就绪 · \(self.engine.contextSize / 1024)K · Metal GPU"
+            case .failure(let error):
+                self.presentError(error.localizedDescription)
+            }
+        }
+    }
+
+    private func presentError(_ message: String) {
+        errorMessage = message
+        showingError = true
+        status = message
+    }
+}
+
+extension FileManager {
+    func removeItemIfExists(_ url: URL) throws {
+        if fileExists(atPath: url.path) { try removeItem(at: url) }
+    }
+}

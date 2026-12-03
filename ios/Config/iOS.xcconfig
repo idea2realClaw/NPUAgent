@@ -1,0 +1,12 @@
+// Shared build settings for both configurations.
+PRODUCT_NAME = NPUAgent
+IPHONEOS_DEPLOYMENT_TARGET = 16.4
+ARCHS = arm64
+ONLY_ACTIVE_ARCH = YES
+
+LIBRARY_SEARCH_PATHS[sdk=iphoneos*] = "$(PROJECT_DIR)/build/llama-libs/iphoneos/lib" $(inherited)
+LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*] = "$(PROJECT_DIR)/build/llama-libs/iphonesimulator/lib" $(inherited)
+
+HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/NPUAgent/Engine" "$(PROJECT_DIR)/../third_party/llama.cpp/include" "$(PROJECT_DIR)/../third_party/llama.cpp/ggml/include" "$(PROJECT_DIR)/../third_party/llama.cpp/common" "$(PROJECT_DIR)/../third_party/llama.cpp/tools/server" "$(PROJECT_DIR)/../third_party/llama.cpp/tools/mtmd" "$(PROJECT_DIR)/../third_party/llama.cpp/vendor" $(inherited)
+
+OTHER_LDFLAGS = $(inherited) -lllama-server-impl -lserver-context -lllama-ui -lmtmd -lllama -lllama-common -lllama-common-base -lggml-blas -lggml-metal -lggml-cpu -lggml-base -lggml -lcpp-httplib -lvendor-hash -lsqlite3 -lz -framework Metal -framework Accelerate -framework Foundation -framework UIKit

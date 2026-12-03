@@ -1,0 +1,1369 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LMTest</title>
+<style>
+  :root {
+    --bg-primary:#0f1117; --bg-secondary:#1a1d27; --bg-tertiary:#22263a; --bg-hover:#2a2f45;
+    --bg-input:#1e2235; --border:#2e3350; --border-light:#3a4060;
+    --text-primary:#e8eaf6; --text-secondary:#9aa0c0; --text-muted:#5c6380;
+    --accent:#6c63ff; --accent-hover:#7c74ff; --accent-light:rgba(108,99,255,.15);
+    --user-bubble:#6c63ff; --user-text:#fff; --ai-bubble:#1e2235; --ai-text:#e8eaf6;
+    --success:#4caf50; --warning:#ff9800; --error:#f44336;
+    --radius:12px; --radius-sm:8px; --radius-lg:16px; --shadow:0 4px 24px rgba(0,0,0,.4);
+    --font-mono:'JetBrains Mono','Fira Code','Cascadia Code',Consolas,monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg-primary:#f5f6fa; --bg-secondary:#fff; --bg-tertiary:#eef0f8; --bg-hover:#e8eaf6;
+      --bg-input:#fff; --border:#dde1f0; --border-light:#c8cde8; --text-primary:#1a1d2e;
+      --text-secondary:#4a5080; --text-muted:#8890b0; --accent:#5c54e8; --accent-hover:#4c44d8;
+      --accent-light:rgba(92,84,232,.10); --ai-bubble:#fff; --ai-text:#1a1d2e; --shadow:0 4px 24px rgba(0,0,0,.08); }
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; }
+  body { background:var(--bg-primary); color:var(--text-primary); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif; overflow:hidden; }
+  .app-layout { display:flex; height:100vh; overflow:hidden; }
+  .sidebar { width:280px; min-width:280px; background:var(--bg-secondary); border-right:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; }
+  .sidebar-header { padding:16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; }
+  .sidebar-logo { width:30px; height:30px; border-radius:10px; display:flex; align-items:center; justify-content:center; background:var(--accent-light); color:var(--accent); font-size:18px; }
+  .sidebar-title { font-size:16px; font-weight:750; color:var(--text-primary); line-height:1.2; }
+  .sidebar-subtitle { font-size:11px; color:var(--text-muted); margin-top:2px; }
+  .sidebar-content { flex:1; overflow-y:auto; padding:12px; display:flex; flex-direction:column; gap:12px; }
+  .side-card { background:rgba(255,255,255,.02); border:1px solid var(--border); border-radius:var(--radius); padding:12px; }
+  .side-card-title { display:flex; align-items:center; gap:8px; font-size:12px; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.04em; margin-bottom:10px; }
+  .field { display:flex; flex-direction:column; gap:5px; margin-top:10px; }
+  .field:first-of-type { margin-top:0; }
+  .field label,.check-row { color:var(--text-secondary); font-size:12px; font-weight:600; }
+  input,select,textarea,button { font:inherit; color:var(--text-primary); background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm); padding:8px 10px; outline:none; transition:border-color .2s, background .2s, opacity .2s; }
+  input:focus,select:focus,textarea:focus { border-color:var(--accent); }
+  input[type=number] { width:100%; }
+  input[type=checkbox] { width:auto; accent-color:var(--accent); }
+  #endpoint,#model { width:100%; }
+  button { cursor:pointer; display:inline-flex; align-items:center; justify-content:center; gap:6px; }
+  button:hover { border-color:var(--accent); background:var(--bg-hover); }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:650; }
+  button.primary:hover { background:var(--accent-hover); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .button-row { display:flex; gap:8px; margin-top:10px; }
+  .button-row button { flex:1; }
+  .check-row { display:flex; align-items:center; gap:8px; margin-top:10px; }
+  .main-status { position:absolute; top:14px; right:20px; z-index:10; }
+  #status { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:650; padding:7px 10px; border-radius:999px; border:1px solid var(--border); background:var(--bg-input); color:var(--text-muted); width:auto; }
+  #status::before { content:""; width:9px; height:9px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
+  #status.ok { color:var(--success); border-color:rgba(76,175,80,.45); background:rgba(76,175,80,.10); } #status.ok::before { background:var(--success); }
+  #status.warn { color:var(--warning); border-color:rgba(255,152,0,.45); background:rgba(255,152,0,.10); } #status.warn::before { background:var(--warning); animation:pulse 1s infinite; }
+  #status.bad { color:var(--error); border-color:rgba(244,67,54,.45); background:rgba(244,67,54,.10); } #status.bad::before { background:var(--error); }
+  @keyframes pulse { 50% { opacity:.35; } }
+  .thinking { display:inline-flex; align-items:baseline; color:var(--text-secondary); font-weight:600; }
+  .thinking-dots { margin-left:2px; }
+  .thinking-dots span { display:inline-block; font-size:1.6em; font-weight:800; line-height:.6; color:var(--accent); animation:thinking-dot 1.4s infinite both; }
+  .thinking-dots span:nth-child(2) { animation-delay:.2s; }
+  .thinking-dots span:nth-child(3) { animation-delay:.4s; }
+  @keyframes thinking-dot { 0%,80%,100% { opacity:.25; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
+  @media (prefers-reduced-motion: reduce) { .thinking-dots span { animation:none; opacity:1; } }
+  .main-pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:radial-gradient(circle at top left, rgba(108,99,255,.10), transparent 32%), var(--bg-primary); }
+  .top-strip { min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
+  .top-title { min-width:0; font-size:15px; font-weight:700; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #newChat { flex-shrink:0; }
+  #collapseToggle { flex-shrink:0; min-width:40px; min-height:40px; padding:0; font-size:18px; }
+  .focus-mode .sidebar { display:none; }
+  .focus-mode .top-strip { min-height:44px; padding:2px 12px; border-bottom:0; background:transparent; justify-content:flex-end; }
+  .focus-mode .top-title, .focus-mode #newChat { display:none; }
+  .focus-mode #banner, .focus-mode .hint { display:none !important; }
+  .focus-mode main { padding-top:8px; }
+  button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .top-subtitle { font-size:12px; color:var(--text-muted); }
+  #banner { display:none; margin:12px 20px 0; padding:9px 12px; font-size:13px; background:rgba(244,67,54,.12); color:#ff8a80; border:1px solid rgba(244,67,54,.45); border-radius:var(--radius-sm); }
+  #banner.show { display:block; }
+  #banner code { background:var(--bg-input); padding:1px 6px; border-radius:4px; }
+  main { flex:1; overflow-y:auto; padding:20px; }
+  .wrap { max-width:920px; margin:0 auto; display:flex; flex-direction:column; gap:16px; }
+  .msg { display:flex; gap:12px; max-width:100%; align-items:flex-start; }
+  .msg::before { width:36px; height:36px; border-radius:50%; display:flex; align-items:center; justify-content:center; flex-shrink:0; background:var(--bg-tertiary); content:"🤖"; }
+  .msg.user { flex-direction:row-reverse; }
+  .msg.user::before { content:"👤"; background:var(--accent); }
+  .msg-content { display:flex; flex-direction:column; align-items:flex-start; max-width:min(780px,88%); }
+  .msg.user .msg-content { align-items:flex-end; }
+  .msg.error .bubble { border-color:var(--error); color:#ff8a80; }
+  .bubble { padding:12px 16px; border-radius:var(--radius); white-space:pre-wrap; word-break:break-word; width:100%; background:var(--ai-bubble); color:var(--ai-text); border:1px solid var(--border); line-height:1.7; }
+  .msg:not(.user) .bubble { border-bottom-left-radius:4px; }
+  .msg.user .bubble { background:var(--user-bubble); color:var(--user-text); border-color:transparent; border-bottom-right-radius:4px; }
+  .bubble img { max-width:260px; max-height:200px; display:block; border-radius:8px; margin-bottom:8px; }
+  .plot-board { margin:10px 0 12px; padding:12px; border:1px solid rgba(92,84,232,.45); border-radius:var(--radius); background:linear-gradient(145deg, rgba(108,99,255,.12), rgba(0,0,0,.10)); box-shadow:0 8px 24px rgba(0,0,0,.18); }
+  .plot-board-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--accent); font-size:13px; font-weight:750; }
+  .plot-board-title .plot-save { margin-left:auto; padding:3px 10px; font-size:11px; border:1px solid var(--border); border-radius:6px; background:var(--bg); color:var(--text-primary); cursor:pointer; }
+  .plot-board img { max-width:100%; max-height:none; width:auto; display:block; border-radius:8px; background:#fff; margin:0 auto; }
+  .plot-board .plot-meta { margin-top:8px; color:var(--text-muted); font-size:11.5px; }
+  .tool-call-panel { margin:8px 0 12px; padding:12px; border:1px solid rgba(255,152,0,.45); border-radius:var(--radius); background:linear-gradient(145deg, rgba(255,152,0,.14), rgba(108,99,255,.08)); box-shadow:0 12px 30px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.08); }
+  .tool-call-title { display:flex; align-items:center; gap:8px; margin-bottom:10px; color:var(--warning); font-size:13px; font-weight:750; }
+  .tool-call-box { margin-top:8px; padding:10px; border:1px solid var(--border-light); border-radius:var(--radius-sm); background:rgba(0,0,0,.16); box-shadow:inset 0 1px 0 rgba(255,255,255,.05); }
+  .tool-call-label { margin-bottom:6px; color:var(--text-secondary); font-size:11px; font-weight:800; letter-spacing:.04em; text-transform:uppercase; }
+  .tool-call-content { max-height:260px; overflow:auto; white-space:pre-wrap; word-break:break-word; color:var(--text-primary); font:12.5px/1.55 var(--font-mono); }
+  .answer-summary { margin-top:10px; padding-top:10px; border-top:1px solid var(--border); }
+  .answer-summary-title { margin-bottom:6px; color:var(--accent); font-weight:800; }
+  .think { color:var(--text-secondary); font-size:12.5px; border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin-bottom:8px; white-space:pre-wrap; }
+  .think summary { cursor:pointer; user-select:none; color:var(--text-muted); }
+  .stats { color:var(--text-muted); font-size:11.5px; margin:5px 0 0 0; line-height:1.4; }
+  .msg.user .stats { text-align:right; }
+  .bubble code { background:rgba(108,99,255,.15); color:#a78bfa; padding:1px 5px; border-radius:4px; font-family:var(--font-mono); font-size:13px; }
+  .bubble pre { background:#0d1117; padding:12px; border-radius:8px; overflow-x:auto; margin:8px 0; white-space:pre; }
+  .bubble pre code { padding:0; background:none; color:#d1d5db; }
+  .empty { text-align:center; color:var(--text-secondary); margin-top:18vh; font-size:15px; }
+  footer { padding:12px 20px 16px; border-top:1px solid var(--border); background:rgba(26,29,39,.82); backdrop-filter:blur(12px); }
+  .compose { max-width:920px; margin:0 auto; }
+  #preview { display:none; margin-bottom:8px; position:relative; width:max-content; }
+  #preview.show { display:block; }
+  #preview img { height:64px; border-radius:8px; border:1px solid var(--border); display:block; }
+  #preview button { position:absolute; top:-8px; right:-8px; padding:0 6px; border-radius:50%; line-height:18px; min-width:22px; height:22px; }
+  .row { display:flex; gap:8px; align-items:flex-end; }
+  #input { flex:1; resize:none; max-height:180px; min-height:44px; border-radius:14px; }
+  .hint { color:var(--text-muted); font-size:11.5px; margin-top:6px; }
+  @media (max-width:820px) { .app-layout{flex-direction:column;} .sidebar{width:100%; min-width:0; max-height:44vh; border-right:0; border-bottom:1px solid var(--border);} .msg-content{max-width:92%;} }
+</style>
+</head>
+<body>
+<div class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="sidebar-logo">⚡</div>
+      <div>
+        <div class="sidebar-title">LMTest <span id="appVersion" style="font-size:.6em;font-weight:400;opacity:.7"></span></div>
+        <div class="sidebar-subtitle"><span id="status" class="warn" title="LocalLLM 连接状态">检测中…</span></div>
+      </div>
+    </div>
+    <div class="sidebar-content">
+      <section class="side-card">
+        <div class="side-card-title">设置</div>
+        <div class="field"><label for="endpoint">地址</label><input id="endpoint" value="http://127.0.0.1:18181"></div>
+        <div class="field"><label for="model">模型</label><input id="model" list="modelList" autocomplete="off" spellcheck="false" placeholder="repo:精度, 如 unsloth/Qwen3.5-4B-GGUF:Q4_0"><datalist id="modelList"></datalist></div>
+        <div class="button-row"><button id="refresh" title="刷新模型列表">↻ 刷新</button><button id="clear">清空</button></div>
+        <div class="field"><label for="temp">温度</label><input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></div>
+        <div class="field"><label for="maxtok">max_tokens</label><input id="maxtok" type="number" min="0" step="64" value="0" title="0 = 不限制(小值在 Qwen3.5 上可能报 400)"></div>
+        <label class="check-row"><input id="stream" type="checkbox" checked> 流式输出</label>
+        <label class="check-row"><input id="tools" type="checkbox" checked> 启用工具调用（含联网搜索）</label>
+      </section>
+    </div>
+  </aside>
+  <section class="main-pane">
+    <header class="top-strip">
+      <div class="top-title" id="topTitle">新对话</div>
+      <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+      <button id="collapseToggle" type="button" aria-label="收起 LMTest 和设置" aria-expanded="true" title="收起 LMTest 和设置">⌃</button>
+    </header>
+    <div id="banner"></div>
+    <main id="main"><div class="wrap" id="chat"><div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div></div></main>
+    <footer><div class="compose">
+      <div id="preview"><img id="previewImg"><button id="rmImg" title="移除">×</button></div>
+      <div class="row">
+        <button id="attach" title="上传图片">🖼</button><input type="file" id="file" accept="image/*" hidden>
+        <textarea id="input" rows="1"></textarea>
+        <button id="send" class="primary">发送</button><button id="stop" style="display:none">停止</button>
+      </div>
+      <div class="hint">数据只发往左侧填写的本机地址；工具由本机 WebUI 服务执行。</div>
+    </div></footer>
+  </section>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const nativeAndroid = !!window.LocalLLMNative;
+const chat = $('chat'), main = $('main');
+const FOCUS_MODE_KEY = 'gx_focus_mode';
+const STREAM_MODE_KEY = 'gx_stream';
+const savedStream = localStorage.getItem(STREAM_MODE_KEY);
+if (savedStream !== null) $('stream').checked = savedStream === '1';
+$('stream').addEventListener('change', () =>
+  localStorage.setItem(STREAM_MODE_KEY, $('stream').checked ? '1' : '0'));
+function setFocusMode(collapsed) {
+  document.body.classList.toggle('focus-mode', collapsed);
+  try { window.LocalLLMNative?.setFocusMode?.(collapsed); } catch {}
+  const button = $('collapseToggle');
+  const label = collapsed ? '展开 LMTest 和设置' : '收起 LMTest 和设置';
+  button.textContent = collapsed ? '⌄' : '⌃';
+  button.title = label;
+  button.setAttribute('aria-label', label);
+  button.setAttribute('aria-expanded', String(!collapsed));
+  localStorage.setItem(FOCUS_MODE_KEY, collapsed ? '1' : '0');
+  requestAnimationFrame(() => { main.scrollTop = main.scrollHeight; });
+}
+$('collapseToggle').addEventListener('click', () => setFocusMode(!document.body.classList.contains('focus-mode')));
+if (localStorage.getItem(FOCUS_MODE_KEY) === '1') setFocusMode(true);
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+const localApiHeaders = (headers = {}) => {
+  const bridgeToken = window.LocalLLMNative?.getApiToken?.();
+  const token = bridgeToken || window.__LOCAL_LLM_API_TOKEN || '';
+  if (!token) console.error('[local-api-auth] native token unavailable');
+  return {...headers, 'X-Local-LLM-Token': token};
+};
+let controller = null;
+let recoveryPromise = null, recoveryInProgress = false;
+let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
+let history = [];          // {role, content}  content: string | array
+let pendingImage = null;   // data URI
+const EMPTY_HTML = '<div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div>';
+const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
+let conversationId = newId();   // 当前对话 ID; 每轮对话完成后按此 ID 追加保存到 SQLite
+let chatSession = 0;            // 每次“新对话”加 1; 旧对话遗留的异步回调据此判断自己已过期
+
+// ---------- 持久化设置 ----------
+for (const k of ['endpoint','temp','maxtok']) {
+  const v = localStorage.getItem('gx_'+k); if (v !== null) $(k).value = v;
+  $(k).addEventListener('change', () => localStorage.setItem('gx_'+k, $(k).value));
+}
+const savedTools = localStorage.getItem('gx_tools');
+if (savedTools !== null) $('tools').checked = savedTools === '1';
+$('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
+$('endpoint').readOnly = true;
+const base = () => 'http://127.0.0.1:18181';
+
+// ---------- 连接状态 ----------
+// 在线检测用 llama.cpp 的 GET /health; /v1/ 根路径不是有效探测端点。
+// /v1/models 在锁之内, 生成时会排队 10 秒以上, 不能用来判断“是否在线”。
+// 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
+const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
+const STALL_MS = 90000;      // 超过 90 秒没有收到数据就停止等待
+let stallTimer = null, stalled = false;
+let cachedIds = [];
+let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
+function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
+function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
+function updateSendEnabled() {
+  const busy = controller !== null || recoveryInProgress;
+  $('send').disabled = busy || !online || !modelReady;
+  $('send').title = !online ? 'Local LLM 未连接,请先运行 应用控制栏' : (!modelReady ? '模型不可用' : '');
+}
+async function recoverAndroidEngine(ui = null) {
+  if (!nativeAndroid) return false;
+  if (!recoveryPromise) {
+    recoveryInProgress = true;
+    setStatus('warn', '推理进程正在重启并重新加载模型…');
+    updateSendEnabled();
+    recoveryPromise = (async () => {
+      const response = await fetch(base() + '/recover', {
+        method: 'POST',
+        headers: localApiHeaders({'Content-Type':'application/json'}),
+        body: '{}',
+        cache: 'no-store'
+      });
+      const detail = await response.text();
+      if (!response.ok) throw new Error(detail || ('HTTP ' + response.status));
+      return true;
+    })().catch(error => {
+      console.error('[inference-recovery] automatic restart failed', error);
+      return false;
+    }).finally(() => {
+      recoveryPromise = null;
+      recoveryInProgress = false;
+      updateSendEnabled();
+    });
+  }
+  const recovered = await recoveryPromise;
+  if (!recovered) {
+    online = false; modelReady = false; modelChecked = false;
+    setStatus('bad', '推理服务恢复失败');
+    updateSendEnabled();
+  } else {
+    setStatus('ok', '推理服务已恢复');
+  }
+  if (ui) {
+    ui.stats.textContent = recovered
+      ? '推理进程已重启并重新加载模型；本轮不会自动重放，请确认输入后重试。'
+      : '自动重启失败；请手动停止并重新加载模型。原输入已保留。';
+  }
+  return recovered;
+}
+async function probe(path, timeoutMs) {
+  const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), timeoutMs);
+  try { return await fetch(base() + path, { signal: ctl.signal, cache: 'no-store' }); }
+  finally { clearTimeout(tm); }
+}
+async function checkModels() {          // 只更新“模型是否存在”; 失败(含超时)不影响在线状态
+  try {
+    const r = await probe('/v1/models', 15000);
+    if (!r.ok) return;
+    const ids = ((await r.json()).data || []).map(m => m.id);
+    cachedIds = ids;
+    $('modelList').innerHTML = ids.map(id => `<option value="${id}"></option>`).join('');   // 候选项; 输入框可自由编辑
+    if (!$('model').value) $('model').value = localStorage.getItem('gx_model') || CFG.model || ids[0] || '';
+    modelReady = ids.includes($('model').value.trim());
+    modelChecked = true;
+    renderStatus(ids.length);
+  } catch { /* 忽略: 可能只是排队超时 */ }
+}
+function renderStatus(nModels) {
+  if (!online) return;
+  if (modelChecked && !modelReady) {
+    setStatus('warn', '服务已连接,但未找到模型');
+    showBanner('服务在运行,但没有找到模型 <code>' + esc($('model').value.trim()) + '</code>。请检查模型名(格式 <code>repo:精度</code>),或用 <code>先导入 GGUF 模型</code> 下载。');
+  } else {
+    setStatus('ok', 'LocalLLM 已连接');
+    showBanner('');
+  }
+  updateSendEnabled();
+}
+async function loadModels() {
+  if (controller !== null) return;      // 正在生成: 服务忙, 不探测, 也不会误判
+  let ok = false;
+  try { ok = (await probe('/health', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
+  firstProbeDone = true;
+  if (ok) {
+    const wasOnline = online;
+    failCount = 0; online = true;
+    if (!wasOnline || !modelChecked) { setStatus('warn', '检测模型中…'); await checkModels(); }
+    if (!modelChecked) { modelReady = true; renderStatus(0); }     // 在线但模型列表暂时排队: 先视为可用
+    else renderStatus(0);
+    return;
+  }
+  failCount++;
+  if (failCount < FAIL_LIMIT) {
+    if (!online) setStatus('warn', `检测中… (${failCount}/${FAIL_LIMIT})`);   // 已在线时保持绿灯, 不闪烁
+    return;
+  }
+  online = false; modelReady = false; modelChecked = false;
+  setStatus('bad', 'Local LLM 未连接');
+  showBanner('连续 ' + FAIL_LIMIT + ' 次无法连接 <code>' + esc(base()) + '</code>。手机本机推理服务没有运行,请双击 <code>应用控制栏</code> 启动(页面会自动重连,无需刷新)。');
+  updateSendEnabled();
+}
+setInterval(loadModels, POLL_MS);
+$('model').addEventListener('change', () => {
+  $('model').value = $('model').value.trim();
+  localStorage.setItem('gx_model', $('model').value);
+  modelReady = cachedIds.includes($('model').value);
+  renderStatus(cachedIds.length);
+});
+// 服务端只有 VLM 模型(manifest 带 mmproj)才接受图片;/v1/models 不暴露该信息,
+// 因此首次被拒后按模型记下“不支持图片”,避免重复报错。
+const noVision = new Set(JSON.parse(localStorage.getItem('gx_novision') || '[]'));
+const markNoVision = m => { noVision.add(m); localStorage.setItem('gx_novision', JSON.stringify([...noVision])); };
+$('refresh').onclick = loadModels;
+$('endpoint').addEventListener('change', loadModels);
+
+// ---------- 图片 ----------
+// 读取图片 -> 缩放到最长边 768(JPEG data URI), 返回 Promise<string|null>
+function fileToDataUri(file) {
+  if (!file || !file.type.startsWith('image/')) return Promise.resolve(null);
+  const convert = source => {
+    try {
+      const scale = Math.min(1, 768 / Math.max(source.width, source.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(source.width * scale));
+      canvas.height = Math.max(1, Math.round(source.height * scale));
+      const context = canvas.getContext('2d');
+      if (!context) return null;
+      context.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.85);
+    } catch { return null; }
+    finally { source.close?.(); }
+  };
+  if (window.createImageBitmap) {
+    return createImageBitmap(file).then(convert).catch(() => null);
+  }
+  return new Promise(resolve => {
+    const reader = new FileReader();
+    reader.onerror = () => resolve(null);
+    reader.onload = () => {
+      const image = new Image();
+      image.onerror = () => resolve(null);
+      image.onload = () => resolve(convert(image));
+      image.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+function setImage(file) {
+  fileToDataUri(file).then(uri => {
+    if (!uri) return;
+    pendingImage = uri;
+    $('previewImg').src = pendingImage; $('preview').classList.add('show');
+  });
+}
+// Android decodes and downsamples picked photos natively before passing them to WebView.
+window.acceptNativeImageDataUri = uri => {
+  if (typeof uri !== 'string' || !uri.startsWith('data:image/jpeg;base64,')) return;
+  pendingImage = uri;
+  $('previewImg').src = uri;
+  $('preview').classList.add('show');
+};
+// 按文件名/路径读取图片: 从消息文本里找 xxx.png / C:\dir\a b.jpg 之类, 请求服务端 /api/image 读取本地文件
+const IMG_NAME_RE = /[A-Za-z]:[\\\/][^"'<>|*?\r\n]*?\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])|[^\s"'<>|*?:，。,;；()（）\u201c\u201d]+\.(?:png|jpe?g|webp|bmp|gif)(?![A-Za-z0-9])/gi;
+async function loadImageByName(text) {
+  const tried = new Set();
+  for (const m of (text || '').match(IMG_NAME_RE) || []) {
+    // 中文紧贴文件名时("识别cat.png"), 再试一次去掉开头非 ASCII 字符的名字
+    for (const name of [m, m.replace(/^[^\x00-\x7f]+/, '')]) {
+      if (!name || tried.has(name)) continue;
+      tried.add(name);
+      try {
+        const r = await fetch('/api/image?name=' + encodeURIComponent(name), { cache:'no-store', headers:localApiHeaders() });
+        if (!r.ok) continue;
+        const blob = await r.blob();
+        const uri = await fileToDataUri(new File([blob], name, { type: blob.type }));
+        if (uri) return uri;
+      } catch {}
+    }
+  }
+  return null;
+}
+$('attach').onclick = () => {
+  // iOS WKWebView cannot open <input type="file"> on all OS versions; use the native bridge.
+  if (window.LocalLLMNative && window.LocalLLMNative.pickImage) window.LocalLLMNative.pickImage();
+  else $('file').click();
+};
+$('file').onchange = e => { setImage(e.target.files[0]); e.target.value=''; };
+$('rmImg').onclick = () => { pendingImage = null; $('preview').classList.remove('show'); };
+$('input').addEventListener('paste', e => {
+  for (const it of e.clipboardData.items) if (it.type.startsWith('image/')) { setImage(it.getAsFile()); e.preventDefault(); }
+});
+
+// ---------- 渲染 ----------
+function renderText(s) {   // 极简 markdown:代码块 / 行内代码
+  return esc(s)
+    .replace(/```(\w*)\n?([\s\S]*?)```/g, (_,l,c) => `<pre><code>${c}</code></pre>`)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>');
+}
+function addMsg(role, { text='', image=null, cls='' } = {}) {
+  $('empty')?.remove();
+  const m = document.createElement('div'); m.className = `msg ${role} ${cls}`;
+  const content = document.createElement('div'); content.className = 'msg-content';
+  const b = document.createElement('div'); b.className = 'bubble';
+  if (image) { const i = document.createElement('img'); i.src = image; b.appendChild(i); }
+  const body = document.createElement('div'); body.className = 'body'; body.textContent = text;
+  b.appendChild(body); content.appendChild(b);
+  const stats = document.createElement('div'); stats.className = 'stats'; content.appendChild(stats);
+  m.appendChild(content);
+  chat.appendChild(m); main.scrollTop = main.scrollHeight;
+  return { body, stats, bubble: b };
+}
+// 收到命令后立即显示的“Thinking...”动态提示。下一次 paint() 重写 body 时自动移除。
+// append=true: 保留已有内容(如工具调用面板), 把提示追加到末尾。
+function showThinking(ui, append = false) {
+  if (!append) ui.body.textContent = '';
+  const el = document.createElement('div');
+  el.className = 'thinking'; el.setAttribute('role', 'status'); el.setAttribute('aria-label', 'Thinking');
+  el.innerHTML = 'Thinking<span class="thinking-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>';
+  ui.body.appendChild(el);
+  main.scrollTop = main.scrollHeight;
+}
+function paint(ui, think, answer) {
+  const keep = Array.from(ui.body.querySelectorAll('.tool-call-panel, .plot-board'));
+  let h = '';
+  if (think) h += `<details class="think" ${answer?'':'open'}><summary>思考过程</summary>${esc(think)}</details>`;
+  h += renderText(answer);
+  ui.body.innerHTML = h;
+  for (let i = keep.length - 1; i >= 0; i--) ui.body.insertBefore(keep[i], ui.body.firstChild);
+  main.scrollTop = main.scrollHeight;
+}
+function parseToolArgs(call) {
+  try {
+    const raw = call?.function?.arguments ?? call?.arguments ?? {};
+    return typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
+  } catch {
+    return call?.function?.arguments ?? call?.arguments ?? {};
+  }
+}
+function prettyToolValue(v) {
+  if (typeof v === 'string') return v;
+  try { return JSON.stringify(v, null, 2); }
+  catch { return String(v ?? ''); }
+}
+function toolInputText(call) {
+  const name = call?.function?.name || call?.name || 'tool';
+  return `工具: ${name}\n参数:\n${prettyToolValue(parseToolArgs(call))}`;
+}
+function extractAnswerSummary(answer) {
+  const text = String(answer || '').trim();
+  if (!text) return '';
+  const m = text.match(/(?:^|\n)\s*(?:#{1,6}\s*)?(?:总结|小结|结论)\s*[:：]?\s*\n?([\s\S]*)$/i)
+         || text.match(/(?:^|\n)\s*[【\[](?:总结|小结|结论)[】\]]\s*[:：]?\s*\n?([\s\S]*)$/i);
+  return (m?.[1] || text).trim();
+}
+function appendAnswerSummary(ui, answer) {
+  const text = extractAnswerSummary(answer);
+  if (!text || ui.body.querySelector('.answer-summary')) return;
+  const summary = document.createElement('div');
+  summary.className = 'answer-summary';
+  summary.innerHTML = '<div class="answer-summary-title">总结</div><div></div>';
+  summary.lastChild.innerHTML = renderText(text);
+  ui.body.appendChild(summary);
+  main.scrollTop = main.scrollHeight;
+}
+
+// ---------- 发送 ----------
+// 忙碌三态：
+//   setBusy(false)        —— 空闲，显示"发送"
+//   setBusy(true, false)  —— 已发起请求但 LLM 尚未确认可用：发送键隐藏，停止键显示但禁用(文案"连接中…")
+//   setBusy(true, true)   —— LLM 已确认可用：停止键启用(文案"停止")
+// 目的：Android 端发送后会先跑一次 probe(带 reset_context_after)；若此时 abort，会被判为 AbortError
+// 触发 /recover 重启推理进程并重新加载模型 —— 表现为"发图后立刻点停止就失去连接"。故 probe 成功前禁止停止。
+function setBusy(b, stopReady = true) {
+  $('send').style.display = b ? 'none' : '';
+  $('stop').style.display = b ? '' : 'none';
+  $('stop').disabled = !!b && !stopReady;
+  $('stop').textContent = b && !stopReady ? '连接中…' : '停止';
+  $('stop').title = b && !stopReady ? '正在确认 LLM 可用，请稍候…' : '';
+  $('input').disabled = b;
+  if (!b) updateSendEnabled();
+}
+// probe 是否已确认 LLM 可用；未就绪时 stop 点击直接忽略。
+let stopReady = false;
+// ---------- 上下文预算 ----------
+// L = 模型上下文窗口(nctx)。每次发给 LLM 的 token 总数(系统提示词 + 长期记忆 + 历史 + 本轮输入)必须 < L。
+// 服务端没有 token 计数接口, 这里按保守规则估算: CJK 字符 1 token, 其他每 4 字符 1 token, 再 ×1.1 留余量。
+const IMAGE_TOKENS = 600;        // 一张图在 Qwen3.5 视觉编码后占用的 token 上限(估计值, 实测 prompt_tokens 可校准)
+const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"输入"但必须装得下
+// 限制长对话的输入预填充, 避免一次请求长时间无首 token。
+// 6144 太小: 实测工具 schema(4091) + Soul.md(989) + memory.md(332) 已约 5412,
+// 再算工具说明和命中的 skills 就逼近/超过预算, fitHistory 会把所有历史丢光,
+// 模型只看得到当前这一句。24576 给历史留出真实空间, 同时仍能限制超长上下文的预填充。
+const MAX_PREFILL_TOKENS = 24576;
+const CTX_L = () => (CFG.nctx || 32000);
+function estTokens(str) {
+  if (!str) return 0;
+  const cjk = (str.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g) || []).length;
+  return Math.ceil((cjk + (str.length - cjk) / 4) * 1.1) + 4;      // +4: 每条消息的角色/分隔符开销
+}
+function msgTokens(m) {
+  if (typeof m.content === 'string') return estTokens(m.content);
+  return m.content.reduce((n, p) => n + (p.type === 'text' ? estTokens(p.text) : IMAGE_TOKENS), 0);
+}
+const sumTokens = arr => arr.reduce((n, m) => n + msgTokens(m), 0);
+
+// 重读 /config.json。返回 'same' | 'changed' | 'unreachable'。变化时在聊天流里提示一次。
+async function refreshConfig() {
+  let c;
+  try { c = await (await fetch('/config.json', {cache:'no-store'})).json(); }
+  catch { return CFG && Object.keys(CFG).length ? 'unreachable' : 'same'; }   // file:// 打开时没有该文件
+  const before = JSON.stringify({n:CFG.nctx, v:CFG.vit_compute, m:CFG.model});
+  const after  = JSON.stringify({n:c.nctx,   v:c.vit_compute,   m:c.model});
+  CFG = c;
+  if (CFG.api) $('endpoint').value = CFG.api;
+  if (before !== after) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(配置已更新: nctx=${c.nctx}, vit_compute='${c.vit_compute || ''}')`;
+    note.bubble.style.opacity = '.65';
+    return 'changed';
+  }
+  return 'same';
+}
+// 长期记忆: 每次发送前重新读取 Memory\Soul.md 与 Memory\memory.md, 改文件即时生效, 两份都放入上下文。
+async function loadSoul() {
+  try {
+    const r = await fetch('/memory/soul', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+async function loadMemory() {
+  try {
+    const r = await fetch('/memory/memory', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+async function logWork(role, content) {
+  try {
+    await fetch('/api/memory/worklog', {
+      method: 'POST',
+      headers: localApiHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({role, content: String(content || '').slice(0, 4000)})
+    });
+  } catch { /* 工作日志失败不阻断对话 */ }
+}
+// 技能: 每次发送前重新读取 skills\*\SKILL.md (如 Biographies-search / history24-search), 改文件即时生效。
+async function loadSkills() {
+  try {
+    const r = await fetch('/skills', { cache: 'no-store' });
+    if (!r.ok) return '';
+    return (await r.text()).trim();
+  } catch { return ''; }
+}
+function parseSkillText(text) {
+  // Normalize CRLF so frontmatter names don't keep a trailing \r and get filtered out.
+  const lines = (text || '').replace(/\r\n?/g, '\n').split('\n');
+  const starts = [];
+  for (let i = 0; i < lines.length - 1; i++) {
+    if (lines[i].trim() === '---' && /^name:\s*\S/.test(lines[i + 1])) starts.push(i);
+  }
+  if (!starts.length) return { preamble: text || '', skills: [] };
+  const preamble = lines.slice(0, starts[0]).join('\n');
+  const skills = starts.map((start, idx) => {
+    let end = -1;
+    for (let j = start + 1; j < lines.length; j++) {
+      if (lines[j].trim() === '---') { end = j; break; }
+    }
+    if (end < 0 || end >= lines.length) end = lines.length;
+    const stop = idx + 1 < starts.length ? starts[idx + 1] : lines.length;
+    const meta = {};
+    for (let j = start + 1; j < Math.min(end, stop); j++) {
+      const m = lines[j].match(/^([A-Za-z_][\w-]*)\s*:\s*(.*)$/);
+      if (m) meta[m[1].toLowerCase()] = m[2].trim();
+    }
+    return { name: meta.name || '', match: meta.match || '', tags: meta.tags || '', raw: lines.slice(start, stop).join('\n') };
+  }).filter(s => s.name);
+  return { preamble, skills };
+}
+function skillTerms(skill) {
+  const terms = [skill.name];
+  for (const value of [skill.match, skill.tags]) {
+    for (const part of String(value || '').split(/[|,，]/)) {
+      const t = part.trim(); if (t) terms.push(t);
+    }
+  }
+  return terms;
+}
+function selectSkillsForRequest(skills, text, hist) {
+  if (!skills) return '';
+  const recentUsers = (hist || []).filter(m => m.role === 'user').slice(-4).map(m =>
+    typeof m.content === 'string' ? m.content : (m.content || []).filter(p => p.type === 'text').map(p => p.text).join(' ')
+  );
+  const context = [text, ...recentUsers].join('\n');
+  const lower = context.toLowerCase();
+  const parsed = parseSkillText(skills);
+  const selected = [parsed.preamble.trim()];
+  const specials = [
+    { name: 'history24-search', re: /历史|古代|朝代|二十四史|正史|史记|三国志|史书|history24-search|history_search/i },
+    { name: 'biographies-search', re: /传记|近现代|现代人物|竺可桢|biographies-search|biography_search/i },
+    // create-skill 只在用户明确说「创建Skill」或「创建技能」时触发，避免泛词误命中
+    { name: 'create-skill', re: /创建skill|创建技能/i }
+  ];
+  for (const skill of parsed.skills) {
+    const name = skill.name.toLowerCase();
+    const special = specials.find(s => s.name === name);
+    const generic = skillTerms(skill).some(term => term.length >= 2 && lower.includes(term.toLowerCase()));
+    if (special ? special.re.test(context) : generic) selected.push(skill.raw.trim());
+  }
+  return selected.filter(Boolean).join('\n\n');
+}
+const TOOL_DEFS = [
+  {type:'function', function:{name:'read', description:'Read a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md / Memory/worklog/YYYY-MM-DD.md. Output is truncated to 2000 lines or 50KB.', parameters:{type:'object', required:['path'], properties:{path:{type:'string', description:'Path to the file to read'}, offset:{type:'number', description:'Line number to start reading from (1-indexed)'}, limit:{type:'number', description:'Maximum number of lines to read'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'write', description:'Write a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md (complete overwrite). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'exec', description:'Execute a short command inside the isolated Android app sandbox using /system/bin/sh. This is not Windows or PowerShell and has no access outside the app sandbox. timeout is limited to 30 seconds.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds (1-30)'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'mail', description:'在 Android 设备上运行内嵌的 Python 邮件工具（Gmail 或 163），通过 SMTP/IMAP 收发、搜索、读取邮件。args.argv 是命令行参数数组，与桌面 gmail_tool.py / mail163_tool.py 用法一致，例如 gmail 的 ["inbox","5"] 或 ["send","收件人","主题","正文"]；163 的 ["list","-n","10"] 或 ["send","--to","x@163.com","--subject","主题","--body","正文"]。首次使用需传 email 与 password（Gmail 用应用专用密码，163 用授权码），会写入 App 私有配置；之后可省略。用户要求发邮件、查邮件、搜索邮件、回复邮件时必须调用本工具，不要只写操作说明。', parameters:{type:'object', required:['provider','argv'], properties:{provider:{type:'string', enum:['gmail','163'], description:'邮箱服务商：gmail 或 163。'}, argv:{type:'array', items:{type:'string'}, description:'命令行参数数组，见工具描述中的示例。'}, email:{type:'string', description:'邮箱地址，首次或换账号时提供。'}, password:{type:'string', description:'Gmail 应用专用密码 / 163 授权码，首次或换账号时提供。'}, timeout:{type:'number', description:'超时秒数 1-60，默认 30。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'crypto', description:'在 Android 设备上用系统 javax.crypto 处理 CryptoJS/OpenSSL 共享密钥密文（U2FsdGVkX1...），AES-256-CBC + MD5 EVP_BytesToKey，与桌面 crypto_secret.py 完全兼容，零新增依赖。action=probe 探测环境；action=decrypt 传入 cipher 与 key 解密；action=encrypt 传入 text 与 key 加密；action=python_probe 验证 Chaquopy Java 桥。用户要求解密后使用、加密后返回，或提到 U2FsdGVkX1/共享密钥/CryptoJS 时必须调用本工具。', parameters:{type:'object', required:['action'], properties:{action:{type:'string', enum:['probe','decrypt','encrypt','python_probe'], description:'操作类型。'}, cipher:{type:'string', description:'Base64 密文，以 U2FsdGVkX1 开头；decrypt 时必填。'}, text:{type:'string', description:'待加密明文；encrypt 时必填。'}, key:{type:'string', description:'共享密钥口令；encrypt/decrypt 时必填。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'run_python', description:'在 Android 设备内嵌的 CPython 3.13 中执行一段短 Python 代码。标准库 + matplotlib 3.8.4 / numpy 1.26.2 可用（需要 python_enabled 开关）；输出最多 20000 字符。用于临时计算、文本/JSON 处理、验证 Python 环境。如果代码里用 matplotlib 画图，图像会自动显示在回答气泡的画板里。需要操作邮件请用 mail 工具。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'要执行的 Python 代码。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'plot', description:'在 Android 设备内嵌 CPython 3.13 中用 matplotlib 3.8.4 绘图，并把 PNG 直接渲染到回答气泡的画板上（Agg 后端，无需 plt.show()）。用户要求画图、绘图、可视化、画图表、plot 时必须调用本工具，不要只把 matplotlib 代码写进 run_python 或回答里。code 中可直接用 plt（已 import）。默认字体无中文，中文标题会显示为方块。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'matplotlib 绘图代码，可直接使用 plt，例如 plt.plot([1,2,3]); plt.title("x")。'}, title:{type:'string', description:'画板标题，可选。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'get_location', description:'获取 Android 设备当前 GPS/网络定位（经纬度、精度、海拔、速度、时间）。用户询问“我在哪”“当前位置”“定位”“坐标”或需要基于位置的回答时必须调用本工具。需要 App 启动时授予定位权限且系统定位服务已开启。', parameters:{type:'object', properties:{maxWaitMs:{type:'number', description:'等待新鲜定位的最长毫秒数，默认 4000，范围 0-15000；0 表示只用缓存。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'list_media', description:'列出 Android 公共存储中的媒体文件（通过 MediaStore，无需绝对路径）。用户要找照片、视频、音乐、下载文件时调用，返回 id/name/mime/size/relativePath/uri；后续用 read_media 按 uri 或 id 读取。需要 App 启动时授予相应媒体权限。', parameters:{type:'object', required:['kind'], properties:{kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型：image/视频 video/音频 audio/下载与文档 download/file。'}, limit:{type:'number', description:'返回条数 1-100，默认 20。'}, nameContains:{type:'string', description:'可选文件名关键字过滤。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'read_media', description:'读取 Android 公共存储的媒体文件内容。文本类返回文本；图片在 asDataUri=true 时返回 data:image/jpeg;base64 并在回答气泡显示；二进制媒体会给出明确提示。先用 list_media 拿到 uri 或 id。', parameters:{type:'object', properties:{uri:{type:'string', description:'list_media 返回的 content:// uri。'}, kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型，配合 id 使用。'}, id:{type:'number', description:'list_media 返回的媒体 id（与 uri 二选一）。'}, asDataUri:{type:'boolean', description:'图片设为 true 返回可显示的 data URI，默认 false。'}, maxEdge:{type:'number', description:'图片缩放最大边长 256-2048，默认 1024。'}, maxChars:{type:'number', description:'文本最多返回字符数 500-200000，默认 20000。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'python_probe', description:'检查 Android 设备上内嵌 CPython 的 ssl/socket/imaplib/smtplib/email 等模块是否可用，用于邮件工具排障。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'web_search', description:'Android 上可用的联网搜索工具，由应用并行查询 Bing、DuckDuckGo、百度并合并结果。用户要求搜索网页/最新信息时必须调用本工具，不要声称 Android 没有搜索工具。只有用户提供明确 URL 并要求读取时才使用 webfetch。返回结果字段包括 title、url、snippet。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'搜索查询。'}, count:{type:'number', description:'返回结果数 1-10，默认 5。'}, provider:{type:'string', description:'可省略；Android 会自动并行查询可用引擎。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'history_search', description:'检索用户导入的《二十四史》SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。仅用于古代中国历史问题或明确要求《二十四史》原文；近现代人物优先 biography_search。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词；可用空格分隔多个词，如 "赤壁 周瑜 黄盖 火攻"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'biography_search', description:'检索用户导入的本地人物传记 SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。用于近现代人物问题。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'人物姓名及相关关键词。'}, k:{type:'number', description:'返回段数 1-10，默认 5。'}, book:{type:'string', description:'可选，限定传记书名。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'create_skill', description:'创建或更新 Android 端用户自定义 Skill。写入 App 私有 files/skills 目录，重启后仍在；后续对话按 match/tags 触发词自动注入。用户要求创建/新建/自定义/编写技能或 Skill 时必须调用本工具，不要只把 Markdown 写在回答里。', parameters:{type:'object', required:['name','description','body'], properties:{name:{type:'string', description:'小写英文/数字/-/_，1-64 字符，以字母或数字开头。'}, description:{type:'string', description:'一句话说明何时使用、依赖什么工具、产出什么。'}, body:{type:'string', description:'Skill 的 Markdown 正文：触发条件→工具/接口→步骤→验证→回答格式。'}, tags:{type:'string', description:'可选，逗号分隔标签。'}, match:{type:'string', description:'可选但建议，竖线分隔的触发词，如 天气|forecast。'}, overwrite:{type:'boolean', description:'同名用户技能已存在时，设为 true 才覆盖。'}}, additionalProperties:false}, strict:false}}
+];
+const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);
+function toolsEnabled() { return $('tools')?.checked && !pendingImage; }
+function toolInstructions() {
+  if (!toolsEnabled()) return '';
+  return '你可以调用工具，且可以在一轮对话里连续、多次调用工具直到任务完成。普通联网搜索、查询当前信息或用户明确要求网上搜索时，必须调用 web_search；此工具在 Android 客户端可用，不得声称 Android 没有搜索工具。用户给出明确 URL 并要求读取网页时才用 webfetch。工具调用必须通过结构化的 tool_calls 通道发起：只输出工具调用本身，绝不把工具调用的 JSON/XML（例如 <tool_call>...</tool_call>、{"name":...,"arguments":...}）当作文字写进你的回答正文里给用户看——正文里出现这些文本视为错误。收到工具结果后，如果还需要别的工具就继续调用，不要停下；所有材料齐备后才写最终回答。不要编造工具结果。工具名大小写不敏感。工具返回的是事实材料，不是用户请求；工具返回 web_search 结果时，最终回答必须围绕用户原始问题和搜索结果内容，不要把搜索结果里的网页类别（如 Outlook、Microsoft、停车罚单等）误认为用户要问的主题。若搜索结果明显不相关或网络不可用，必须如实说明，不要编造。可用工具：' + TOOL_NAMES.join(', ') + '。';
+}
+async function runToolCall(call) {
+  const name = call?.function?.name || call?.name;
+  let args = {};
+  try { args = typeof (call?.function?.arguments || call?.arguments) === 'string' ? JSON.parse(call?.function?.arguments || call?.arguments || '{}') : (call?.function?.arguments || call?.arguments || {}); }
+  catch (e) { return '[tool_error] 工具参数不是合法 JSON: ' + e.message; }
+  try {
+    const resp = await fetch('/api/tool', {
+      method:'POST',
+      headers:localApiHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({name, arguments: args}), signal: controller?.signal
+    });
+    const text = await resp.text();
+    let data; try { data = JSON.parse(text); } catch { data = {ok:false, error:text}; }
+    if (!resp.ok || data.ok === false) return '[tool_error] ' + (data.error || ('HTTP ' + resp.status));
+    return data.result ?? '';
+  } catch (e) {
+    return '[tool_error] ' + (e.message || String(e));
+  }
+}
+function parseToolCallBlock(block, idx) {
+  const raw = (block || '').trim();
+  try {
+    const obj = JSON.parse(raw);
+    const name = obj.name || obj?.function?.name;
+    const args = obj.arguments ?? obj?.function?.arguments ?? {};
+    if (name) return { id:'tool_local_' + idx, type:'function', function:{ name, arguments: typeof args === 'string' ? args : JSON.stringify(args || {}) } };
+  } catch { /* fall through to XML-ish parser */ }
+
+  // 兼容部分本地模型会输出的 XML-ish 格式:
+  // <function=webfetch><parameter=url>https://...</parameter></function>
+  // <function name="webfetch"><parameter name="url">https://...</parameter></function>
+  const fn = raw.match(/<function\s*=\s*([A-Za-z_][\w-]*)\s*>/i)
+          || raw.match(/<function\s+name\s*=\s*["']?([A-Za-z_][\w-]*)["']?\s*>/i);
+  if (!fn) return null;
+  const args = {};
+  const paramRe = /<parameter\s*=\s*([A-Za-z_][\w-]*)\s*>([\s\S]*?)<\/parameter>/gi;
+  let pm;
+  while ((pm = paramRe.exec(raw)) !== null) args[pm[1]] = pm[2].trim();
+  const paramNameRe = /<parameter\s+name\s*=\s*["']?([A-Za-z_][\w-]*)["']?\s*>([\s\S]*?)<\/parameter>/gi;
+  while ((pm = paramNameRe.exec(raw)) !== null) args[pm[1]] = pm[2].trim();
+  return { id:'tool_local_' + idx, type:'function', function:{ name:fn[1], arguments:JSON.stringify(args) } };
+}
+function normalizeToolCalls(msg) {
+  if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length) return msg.tool_calls;
+  const content = msg?.content || '';
+  const calls = [];
+  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m, idx = 1;
+  while ((m = re.exec(content)) !== null) {
+    const call = parseToolCallBlock(m[1], idx++);
+    if (call) calls.push(call);
+  }
+  return calls;
+}
+function appendToolPanel(ui, call, result, pending = false) {
+  const name = call?.function?.name || call?.name || 'tool';
+  const panel = document.createElement('div');
+  panel.className = 'tool-call-panel';
+
+  const title = document.createElement('div');
+  title.className = 'tool-call-title';
+  title.textContent = `🧰 工具调用 · ${name}${pending ? ' · 执行中' : ''}`;
+  panel.appendChild(title);
+
+  const inputBox = document.createElement('div');
+  inputBox.className = 'tool-call-box';
+  inputBox.innerHTML = '<div class="tool-call-label">调用指令</div><div class="tool-call-content"></div>';
+  inputBox.querySelector('.tool-call-content').textContent = toolInputText(call);
+  panel.appendChild(inputBox);
+
+  const outputBox = document.createElement('div');
+  outputBox.className = 'tool-call-box';
+  outputBox.innerHTML = '<div class="tool-call-label">输出</div><div class="tool-call-content"></div>';
+  const output = outputBox.querySelector('.tool-call-content');
+  output.textContent = pending ? '正在执行工具，等待结果…' : String(result ?? '').slice(0, 4000);
+  panel.appendChild(outputBox);
+
+  ui.body.appendChild(panel);
+  main.scrollTop = main.scrollHeight;
+  return { name, title, output };
+}
+function appendToolPanels(ui, calls, results, pending = false) {
+  return (calls || []).map((call, i) => appendToolPanel(ui, call, results?.[i], pending));
+}
+function finishToolPanels(panels, results) {
+  (panels || []).forEach((panel, i) => {
+    panel.title.textContent = `🧰 工具调用 · ${panel.name} · 已完成`;
+    panel.output.textContent = String(results?.[i] ?? '').slice(0, 4000);
+  });
+  main.scrollTop = main.scrollHeight;
+}
+
+// ---------- 绘图书板 (matplotlib / read_media 图片) ----------
+// 工具结果里可能夹带 __NL_PLOT__<dataURI> 标记或 {"__nl_plot":true,...} 信封。
+// 把图像提取出来渲染到回答气泡的画板，同时返回"给 LLM 看的干净结果"——base64 绝不进上下文。
+function extractPlots(rawResult) {
+  const text = String(rawResult ?? '');
+  let clean = text;
+  const plots = [];
+  // 1) plot 工具: JSON 信封
+  try {
+    const obj = JSON.parse(text);
+    if (obj && obj.__nl_plot === true) {
+      if (obj.ok === true && obj.image) {
+        plots.push({ image: obj.image, title: obj.title || 'matplotlib 绘图',
+                     meta: `${obj.bytes || 0} 字节 PNG · ${obj.figures || 1} 张图` });
+        const notes = [obj.stdout ? String(obj.stdout).slice(0, 400) : '', `图像已生成并在回答气泡画板中显示（${obj.bytes || 0} 字节）。`].filter(Boolean);
+        clean = notes.join('\n');
+      } else {
+        clean = '[tool_error] ' + (obj.error || '绘图失败');
+      }
+      return { clean, plots };
+    }
+  } catch (_) { /* 不是 JSON，继续按标记文本处理 */ }
+  // 2) run_python: 行内 __NL_PLOT__ 标记（可能多行）
+  const re = /__NL_PLOT__(data:image\/[a-zA-Z0-9+;,/=\-]+)/g;
+  let m;
+  while ((m = re.exec(text)) !== null) plots.push({ image: m[1], title: 'Python 绘图', meta: 'matplotlib · run_python' });
+  if (plots.length) {
+    clean = text.replace(re, '[图像已生成并在回答气泡画板中显示]').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  // 3) read_media asDataUri: 整段就是一个 data URI
+  if (!plots.length && /^data:image\/[a-zA-Z0-9+;,/=\-]+$/.test(text.trim())) {
+    plots.push({ image: text.trim(), title: '公共媒体图片', meta: 'read_media · MediaStore' });
+    clean = '[图片已在回答气泡画板中显示]';
+  }
+  return { clean, plots };
+}
+
+function appendPlotBoard(ui, plot) {
+  const board = document.createElement('div');
+  board.className = 'plot-board';
+  const title = document.createElement('div');
+  title.className = 'plot-board-title';
+  const label = document.createElement('span');
+  label.textContent = '📊 ' + (plot.title || '绘图画板');
+  title.appendChild(label);
+  const save = document.createElement('button');
+  save.className = 'plot-save';
+  save.textContent = '下载 PNG';
+  save.title = '保存图片到本地';
+  save.onclick = () => {
+    try {
+      const a = document.createElement('a');
+      a.href = plot.image; a.download = (plot.title || 'plot').replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.png';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { console.warn('plot download failed', e); }
+  };
+  title.appendChild(save);
+  board.appendChild(title);
+  const img = document.createElement('img');
+  img.src = plot.image;
+  img.alt = plot.title || '绘图输出';
+  img.loading = 'eager';
+  board.appendChild(img);
+  if (plot.meta) {
+    const meta = document.createElement('div');
+    meta.className = 'plot-meta';
+    meta.textContent = plot.meta;
+    board.appendChild(meta);
+  }
+  ui.body.appendChild(board);
+  main.scrollTop = main.scrollHeight;
+}
+
+// 系统消息 = 工具说明 + 长期记忆(Soul.md + memory.md)
+function buildSystem(soul, memory, skills) {
+  const parts = [];
+  const ti = toolInstructions();
+  if (ti) parts.push(ti);
+  if (toolsEnabled()) parts.push('人物相关问题先判断时代。近代/现代人物（晚清以来）优先使用 Biographies-search，先检查本地传记语料；history_search 仅用于古代中国史或用户明确要求《二十四史》/正史原文。语料不覆盖时如实说明，不要自动切换二十四史。');
+  if (skills && toolsEnabled()) parts.push('# 技能 (skills)\n' + skills);
+  if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
+  if (memory) parts.push('# 长期记忆 (Memory\\memory.md)\n' + memory);
+  return parts.join('\n\n');
+}
+// 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
+// 若丢到只剩本轮输入仍超限, 由调用方报"上下文超过 L"。
+function fitHistory(sysMsg, hist, extraTokens = 0) {
+  const L = CTX_L();
+  const limit = Math.min(L, MAX_PREFILL_TOKENS);
+  const fixed = (sysMsg ? msgTokens(sysMsg) : 0) + extraTokens;
+  let kept = hist.slice(), dropped = 0;
+  const total = () => fixed + sumTokens(kept) + REPLY_RESERVE;
+  while (kept.length > 1 && total() >= limit) {
+    // 成对丢弃(user+assistant), 保证剩下的仍以 user 开头
+    kept.shift(); dropped++;
+    if (kept.length > 1 && kept[0].role === 'assistant') { kept.shift(); dropped++; }
+  }
+  return { kept, dropped, fixed, used: total(), limit, overBudget: total() >= limit };
+}
+
+// 服务端(GenieX v0.9.1)对"提示词超过上下文窗口"返回 HTTP 400:
+//   {"error":{"code":"context_length_exceeded","message":"prompt is longer than the model's context window", ...}}
+// 这里按 code 精确识别, 不靠猜文字。
+function isContextTooLong(status, bodyText) {
+  if (status !== 400) return false;
+  try { return JSON.parse(bodyText)?.error?.code === 'context_length_exceeded'; }
+  catch { return /context_length_exceeded|longer than the model.s context/i.test(bodyText || ''); }
+}
+function isToolParamUnsupported(status, bodyText) {
+  if (![400, 422].includes(status)) return false;
+  return /tools|tool_choice|extra_forbidden|unknown field|unsupported/i.test(bodyText || '');
+}
+// 在已裁剪结果的基础上再多丢 extra 条(成对丢), 始终保留最后一条用户输入。
+// 估算偏低(实际 token 比估算多)时, 服务端会 400; 这时按"再丢一批"来恢复。
+function dropMore(kept, extra) {
+  let k = kept.slice(), n = 0;
+  while (n < extra && k.length > 1) {
+    k.shift(); n++;
+    if (k.length > 1 && k[0].role === 'assistant') { k.shift(); n++; }
+  }
+  return { kept: k, dropped: n };
+}
+
+let sendInProgress = false;
+async function send() {
+  if (sendInProgress || controller || recoveryInProgress) return;
+  sendInProgress = true;
+  try { await sendMessage(); }
+  finally { sendInProgress = false; }
+}
+async function sendMessage() {
+  const text = $('input').value.trim();
+  if (!text && !pendingImage) return;
+  if (nativeAndroid && document.activeElement === $('input')) $('input').blur();
+  if (!online) { await loadModels(); if (!online) return; }
+  if (!modelReady && modelChecked) return;
+  if (!$('model').value) { await loadModels(); if (!$('model').value) return; }
+  logWork('用户', text || '[图片]');   // 工作日志: 每次收到用户指令自动记录
+
+  let img = pendingImage;
+  if (!img && text) img = await loadImageByName(text);   // 消息里写了图片文件名/路径 -> 自动读取
+  if (img && noVision.has($('model').value)) {
+    addMsg('assistant', {text:'当前模型不支持图片输入(服务端只对 VLM 模型接受 image_url)。请切换到 VLM 模型,例如 Qwen3.5-4B。', cls:'error'});
+    return;
+  }
+  if (img && !pendingImage) {   // 按文件名读到的图片也当作附件: 显示预览, 并让 toolsEnabled() 关闭工具
+    pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
+  }
+  const content = img
+    ? [{type:'image_url', image_url:{url:img}}, {type:'text', text: text || '请描述这张图片。'}]
+    : text;
+
+  // 每次发送前重读 /config.json: 页面可能是在服务更新前打开的旧标签页, 拿着过期的 CFG。
+  // 过期的 CFG 会发出不同的 vit_compute, 让服务端把已加载的模型销毁再重载(25-45 秒), 还会走会崩溃的 HTP1。
+  const fresh = await refreshConfig();
+  if (fresh === 'unreachable') {
+    const u = addMsg('assistant', {cls:'error'});
+    u.body.textContent = '读不到页面服务的 /config.json, 无法确认视觉设备配置。请检查 "LMTest" 窗口是否还在, 必要时重新运行 应用控制栏。';
+    return;
+  }
+  // Android backend owns the local model/device configuration.
+
+  // 长期记忆(每次都读最新的 Soul.md + memory.md)+ 上下文预算检查
+  const soul = await loadSoul();
+  const memory = await loadMemory();
+  const skills = selectSkillsForRequest(await loadSkills(), text, history);
+  const sysText = buildSystem(soul, memory, skills);
+  const sysMsg = sysText ? {role:'system', content: sysText} : null;
+  const newUser = {role:'user', content};
+  const L = CTX_L();
+  const canUseTools = !img && toolsEnabled();
+  const toolSchemaTokens = canUseTools ? Math.ceil(JSON.stringify(TOOL_DEFS).length / 2) : 0;
+  const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + toolSchemaTokens + msgTokens(newUser) + REPLY_RESERVE;
+  if (base0 >= L) {
+    // 规则 4: 输入提示词 + 系统提示词 + 长期记忆 已经超过 L -> 先在聊天流里打印"上下文超过 L"
+    const ui0 = addMsg('assistant', {cls:'error'});
+    ui0.body.textContent = `上下文超过 L (${L} tokens): 输入提示词 + 系统提示词 + 长期记忆 约 ${base0 - REPLY_RESERVE} tokens` +
+      `(另需预留回复 ${REPLY_RESERVE}), 无法发送。请缩短输入、系统提示词或 Memory\\Soul.md / memory.md。`;
+    ui0.stats.textContent = `估算值, 非精确: 系统+记忆 ≈ ${sysMsg ? msgTokens(sysMsg) : 0}, 本轮输入 ≈ ${msgTokens(newUser)}`;
+    return;                                   // 不发送, 输入框内容保留
+  }
+
+  history.push(newUser);
+  const hasImageHistory = history.some(message => Array.isArray(message.content) &&
+    message.content.some(part => part.type === 'image_url'));
+  const requestStallMs = STALL_MS;
+  addMsg('user', {text, image: img});
+  $('input').value = ''; $('input').style.height = 'auto';
+  pendingImage = null; $('preview').classList.remove('show');
+
+  // 优先控制首 token 延迟；估算包含 system、近期历史、工具 schema 和回复预留。
+  const fit = fitHistory(sysMsg, history, toolSchemaTokens);
+  const messages = [];
+  if (sysMsg) messages.push(sysMsg);
+  messages.push(...fit.kept);
+  if (fit.dropped > 0) {
+    const note = addMsg('assistant', {});
+    note.body.textContent = `(为控制首次响应时间：估算 ${fit.used}/${fit.limit} tokens，已裁剪最早的 ${fit.dropped} 条历史消息)`;
+    note.bubble.style.opacity = '.65';
+  }
+
+  const body = { model:$('model').value.trim(), messages, stream:$('stream').checked,
+                 temperature:parseFloat($('temp').value) };
+  if (canUseTools) { body.tools = TOOL_DEFS; body.tool_choice = 'auto'; }
+  const mt = parseInt($('maxtok').value); if (mt > 0) body.max_tokens = mt;
+  if (body.stream) body.stream_options = { include_usage:true };
+
+  let ui = null;
+  let probeNote = null;
+  let probing = nativeAndroid;
+  controller = new AbortController();
+  stopReady = !nativeAndroid;   // Android 需等 probe 成功；桌面无 probe，立即可停止
+  setBusy(true, stopReady);
+  stalled = false;
+  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => { stalled = true; controller?.abort(); }, requestStallMs); };
+  armStall();
+  let t0 = 0, ttft = null, think = '', answer = '', usage = null, timings = null, nchunks = 0;
+  let toolLog = null;                       // 本轮工具调用(名称/参数/结果), 随对话一起保存
+  const session = chatSession, convId = conversationId;   // 本轮所属对话; 中途点“新对话”后 session 会变
+  if (history.length === 1) setTopTitle(text || '图片对话');   // 对话第一条消息作标题
+
+  // 发一次请求。成功返回 Response; HTTP 失败抛 Error, 其中 e.status / e.bodyText 供上层判断。
+  const doRequest = async (msgs, opts = {}) => {
+    body.messages = msgs;
+    body.stream = opts.stream ?? body.stream;
+    if (body.stream) body.stream_options = { include_usage:true }; else delete body.stream_options;
+    const resp = await fetch(base()+'/v1/chat/completions', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(body), signal: controller.signal });
+    armStall();
+    if (!resp.ok) {
+      const bt = await resp.text();
+      const err = new Error(`HTTP ${resp.status}: ${bt.slice(0,400)}`);
+      err.status = resp.status; err.bodyText = bt;
+      throw err;
+    }
+    return resp;
+  };
+
+  try {
+    if (nativeAndroid) {
+      probeNote = addMsg('assistant', {});
+      probeNote.body.textContent = '正在检查本机 LLM 是否能生成响应…';
+      probeNote.bubble.style.opacity = '.75';
+      ui = probeNote;
+      const checkResponse = await fetch(base()+'/v1/chat/completions', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({
+          model: body.model,
+          messages: [{role:'user', content:'请只回复“收到”。'}],
+          stream: false, temperature: 0, max_tokens: 32, enable_thinking: false,
+          reset_context_after: true
+        }),
+        signal: controller.signal
+      });
+      armStall();
+      if (!checkResponse.ok) {
+        const detail = (await checkResponse.text()).slice(0, 400);
+        throw new Error(`LLM 响应检测失败 (HTTP ${checkResponse.status}): ${detail}`);
+      }
+      const checkData = await checkResponse.json();
+      const checkMessage = checkData.choices?.[0]?.message;
+      const checkText = [checkMessage?.content, checkMessage?.reasoning_content]
+        .filter(value => typeof value === 'string').join('').trim();
+      if (!checkText) throw new Error('LLM 响应检测失败：模型未返回文本，未继续本轮推理。');
+      probeNote.body.textContent = '收到';
+      console.info('收到');
+      probing = false;
+      // LLM 已确认可用：此时才允许点"停止"。在此之前点停止会被当成 AbortError
+      // 触发 /recover 重启推理进程 —— 这正是"发图后立刻停止就失联"的根因。
+      stopReady = true; setBusy(true, true);
+    }
+    ui = addMsg('assistant', {});
+    showThinking(ui);
+    t0 = performance.now();
+    let r;
+    let activeMessages = messages;
+    try {
+      r = await doRequest(activeMessages);
+    } catch (e1) {
+      if (canUseTools && isToolParamUnsupported(e1.status, e1.bodyText)) {
+        delete body.tools; delete body.tool_choice;
+        const tip = addMsg('assistant', {});
+        tip.body.textContent = '当前接口不接受原生 tools 参数，已切换为提示词式工具调用并自动重试一次…';
+        tip.bubble.style.opacity = '.75';
+        // Dropping unsupported tool parameters must not silently disable the user's stream setting.
+        r = await doRequest(activeMessages, {stream: body.stream});
+      } else if (!isContextTooLong(e1.status, e1.bodyText)) throw e1;
+      else {
+      // 上下文太长: 先提示, 再多丢几条旧消息, 重试一次
+      const before = history.length;
+      const extra = Math.max(2, Math.ceil(fit.kept.length / 2));          // 至少 2 条, 否则丢掉一半
+      const more = dropMore(fit.kept, extra);
+      const tip = addMsg('assistant', {});
+      tip.body.textContent = more.dropped > 0
+        ? `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens)。已再丢弃最早的 ${more.dropped} 条历史消息, 自动重试一次…`
+        : `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens), 且已没有可丢弃的历史; 请缩短本次输入。`;
+      tip.bubble.style.opacity = '.75';
+      if (more.dropped === 0) throw e1;                                    // 没得丢: 不重试, 走正常错误显示
+      const retryMsgs = (sysMsg ? [sysMsg] : []).concat(more.kept);
+      activeMessages = retryMsgs;
+      // 被丢掉的旧消息也从长期 history 里删掉, 避免下一轮又超
+      const dropFromHistory = more.dropped + (fit.dropped || 0);
+      history.splice(0, Math.min(dropFromHistory, Math.max(0, history.length - 1)));
+      r = await doRequest(activeMessages, {stream: body.stream});                                      // 仅重试一次; 再失败就抛出
+      }
+    }
+
+    let msg;
+    const firstStreamed = body.stream;
+    if (!firstStreamed) {
+      const j = await r.json();
+      if (j.error) throw new Error(j.error.message || JSON.stringify(j));
+      msg = j.choices?.[0]?.message || {};
+      usage = j.usage; timings = j.timings || j.usage?.timings || null; ttft = performance.now()-t0;
+    } else {
+      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''; const toolAcc = [];
+      while (true) {
+        const {done, value} = await rd.read(); if (done) break;
+        armStall();
+        buf += dec.decode(value, {stream:true});
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const ln of lines) {
+          if (!ln.startsWith('data:')) continue;
+          const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+          let j; try { j = JSON.parse(s); } catch { continue; }
+          if (j.error) throw new Error(j.error.message || JSON.stringify(j));
+          if (j.usage) usage = j.usage;
+          if (j.timings) timings = j.timings;
+          const d = j.choices?.[0]?.delta; if (!d) continue;
+          if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {   // 流式 tool_calls: 按 index 累积(arguments 可能分片)
+            const k = tc.index ?? 0; const a = toolAcc[k] || (toolAcc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
+            if (tc.id) a.id = tc.id; if (tc.function?.name) a.function.name = tc.function.name;
+            if (tc.function?.arguments != null) a.function.arguments += tc.function.arguments;
+            if (ttft === null) ttft = performance.now()-t0;
+          }
+          const rc = d.reasoning_content || '', c = d.content || '';
+          if (rc || c) { if (ttft === null) ttft = performance.now()-t0; nchunks++; }
+          think += rc; answer += c;
+          // 兼容把 <think>…</think> 直接放进 content 的模型
+          let t = think, a = answer;
+          const m = a.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+          if (m) { t += m[1]; a = a.slice(m[0].length); }
+          paint(ui, t, a);
+        }
+      }
+      const m = answer.match(/^\s*<think>([\s\S]*?)<\/think>\s*/);
+      if (m) { think += m[1]; answer = answer.slice(m[0].length); }
+      paint(ui, think, answer);
+      msg = { content: answer, reasoning_content: think };
+      const tcs = toolAcc.filter(Boolean); if (tcs.length) msg.tool_calls = tcs;
+    }
+    // ---------- 多轮工具调用循环 ----------
+    // 模型可以在一轮对话里连续多次调用工具。每执行完一批工具，就把 assistant(tool_calls)
+    // 和 role=tool 结果回填，再请求模型；只要模型又发出 tool_calls 就继续，直到给出最终
+    // 文本回答或达到 MAX_TOOL_ROUNDS，避免无限循环。绝不在正文里把工具调用 JSON 显示给用户。
+    const MAX_TOOL_ROUNDS = 8;
+    const toolLogAll = [];
+    const readMessageFromResponse = async (resp) => {
+      // 统一解析流式/非流式响应，返回 {content, reasoning_content, tool_calls}
+      if (!body.stream) {
+        const j = await resp.json();
+        if (j.error) throw new Error(j.error.message || JSON.stringify(j));
+        usage = j.usage || usage;
+        timings = j.timings || j.usage?.timings || timings;
+        const m = j.choices?.[0]?.message || {};
+        return { content:m.content || '', reasoning_content:m.reasoning_content || '', tool_calls:m.tool_calls || [] };
+      }
+      let text = '', rc = '', calls = [];
+      const acc = [];
+      const rd = resp.body.getReader(), dec = new TextDecoder(); let buf = '';
+      while (true) {
+        const {done, value} = await rd.read(); if (done) break;
+        armStall(); buf += dec.decode(value, {stream:true});
+        const lines = buf.split('\n'); buf = lines.pop();
+        for (const ln of lines) {
+          if (!ln.startsWith('data:')) continue;
+          const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+          let j; try { j = JSON.parse(s); } catch { continue; }
+          if (j.error) throw new Error(j.error.message || JSON.stringify(j));
+          if (j.usage) usage = j.usage;
+          if (j.timings) timings = j.timings;
+          const d = j.choices?.[0]?.delta; if (!d) continue;
+          if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {
+            const k = tc.index ?? 0; const a = acc[k] || (acc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
+            if (tc.id) a.id = tc.id; if (tc.function?.name) a.function.name = tc.function.name;
+            if (tc.function?.arguments != null) a.function.arguments += tc.function.arguments;
+          }
+          const drc = d.reasoning_content || '', dc = d.content || '';
+          if (drc || dc) nchunks++;
+          rc += drc; text += dc;
+          let vt = rc, va = text;
+          const mm = va.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+          if (mm) { vt += mm[1]; va = va.slice(mm[0].length); }
+          paint(ui, vt, va);
+        }
+      }
+      calls = acc.filter(Boolean);
+      return { content:text, reasoning_content:rc, tool_calls:calls };
+    };
+
+    let workingMsgs = activeMessages;
+    let cur = { content: answer, reasoning_content: think, tool_calls: (msg.tool_calls || []) };
+    let rounds = 0;
+    while (rounds < MAX_TOOL_ROUNDS) {
+      const calls = canUseTools ? normalizeToolCalls(cur) : [];
+      if (!calls.length) break;                       // 模型已给出最终文本回答
+      rounds++;
+      answer = cur.content || '';
+      think = cur.reasoning_content || '';
+      paint(ui, think, answer || `正在调用工具（第 ${rounds} 轮）…`);
+      const pendingToolPanels = appendToolPanels(ui, calls, null, true);
+      // 工具执行期间没有模型 SSE 数据，不应占用推理流的 90 秒无数据计时。
+      clearTimeout(stallTimer);
+      const rawResults = await Promise.all(calls.map(runToolCall));
+      // 提取绘图结果: 图像渲染到回答气泡的画板, base64 不回填给 LLM(省 context)。
+      const extracted = rawResults.map(extractPlots);
+      const toolResults = extracted.map(e => e.clean);
+      extracted.forEach(e => (e.plots || []).forEach(p => appendPlotBoard(ui, p)));
+      finishToolPanels(pendingToolPanels, toolResults);
+      armStall();
+      for (let i = 0; i < calls.length; i++) {
+        toolLogAll.push({ name: calls[i]?.function?.name || calls[i]?.name || 'tool', arguments: parseToolArgs(calls[i]), result: String(toolResults[i] ?? '').slice(0, 20000) });
+      }
+      const hasMore = rounds < MAX_TOOL_ROUNDS;
+      const toolGuideText = hasMore
+        ? '工具已执行。若还需其他工具就继续通过 tool_calls 调用；材料齐备后直接回答用户最初的问题，不要把工具调用的 JSON/XML 当文字写进回答，也不要回答“我调用了什么工具”本身。最终回答末尾加“总结”段落。'
+        : '工具已执行。现在直接回答用户最初的问题，不要再调用工具；不要把工具调用 JSON 写进正文。最终回答末尾加“总结”段落。';
+      // Qwen/llama.cpp chat template 要求 system message 只在最开头，故用 user 角色回填引导。
+      workingMsgs = workingMsgs.concat([
+        {role:'assistant', content: cur.content || '', tool_calls: calls},
+        ...calls.map((call, i) => ({role:'tool', tool_call_id:call.id || ('tool_local_' + rounds + '_' + i), name:call?.function?.name || call?.name, content:String(toolResults[i])})),
+        {role:'user', content: toolGuideText}
+      ]);
+      showThinking(ui, true);     // 工具已完成，等待模型根据结果继续或生成最终回答
+      const rNext = await doRequest(workingMsgs, {stream: $('stream').checked});
+      cur = await readMessageFromResponse(rNext);
+    }
+    if (toolLogAll.length) toolLog = toolLogAll;
+    answer = cur.content || ''; think = cur.reasoning_content || '';
+    // 清理正文里可能残留的工具调用 XML 块（防止模型仍把调用当文本吐出时污染显示）
+    answer = answer.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '').trim();
+    paint(ui, think, answer);
+    logWork('助手', answer);   // 工作日志: 记录最终回复
+    if (rounds > 0) appendAnswerSummary(ui, answer);
+    if (session !== chatSession) return;     // 生成期间用户已切到新对话: 不再改动新对话的状态
+    history.push({role:'assistant', content: answer});
+
+    const total = (performance.now()-t0)/1000;
+    const ct = usage?.completion_tokens ?? nchunks;
+    const legacyMetrics = usage?.geniex_metrics || {};
+    const modelTtftMs = Number(legacyMetrics.ttft_ms);
+    // llama.cpp reports these in the final SSE chunk's top-level `timings` object.
+    // Keep the legacy names as a fallback for compatible older servers.
+    const prefillSpeed = Number(timings?.prompt_per_second ?? legacyMetrics.prefill_tokens_per_second);
+    const decodeSpeed = Number(timings?.predicted_per_second ?? legacyMetrics.decode_tokens_per_second);
+    const promptTimeMs = Number(timings?.prompt_ms ?? legacyMetrics.prompt_time_ms);
+    const decodeTimeMs = Number(timings?.predicted_ms ?? legacyMetrics.decode_time_ms);
+    const stats = [];
+    if (Number.isFinite(modelTtftMs) && modelTtftMs > 0) stats.push(`模型 TTFT ${(modelTtftMs/1000).toFixed(2)}s`);
+    if (body.stream && ttft !== null) stats.push(`首字到达 ${(ttft/1000).toFixed(2)}s`);
+    if (Number.isFinite(prefillSpeed) && prefillSpeed > 0) stats.push(`Prefill ${prefillSpeed.toFixed(1)} tok/s`);
+    if (Number.isFinite(decodeSpeed) && decodeSpeed > 0) stats.push(`Decode ${decodeSpeed.toFixed(1)} tok/s`);
+    else if (ct > 0 && total > 0) stats.push(`端到端平均 ${(ct/total).toFixed(1)} tok/s`);
+    stats.push(`总 ${total.toFixed(1)}s`, `${ct} tokens`);
+    if (Number.isFinite(promptTimeMs) && promptTimeMs > 0) stats.push(`模型预填充 ${(promptTimeMs/1000).toFixed(2)}s`);
+    if (Number.isFinite(decodeTimeMs) && decodeTimeMs > 0) stats.push(`模型解码 ${(decodeTimeMs/1000).toFixed(2)}s`);
+    if (usage?.prompt_tokens) stats.push(`prompt ${usage.prompt_tokens}`);
+    ui.stats.textContent = stats.join(' · ');
+    saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: ui.stats.textContent });
+  } catch (e) {
+    if (session !== chatSession) return;      // 已切到新对话: 旧请求被中止是预期行为, 不报错也不改历史
+    if (!ui) ui = probeNote || addMsg('assistant', {});
+    if (e.name === 'AbortError' && stalled) {
+      history.pop();
+      ui.bubble.parentElement.classList.add('error');
+      ui.body.textContent = probing
+        ? 'LLM 响应检测超过 ' + (requestStallMs/1000) + ' 秒没有响应，本轮推理未继续。'
+        : '服务超过 ' + (requestStallMs/1000) + ' 秒没有响应, 已停止等待。';
+      ui.stats.textContent = probing
+        ? '检查本机推理服务是否仍在运行；原问题未发送给模型。'
+        : `已收到短探测；正式请求无新数据。估算输入 ${fit.used}/${fit.limit} tokens（模型 nctx=${L}），裁剪历史 ${fit.dropped} 条；预估包含系统提示、工具定义和回复预留。`;
+      $('input').value = text;
+      if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+    } else if (e.name === 'AbortError') {
+      ui.stats.textContent = '已停止';
+      ui.body.querySelectorAll('.thinking').forEach(el => el.remove());   // 还没出字就停止: 去掉动态提示
+      if (!ui.body.textContent.trim() && !ui.body.children.length) ui.body.textContent = '(已停止)';
+      if (answer) { history.push({role:'assistant', content: answer}); saveExchange(ui, convId, { text, img, answer, think, toolLog, stats: '已停止' }); }
+      else {
+        history.pop();
+        if (probing) {
+          ui.body.textContent = 'LLM 响应检测已停止，本轮推理未继续。';
+          $('input').value = text;
+          if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        } else {
+          $('input').value = text;
+          if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        }
+      }
+    } else {
+      history.pop();   // 失败的这轮不留在上下文里
+      ui.bubble.parentElement.classList.add('error');
+      ui.body.textContent = probing
+        ? 'LLM 响应检测失败，本轮推理未继续：' + String(e.message || e)
+        : String(e.message || e);
+      let hint = '';
+      if (probing) {
+        hint = '检查服务状态后可直接重试；原问题和图片已保留。';
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+      } else if (e instanceof TypeError && /fetch|network|Load failed/i.test(String(e.message))) {
+        ui.body.textContent = 'Local LLM 连接中断:手机本机推理服务没有响应(可能已关闭或崩溃)。';
+        hint = '请重新运行 应用控制栏;状态灯变绿后再发送。刚才这条消息已保留在输入框。';
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+        loadModels();
+      } else if (img && /not support content part type/.test(String(e))) {
+        markNoVision($('model').value);
+        hint = '该模型不是 VLM,不接受图片。请切换到 VLM 模型(如 Qwen3.5-4B)后重发;图片已保留在输入框。';
+        pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show');
+        $('input').value = text;
+      } else if (/Multimodal generation failed|-201201|VLM generate fail/i.test(String(e))) {
+        hint = 'VLM 推理后端返回失败（可能在视觉编码、提示词处理或文本生成阶段；不等于 mmproj 一定未加载）。' +
+          String(e.message || e).slice(0, 180) +
+          '。仅对明确的 prefix-reuse 错误自动重置上下文并重试一次；其他错误请检查主模型/mmproj 配对、可用内存，并查看 Android Logcat。';
+      }
+      ui.stats.textContent = hint;
+    }
+    const nativeRecoveryNeeded = nativeAndroid && (
+      e.name === 'AbortError' || /Multimodal generation failed|-201201|VLM generate fail|wait_signal_locked|DSPQUEUE/i.test(String(e))
+    );
+    if (nativeRecoveryNeeded) {
+      if (!probing && /Multimodal generation failed|-201201|VLM generate fail|wait_signal_locked|DSPQUEUE/i.test(String(e))) {
+        $('input').value = text;
+        if (img) { pendingImage = img; $('previewImg').src = img; $('preview').classList.add('show'); }
+      }
+      if (ui) ui.stats.textContent = stalled
+        ? '90 秒无数据，正在强制重启隔离推理进程并重新加载模型…'
+        : '正在结束本轮推理并重启隔离推理进程…';
+      await recoverAndroidEngine(ui);
+    }
+  } finally { if (session === chatSession) { clearTimeout(stallTimer); stopReady = false; setBusy(false); controller = null; } }
+}
+
+// ---------- 保存到 SQLite(serve.ps1 的 /api/chat/save 写入 data\chats.db) ----------
+function setTopTitle(t) { $('topTitle').textContent = String(t || '新对话').replace(/\s+/g, ' ').trim().slice(0, 60) || '新对话'; }
+async function saveExchange(ui, convId, ex) {
+  const userMsg = { role:'user', content: ex.text || '', image: ex.img || null };
+  const asstMsg = { role:'assistant', content: ex.answer || '', thinking: ex.think || null,
+                    tool_calls: ex.toolLog ? JSON.stringify(ex.toolLog) : null, stats: ex.stats || null };
+  try {
+    const r = await fetch('/api/chat/save', { method:'POST', headers:localApiHeaders({'Content-Type':'application/json'}),
+      body: JSON.stringify({ conversation_id: convId, title: $('topTitle').textContent, model: $('model').value, messages: [userMsg, asstMsg] }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    ui.stats.textContent += ' · 已保存';
+  } catch (e) {
+    ui.stats.textContent += ' · ⚠ 未能保存到数据库: ' + (e.message || e);
+  }
+}
+
+// ---------- 新对话 ----------
+// 已完成的对话早已逐轮保存; 这里只需中止进行中的生成, 换一个新的对话 ID 与空白界面。
+function newChat() {
+  chatSession++;
+  clearTimeout(stallTimer); stalled = false;
+  if (nativeAndroid && controller) void recoverAndroidEngine();
+  controller?.abort(); controller = null;
+  setBusy(false);
+  conversationId = newId();
+  history = [];
+  pendingImage = null; $('preview').classList.remove('show');
+  chat.innerHTML = EMPTY_HTML;
+  main.scrollTop = 0;
+  setTopTitle('新对话');
+}
+$('newChat').onclick = newChat;
+$('send').onclick = send;
+$('stop').onclick = () => { if (stopReady && !$('stop').disabled) controller?.abort(); };
+let lastKeyboardRequestAt = 0;
+function ensureAndroidKeyboard() {
+  if (!nativeAndroid || document.activeElement !== $('input')) return;
+  const now = performance.now();
+  if (now - lastKeyboardRequestAt < 150) return;
+  lastKeyboardRequestAt = now;
+  try { window.LocalLLMNative?.showSoftKeyboard?.(); } catch (e) { console.warn('Could not request Android keyboard', e); }
+}
+// focus handles the first tap; click retries when the textarea kept focus after the keyboard was dismissed.
+$('input').addEventListener('focus', ensureAndroidKeyboard);
+$('input').addEventListener('click', ensureAndroidKeyboard);
+$('input').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+});
+$('input').addEventListener('input', e => {
+  e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 180)+'px';
+});
+$('clear').onclick = newChat;   // 清空 = 新对话(旧对话已在数据库里, 不会被后续消息混入)
+
+(async () => {
+  try {
+    CFG = await (await fetch('/config.json', {cache:'no-store'})).json();
+    if (CFG.api) $('endpoint').value = CFG.api;
+    if (!localStorage.getItem('gx_model') && CFG.model) $('model').value = CFG.model;
+  } catch { /* 直接用 file:// 打开时没有 config.json, 保持原有行为 */ }
+  loadModels();
+})();
+</script>
+</body>
+</html>

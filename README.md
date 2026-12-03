@@ -4,8 +4,9 @@
 
 - **Windows 端**：GenieX CLI + PowerShell WebUI（`Start.bat` 一键启动）
 - **Android 端**：原生 llama.cpp + Hexagon HTP（NPU）的独立 App（`com.idea2realSoft.NPUAgent`）
+- **iOS 端**：Swift App + WKWebView + llama.cpp Metal GPU 后端（`com.idea2realSoft.NPUAgent`）
 
-两端共用一套聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
+三端共用同源聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
 
 ---
 
@@ -83,6 +84,15 @@
 
 > **未来的所有旗舰手机**：本 App 走高通 Hexagon HTP 通用后端（llama.cpp ggml-htp），不绑定特定芯片。只要新旗舰搭载带 HTP 的骁龙平台（含后续 8 Elite / 8 Gen 系列及 2nm 及更新工艺迭代），即可运行；新芯片只需更新对应 HTP 后端库，无需改动上层逻辑。非骁龙或无 HTP 的设备**无法运行**（无 CPU fallback）。安装需开启「开发者选项 → USB 安装」。
 
+### iOS App
+| 项目 | 要求 |
+|---|---|
+| 系统版本 | iOS 16.4 起 |
+| 架构 | `arm64`（iPhone / iPad） |
+| 推理后端 | llama.cpp Metal GPU（GGML_METAL + 内嵌 shader），**非 Apple Neural Engine**；GGUF 与 mmproj 可直接复用 Android 端文件 |
+| 运行形态 | 单进程：WKWebView + 本机 :18690 WebUI + :18181 OpenAI 兼容代理 + :18182 llama-server 线程 |
+| 编译验证 | Xcode 27.2 / Swift 6.4.2，模拟器 Release 构建通过 |
+
 ### Windows 端
 - **ARM64 Windows（Windows on Snapdragon）**：依赖 GenieX CLI 的 QNN HTP NPU 运行时
 - 需安装 GenieX CLI（`geniex`）、PowerShell 5+、curl
@@ -136,6 +146,23 @@
 
    > Android 以 `applicationId`（`com.idea2realSoft.NPUAgent`）+ 签名证书判定应用身份，**与 APK 文件名无关**。只要这两者不变，改名的 APK 仍是同应用升级，导入的模型、设置、会话等 App 私有数据全部保留，不需要重建环境。
 
+### iOS（Xcode 源码编译）
+1. 准备 Xcode 15+（含 Command Line Tools）、CMake ≥ 3.28、XcodeGen
+2. 初始化 submodule：`git submodule update --init --recursive`
+3. 一键构建模拟器版：
+   ```bash
+   ./ios/Scripts/build.sh simulator     # 自动构建 llama.cpp Metal 静态库 + 生成 Xcode 工程 + 编译 App
+   ```
+   产物：`ios/build/DerivedData/Build/Products/Release-iphonesimulator/NPUAgent.app`
+4. 真机版（需配置签名团队）：
+   ```bash
+   DEVELOPMENT_TEAM=XXXXXXXX ./ios/Scripts/build.sh device
+   ```
+5. 手动路径：先 `./ios/Scripts/build_llama_ios.sh all` 生成 `ios/build/llama-libs/`，再用 Xcode 打开 `ios/NPUAgent.xcodeproj` 直接 Run/Archive。
+6. 若需重新生成工程：`xcodegen generate --spec ios/project.yml`。
+
+模型、mmproj、RAG 库通过 App 顶部工具栏导入到沙盒 `Documents/`；Demo 不依赖 Desktop 端服务。
+
 ### 模型导入（Android）
 App 内点「导入 GGUF」选主模型、`导入 mmproj` 选视觉投影文件。文件经系统文件选择器复制到 App 私有目录 `files/models/`（非 root 无法直接 adb 推送）。主模型 + mmproj 配对示例：`ggml_Qwen3.5-4B-Q4_0-imatembd.gguf` + `qwen35-4b-mmproj-f16.gguf`。
 
@@ -151,6 +178,11 @@ LocalLLMTest/
 ├── websearch.ps1       # 多引擎联网搜索
 ├── watch-geniex.ps1    # GenieX 日志看门狗
 ├── android/            # Android App（Kotlin + llama.cpp JNI）
+├── ios/                # iOS App（Swift + WKWebView + llama.cpp Metal）
+│   ├── NPUAgent.xcodeproj / project.yml
+│   ├── NPUAgent/        # App / Server / Engine / Tools / Storage / Resources
+│   ├── Config/iOS.xcconfig
+│   └── Scripts/         # build.sh / build_llama_ios.sh
 │   └── app/src/main/
 │       ├── assets/index.html   # 端内 WebUI（与 Windows 版同源）
 │       ├── assets/skills/       # history24-search / Biographies-search / create-skill
@@ -171,11 +203,14 @@ LocalLLMTest/
 - 版本：**v0.1.8**（versionCode 22，git tag `v0.1.8`，未发布）
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
+- iOS：Swift 5 / UIKit + SwiftUI / WKWebView / llama.cpp `e0f884d40` + Metal（GGML_METAL + 内嵌 shader）/ XcodeGen 2.49
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
 
 ## ⚠️ 已知限制
 
 - Android 端为 NPU-only，无 CPU 回退；非骁龙 HTP 设备不可用
 - 仅提供 ARM64 APK
+- iOS 端走 Metal GPU（非 ANE），不支持 Android 的 Hexagon HTP 设备参数；无 Python/邮件/沙盒 Shell 工具，RAG 仅关键词检索
+- iOS 真机构建需要 Apple 开发者签名；`build.sh device` 通过 `DEVELOPMENT_TEAM` 传入团队 ID
 - 模型、RAG 索引、个人记忆与工作日志（`Memory/Soul.md`、`Memory/memory.md`、`Memory/worklog/`）不纳入版本控制；Android 端从内嵌模板首次生成到 App 私有 `files/Memory/`
 - Windows 端工具 `exec` 可执行本机命令，仅建议在可信本地环境启用

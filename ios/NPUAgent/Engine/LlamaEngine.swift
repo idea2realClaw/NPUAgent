@@ -1,0 +1,134 @@
+import Foundation
+import SwiftUI
+
+/// Loads and owns the in-process llama-server. iOS cannot fork a persistent
+/// engine process like Android's `:llm` service, so the native server runs on a
+/// worker thread and the app keeps the last load arguments for `/recover`.
+final class LlamaEngine: ObservableObject {
+    struct LoadArgs {
+        let model: String
+        let mmproj: String
+        let context: Int
+        let modelID: String
+    }
+
+    static let shared = LlamaEngine()
+
+    @Published private(set) var loaded = false
+    @Published private(set) var status = "本机推理未加载"
+    @Published private(set) var progress = 0
+
+    private let defaults = UserDefaults.standard
+    private let workQueue = DispatchQueue(label: "npuagent.engine", qos: .userInitiated)
+    private let enginePort = 18_182
+    private var lastLoad: LoadArgs?
+
+    init() {
+        if defaults.bool(forKey: "engine_loaded"),
+           let model = defaults.string(forKey: "engine_model_path"), !model.isEmpty {
+            lastLoad = LoadArgs(model: model,
+                                mmproj: defaults.string(forKey: "engine_mmproj_path") ?? "",
+                                context: defaults.integer(forKey: "engine_context"),
+                                modelID: defaults.string(forKey: "engine_model_id") ?? "local/model")
+        }
+    }
+
+    var contextSize: Int {
+        get {
+            let value = defaults.integer(forKey: "context_size")
+            return (12_288...32_768).contains(value) ? value : 16_384
+        }
+        set { defaults.set(newValue, forKey: "context_size") }
+    }
+
+    /// Start the native server and wait for /health. Completion runs on the main queue.
+    func load(model: String, mmproj: String, context: Int, modelID: String,
+              completion: @escaping (Result<Void, NSError>) -> Void) {
+        workQueue.async {
+            self.stopInternal()
+            let args = LoadArgs(model: model, mmproj: mmproj, context: context, modelID: modelID)
+            guard LlamaEngineBridge.start(withModel: model, mmproj: mmproj, contextSize: context,
+                                                   modelId: modelID, port: self.enginePort) else {
+                DispatchQueue.main.async { completion(.failure(NSError(domain: "LlamaEngine", code: 1, userInfo: [NSLocalizedDescriptionKey: "llama-server 启动参数无效或引擎已在运行"]))) }
+                return
+            }
+            let deadline = Date().addingTimeInterval(15 * 60)
+            var lastReport = -1
+            while Date() < deadline {
+                if self.healthCode() == 200 {
+                    self.lastLoad = args
+                    self.persist(args)
+                    DispatchQueue.main.async {
+                        self.loaded = true
+                        self.progress = 100
+                        self.status = "模型已就绪 · 上下文 \(context / 1024)K · Metal GPU"
+                        completion(.success(()))
+                    }
+                    return
+                }
+                let elapsed = Int(Date().timeIntervalSince(deadline.addingTimeInterval(-15 * 60)))
+                if elapsed / 3 != lastReport {
+                    lastReport = elapsed / 3
+                    let pct = min(95, elapsed * 2)
+                    DispatchQueue.main.async {
+                        self.progress = pct
+                        self.status = "加载模型 \(pct)% · 已用 \(elapsed / 60)分\(elapsed % 60)秒"
+                    }
+                }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            self.stopInternal()
+            DispatchQueue.main.async { completion(.failure(NSError(domain: "LlamaEngine", code: 2, userInfo: [NSLocalizedDescriptionKey: "模型加载超过 15 分钟，请检查 GGUF/mmproj 文件"]))) }
+        }
+    }
+
+    func stop() {
+        workQueue.async { self.stopInternal() }
+    }
+
+    func recover() -> Bool {
+        guard let args = lastLoad else { return false }
+        let semaphore = DispatchSemaphore(value: 0)
+        var ok = false
+        load(model: args.model, mmproj: args.mmproj, context: args.context, modelID: args.modelID) { result in
+            ok = if case .success = result { true } else { false }
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + 16 * 60)
+        return ok
+    }
+
+    func healthCode() -> Int {
+        guard let url = URL(string: "http://127.0.0.1:\(enginePort)/health") else { return -1 }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
+        request.httpMethod = "GET"
+        let semaphore = DispatchSemaphore(value: 0)
+        var code = -1
+        URLSession.shared.dataTask(with: request) { _, response, _ in
+            code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            semaphore.signal()
+        }.resume()
+        _ = semaphore.wait(timeout: .now() + 2.5)
+        return code
+    }
+
+    // MARK: - internal
+
+    private func stopInternal() {
+        LlamaEngineBridge.stop()
+        defaults.set(false, forKey: "engine_loaded")
+        DispatchQueue.main.async {
+            self.loaded = false
+            self.progress = 0
+            self.status = "本机模型已停止"
+        }
+    }
+
+    private func persist(_ args: LoadArgs) {
+        defaults.set(true, forKey: "engine_loaded")
+        defaults.set(args.model, forKey: "engine_model_path")
+        defaults.set(args.mmproj, forKey: "engine_mmproj_path")
+        defaults.set(args.context, forKey: "engine_context")
+        defaults.set(args.modelID, forKey: "engine_model_id")
+    }
+}
