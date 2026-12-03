@@ -8,6 +8,9 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 IOS="$ROOT/ios"
 MODE="${1:-simulator}"
 CONFIG="${CONFIG:-Release}"
+# Use the team Xcode has selected unless the caller overrides it.
+DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-$(defaults read com.apple.dt.Xcode IDEProvisioningTeamManagerLastSelectedTeamID 2>/dev/null || true)}"
+CODE_SIGN_STYLE="${CODE_SIGN_STYLE:-Automatic}"
 
 XCODEGEN="${XCODEGEN:-$(command -v xcodegen || true)}"
 if [[ -z "$XCODEGEN" && -x /tmp/npuagent-tools/xcodegen-pkg/xcodegen/bin/xcodegen ]]; then
@@ -50,6 +53,10 @@ else
 fi
 
 echo "==> building NPUAgent for $SDK ($CONFIG)"
+XCODEBUILD_ARGS=()
+if [[ "$MODE" == "device" ]]; then
+    XCODEBUILD_ARGS+=(-allowProvisioningUpdates CODE_SIGN_STYLE="$CODE_SIGN_STYLE")
+fi
 xcodebuild \
     -project "$IOS/NPUAgent.xcodeproj" \
     -scheme NPUAgent \
@@ -59,6 +66,7 @@ xcodebuild \
     CODE_SIGNING_ALLOWED="$SIGN_ALLOWED" \
     CODE_SIGNING_REQUIRED="$SIGN_REQUIRED" \
     ${DEVELOPMENT_TEAM:+DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM"} \
+    "${XCODEBUILD_ARGS[@]}" \
     build
 
 echo "==> products:"
