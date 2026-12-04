@@ -1,6 +1,6 @@
 # NPUAgent iOS 测试版 · 朋友安装指南
 
-> 版本：0.4.0 (build 2) · 分发方式：TestFlight 外部测试 · 更新：2026-12-04
+> 版本：0.4.1 (build 3) · 分发方式：TestFlight 外部测试 · 更新：2026-12-04
 
 ## 一、安装 TestFlight 版 NPUAgent
 
