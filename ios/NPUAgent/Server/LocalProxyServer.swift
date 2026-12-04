@@ -116,7 +116,7 @@ final class LocalProxyServer {
         var buffer = Data()
         let terminator = Data("\r\n\r\n".utf8)
         let deadline = Date().addingTimeInterval(20)
-        while !buffer.contains(terminator), Date() < deadline {
+        while buffer.range(of: terminator) == nil, Date() < deadline {
             var bytes = [UInt8](repeating: 0, count: 16 * 1024)
             let n = bytes.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
             if n <= 0 { return nil }

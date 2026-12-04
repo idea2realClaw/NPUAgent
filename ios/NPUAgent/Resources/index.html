@@ -216,7 +216,19 @@ const savedTools = localStorage.getItem('gx_tools');
 if (savedTools !== null) $('tools').checked = savedTools === '1';
 $('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
 $('endpoint').readOnly = true;
-const base = () => 'http://127.0.0.1:18181';
+// API base comes from the local UI server's /config.json so iOS, macOS and
+// desktop builds can use different loopback ports without patching the page.
+let apiBase = 'http://127.0.0.1:18181';
+const base = () => apiBase;
+fetch('/config.json', { cache: 'no-store' })
+  .then(r => r.ok ? r.json() : null)
+  .then(cfg => {
+    if (cfg && cfg.api) {
+      apiBase = cfg.api;
+      $('endpoint').value = cfg.api;
+    }
+  })
+  .catch(() => {});
 
 // ---------- 连接状态 ----------
 // 在线检测用 llama.cpp 的 GET /health; /v1/ 根路径不是有效探测端点。

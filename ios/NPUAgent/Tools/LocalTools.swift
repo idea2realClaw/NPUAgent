@@ -56,7 +56,7 @@ final class LocalTools {
             case "skill_list":
                 return skills.list().joined(separator: "\n")
             default:
-                return "[tool_error] Unsupported iOS tool: \(name)"
+                return "[tool_error] Unsupported local tool: \(name)"
             }
         } catch {
             return "[tool_error] \(error.localizedDescription)"

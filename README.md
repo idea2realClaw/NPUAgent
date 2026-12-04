@@ -5,8 +5,9 @@
 - **Windows 端**：GenieX CLI + PowerShell WebUI（`Start.bat` 一键启动）
 - **Android 端**：原生 llama.cpp + Hexagon HTP（NPU）的独立 App（`com.idea2realSoft.NPUAgent`）
 - **iOS 端**：Swift App + WKWebView + llama.cpp Metal GPU 后端（`com.idea2realSoft.NPUAgent`）
+- **macOS 端**：Swift App + WKWebView + llama.cpp Metal GPU 后端（`com.idea2realSoft.NPUAgentMac`，Apple Silicon 原生 arm64）
 
-三端共用同源聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
+四端共用同源聊天 WebUI（`index.html`），界面与交互一致。默认模型为 `unsloth/Qwen3.5-4B-GGUF:Q4_0`（VLM，支持图片）。
 
 ---
 
@@ -93,6 +94,16 @@
 | 运行形态 | 单进程：WKWebView + 本机 :18690 WebUI + :18181 OpenAI 兼容代理 + :18182 llama-server 线程 |
 | 编译验证 | Xcode 27.2 / Swift 6.4.2，模拟器 Release 构建通过 |
 
+### macOS App
+| 项目 | 要求 |
+|---|---|
+| 系统版本 | macOS 12.0 起 |
+| 架构 | Apple Silicon 原生 `arm64`（Metal GPU） |
+| 推理后端 | llama.cpp Metal GPU（GGML_METAL + 内嵌 shader），**非 Apple Neural Engine**；GGUF / mmproj 与 Android / iOS 通用 |
+| 运行形态 | 单进程：WKWebView + 本机 `:28690` WebUI + `:28181` OpenAI 兼容代理 + `:28182` llama-server 线程；端口可用 UserDefaults `ui_port` / `api_port` / `engine_port` 覆盖 |
+| 数据目录 | `~/Library/Application Support/NPUAgent/`（不污染 `~/Documents`） |
+| 签名 | 默认 ad-hoc 签名（`CODE_SIGN_IDENTITY=-`），本机直接运行即可 |
+
 ### Windows 端
 - **ARM64 Windows（Windows on Snapdragon）**：依赖 GenieX CLI 的 QNN HTP NPU 运行时
 - 需安装 GenieX CLI（`geniex`）、PowerShell 5+、curl
@@ -163,6 +174,24 @@
 
 模型、mmproj、RAG 库通过 App 顶部工具栏导入到沙盒 `Documents/`；Demo 不依赖 Desktop 端服务。
 
+### macOS（Apple Silicon，源码编译）
+1. 准备 Xcode 15+（含 Command Line Tools）、CMake ≥ 3.28、XcodeGen；初始化 submodule：`git submodule update --init --recursive`
+2. 一键构建并启动：
+   ```bash
+   ./macos/Scripts/build.sh run     # 自动构建 llama.cpp Metal 静态库 + 生成工程 + 编译 + open
+   ```
+   只构建不启动：`./macos/Scripts/build.sh`
+3. 产物：`macos/build/DerivedData/Build/Products/Release/NPUAgent.app`
+4. 端口：macOS 默认 `:28690` / `:28181` / `:28182`，避免与本机 Python/Windows WebUI 的 `:18690` 冲突；如需改回标准端口：
+   ```bash
+   defaults write com.idea2realSoft.NPUAgentMac ui_port -int 18690
+   defaults write com.idea2realSoft.NPUAgentMac api_port -int 18181
+   defaults write com.idea2realSoft.NPUAgentMac engine_port -int 18182
+   ```
+   然后重启 App。
+5. 模型 / mmproj 通过顶部工具栏导入；也可直接放到 `~/Library/Application Support/NPUAgent/models/`。
+6. 诊断接口：`http://127.0.0.1:28690/api/engine/status`、`POST /api/engine/load`、`POST /api/engine/smoke`。
+
 ### 模型导入（Android）
 App 内点「导入 GGUF」选主模型、`导入 mmproj` 选视觉投影文件。文件经系统文件选择器复制到 App 私有目录 `files/models/`（非 root 无法直接 adb 推送）。主模型 + mmproj 配对示例：`ggml_Qwen3.5-4B-Q4_0-imatembd.gguf` + `qwen35-4b-mmproj-f16.gguf`。
 
@@ -183,6 +212,11 @@ LocalLLMTest/
 │   ├── NPUAgent/        # App / Server / Engine / Tools / Storage / Resources
 │   ├── Config/iOS.xcconfig
 │   └── Scripts/         # build.sh / build_llama_ios.sh
+├── macos/              # macOS App（Swift + WKWebView + llama.cpp Metal，复用 ios/ 的共享层）
+│   ├── NPUAgentMac.xcodeproj / project.yml
+│   ├── NPUAgent/        # App（AppKit 适配）/ Supporting / Resources
+│   ├── Config/macOS.xcconfig
+│   └── Scripts/         # build.sh / build_llama_macos.sh
 │   └── app/src/main/
 │       ├── assets/index.html   # 端内 WebUI（与 Windows 版同源）
 │       ├── assets/skills/       # history24-search / Biographies-search / create-skill
@@ -204,6 +238,7 @@ LocalLLMTest/
 - 推理后端：Windows = GenieX CLI（QNN HTP）；Android = llama.cpp `e0f884d40` + ggml Hexagon HTP（`HTP0`）
 - Android：Kotlin / JVM 17 / NanoHTTPD 2.3.1（loopback 代理）/ OkHttp 4.12
 - iOS：Swift 5 / UIKit + SwiftUI / WKWebView / llama.cpp `e0f884d40` + Metal（GGML_METAL + 内嵌 shader）/ XcodeGen 2.49
+- macOS：Swift 5 / AppKit + SwiftUI / WKWebView / llama.cpp `e0f884d40` + Metal（GGML_METAL + 内嵌 shader）/ XcodeGen 2.49，arm64 原生
 - 默认模型：`unsloth/Qwen3.5-4B-GGUF:Q4_0`（GGUF，VLM）
 
 ## ⚠️ 已知限制
@@ -212,5 +247,6 @@ LocalLLMTest/
 - 仅提供 ARM64 APK
 - iOS 端走 Metal GPU（非 ANE），不支持 Android 的 Hexagon HTP 设备参数；无 Python/邮件/沙盒 Shell 工具，RAG 仅关键词检索
 - iOS 真机构建需要 Apple 开发者签名；`build.sh device` 通过 `DEVELOPMENT_TEAM` 传入团队 ID
+- macOS 版当前只产出 Apple Silicon（arm64）原生包；Intel Mac 未适配。默认使用 `:28690/:28181/:28182` 独立端口，避免与桌面 Python WebUI 冲突；WebUI 从 `/config.json` 动态读取 API 地址。
 - 模型、RAG 索引、个人记忆与工作日志（`Memory/Soul.md`、`Memory/memory.md`、`Memory/worklog/`）不纳入版本控制；Android 端从内嵌模板首次生成到 App 私有 `files/Memory/`
 - Windows 端工具 `exec` 可执行本机命令，仅建议在可信本地环境启用

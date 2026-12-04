@@ -82,10 +82,13 @@ final class SkillStore {
         var name = "", description = "", tags = "", match = ""
         var body = raw
         if raw.hasPrefix("---") {
-            let parts = raw.split(separator: "---", maxSplits: 1, omittingEmptySubsequences: false)
-            if parts.count > 1 {
-                for line in parts[0].split(separator: "\n").dropFirst() {
-                    let kv = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            // Split the YAML-ish frontmatter without relying on the
+            // macOS-13-only String.split(separator:maxSplits:) overload.
+            let afterFirst = raw.dropFirst(3)
+            if let end = afterFirst.range(of: "---") {
+                let front = afterFirst[..<end.lowerBound]
+                for line in front.split(separator: "\n") {
+                    let kv = Self.splitOnce(String(line), ":")
                     guard kv.count == 2 else { continue }
                     let key = kv[0].trimmingCharacters(in: .whitespaces)
                     let value = kv[1].trimmingCharacters(in: .whitespaces)
@@ -97,9 +100,14 @@ final class SkillStore {
                     default: break
                     }
                 }
-                body = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                body = String(afterFirst[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         return Skill(name: name, description: description, tags: tags, match: match, body: body)
+    }
+
+    private static func splitOnce(_ text: String, _ separator: String) -> [String] {
+        guard let range = text.range(of: separator) else { return [text] }
+        return [String(text[..<range.lowerBound]), String(text[range.upperBound...])]
     }
 }

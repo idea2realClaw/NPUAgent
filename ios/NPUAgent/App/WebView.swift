@@ -45,7 +45,7 @@ struct WebView: UIViewRepresentable {
         private weak var imageTarget: WKWebView?
         private var retries = 0
         private var openPanelHandler: (([URL]?) -> Void)?
-        private let uiURL = URL(string: "http://127.0.0.1:18690/")!
+        private let uiURL = URL(string: "http://127.0.0.1:\(AppPorts.ui)/")!
 
         init(model: WebViewModel) { self.model = model }
 

@@ -142,9 +142,29 @@ final class WebViewModel: ObservableObject {
     func refreshModelInfo() { objectWillChange.send() }
 
     func refreshMemory() {
-        let bytes = os_proc_available_memory()
+        #if os(macOS)
+        let bytes = Self.macOSAvailableMemory()
+        #else
+        let bytes = UInt64(os_proc_available_memory())
+        #endif
         availableMemory = String(format: "%.1f GB", Double(bytes) / 1_073_741_824.0)
     }
+
+    #if os(macOS)
+    private static func macOSAvailableMemory() -> UInt64 {
+        var stats = vm_statistics64_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<vm_statistics64_data_t>.size / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &stats) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { raw in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, raw, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        let pages = UInt64(stats.free_count) + UInt64(stats.inactive_count)
+        return pages * UInt64(vm_page_size)
+    }
+    #endif
 
     // MARK: - internals
 

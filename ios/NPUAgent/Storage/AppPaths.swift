@@ -6,7 +6,14 @@ enum AppPaths {
     static let fm = FileManager.default
 
     static var documents: URL {
-        fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        #if os(macOS)
+        // macOS has a shared ~/Documents; keep NPUAgent data in its own
+        // Application Support folder so it cannot collide with user files.
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return ensure(base.appendingPathComponent("NPUAgent", isDirectory: true))
+        #else
+        return fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        #endif
     }
 
     static var models: URL { ensure(documents.appendingPathComponent("models", isDirectory: true)) }

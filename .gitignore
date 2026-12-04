@@ -224,4 +224,10 @@ ios/DerivedData/
 ios/NPUAgent.xcodeproj/project.xcworkspace/xcuserdata/
 ios/NPUAgent.xcodeproj/xcuserdata/
 
+# macOS build artifacts and Xcode user data
+macos/build/
+macos/DerivedData/
+macos/NPUAgentMac.xcodeproj/project.xcworkspace/xcuserdata/
+macos/NPUAgentMac.xcodeproj/xcuserdata/
+
 .DS_Store

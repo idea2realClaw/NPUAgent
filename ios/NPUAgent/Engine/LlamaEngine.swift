@@ -21,7 +21,7 @@ final class LlamaEngine: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let workQueue = DispatchQueue(label: "npuagent.engine", qos: .userInitiated)
-    private let enginePort = 18_182
+    private let enginePort = Int(AppPorts.engine)
     private var lastLoad: LoadArgs?
 
     /// llama-server writes diagnostics to stdout/stderr; persist them in the

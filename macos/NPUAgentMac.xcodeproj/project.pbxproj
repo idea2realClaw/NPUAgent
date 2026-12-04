@@ -1,0 +1,523 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1B2914DFC5FC990443A7B91B /* LocalServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8BDBC1511D68C88C7A6B55C /* LocalServices.swift */; };
+		1CE9094ADF2510EABEF81EED /* LlamaEngineBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = C7000C04BF487280321F2B00 /* LlamaEngineBridge.mm */; };
+		229CE9D28DCA9D48A28E43F6 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCF4FE79B0F58D0479ECD95E /* ContentView.swift */; };
+		294441BAE44CD20C63EA57CA /* Biographies-search.md in Resources */ = {isa = PBXBuildFile; fileRef = 90A28B94621113FCCF5EF6B8 /* Biographies-search.md */; };
+		35C0A2B01C78716D6803A8EC /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBB4851FED4DD6171A3209FB /* LlamaEngine.swift */; };
+		3603E494A5664FE159867900 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = FEC7B6CDC8BE82B2373E9B03 /* AppIcon.icns */; };
+		41CDE444C3F75B77901B5DBC /* MacWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4CD9CD67BF1BAF5514992F8 /* MacWebView.swift */; };
+		46C54EE8CA1BF5A99F6806E2 /* MemoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 533831181CF7A9C5E8F76D14 /* MemoryStore.swift */; };
+		48053B829CF398788C297279 /* Soul.md in Resources */ = {isa = PBXBuildFile; fileRef = F3B6ACBCAA4F571AADD5949A /* Soul.md */; };
+		61C27239CB82C6ACC8E79084 /* WebViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45DE1763BB4E09D61A72026 /* WebViewModel.swift */; };
+		62D135358DE64747207AF50A /* AppPorts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 259A743E3C8DDB65F1C769A7 /* AppPorts.swift */; };
+		6CF3BE4C089AB80CEAA2FF82 /* memory.md in Resources */ = {isa = PBXBuildFile; fileRef = 00B3F28979926BC7D5B78FC4 /* memory.md */; };
+		729901EDD3CB2A29EBEAA8C0 /* llama_ios.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4B997853FEE7020967C1E89C /* llama_ios.cpp */; };
+		826E148E0B80DF106DD83FFF /* index.html in Resources */ = {isa = PBXBuildFile; fileRef = C83E4EBDB4BCA671C696134F /* index.html */; };
+		8D830886FAE06E8BD830D990 /* SkillStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = B89BCA9182B1F8315E2575BB /* SkillStore.swift */; };
+		8F82CBE94E6E81C4BAF46298 /* ChatStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A357E27F8E31A85E496539 /* ChatStore.swift */; };
+		958FCFD186291F40AB90093A /* Importer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B5C028DEFFE86F3089F2863 /* Importer.swift */; };
+		970C4196A6A9708B6C725AB6 /* LocalTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D65DA0B7CE0F8B3FDE99A94 /* LocalTools.swift */; };
+		9BAAEAF174DE74BAE4ED87A0 /* UIRouter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 805C10420B8B4CC54529E577 /* UIRouter.swift */; };
+		A6FC1A7FF3B468F942DD68DF /* LocalProxyServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB696F83BD18CF4338090914 /* LocalProxyServer.swift */; };
+		B05F0E929DEF439044AC406B /* history24-search.md in Resources */ = {isa = PBXBuildFile; fileRef = D6173B21739A59035C24027F /* history24-search.md */; };
+		CE82E7911C16D5DE29612E50 /* AppPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1610E25772876336C17833E0 /* AppPaths.swift */; };
+		D2DCC3BC1A9EA4CFAEA99C18 /* LocalHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79A799F4387C4FD6F6269F6D /* LocalHTTPServer.swift */; };
+		DCC667325F55E7927CCF01E9 /* NPUAgentMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 413F5718C3811E67564CCFC0 /* NPUAgentMacApp.swift */; };
+		FB1560647EE3CD241FAB4ACA /* create-skill.md in Resources */ = {isa = PBXBuildFile; fileRef = 43DE24FF05C6B728E735D478 /* create-skill.md */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		00B3F28979926BC7D5B78FC4 /* memory.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = memory.md; sourceTree = "<group>"; };
+		1610E25772876336C17833E0 /* AppPaths.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPaths.swift; sourceTree = "<group>"; };
+		1D65DA0B7CE0F8B3FDE99A94 /* LocalTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalTools.swift; sourceTree = "<group>"; };
+		1EE1B12F75E985FFB52F5D0C /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		259A743E3C8DDB65F1C769A7 /* AppPorts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPorts.swift; sourceTree = "<group>"; };
+		413F5718C3811E67564CCFC0 /* NPUAgentMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NPUAgentMacApp.swift; sourceTree = "<group>"; };
+		43DE24FF05C6B728E735D478 /* create-skill.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "create-skill.md"; sourceTree = "<group>"; };
+		4B997853FEE7020967C1E89C /* llama_ios.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = llama_ios.cpp; sourceTree = "<group>"; };
+		533831181CF7A9C5E8F76D14 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
+		71A357E27F8E31A85E496539 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
+		7803B2AE046553DE5E5ABAE0 /* macOS.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = macOS.xcconfig; sourceTree = "<group>"; };
+		79A799F4387C4FD6F6269F6D /* LocalHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHTTPServer.swift; sourceTree = "<group>"; };
+		805C10420B8B4CC54529E577 /* UIRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIRouter.swift; sourceTree = "<group>"; };
+		8DA156D8F29668C10010573A /* NPUAgentMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NPUAgentMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		90A28B94621113FCCF5EF6B8 /* Biographies-search.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "Biographies-search.md"; sourceTree = "<group>"; };
+		9B5C028DEFFE86F3089F2863 /* Importer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Importer.swift; sourceTree = "<group>"; };
+		A4CD9CD67BF1BAF5514992F8 /* MacWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWebView.swift; sourceTree = "<group>"; };
+		B45DE1763BB4E09D61A72026 /* WebViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebViewModel.swift; sourceTree = "<group>"; };
+		B89BCA9182B1F8315E2575BB /* SkillStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillStore.swift; sourceTree = "<group>"; };
+		BA80993AC546A0263DE614EA /* LlamaEngineBridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = LlamaEngineBridge.h; sourceTree = "<group>"; };
+		BCF4FE79B0F58D0479ECD95E /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BDA1E3032395FC02D2170EB4 /* NPUAgentMac-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "NPUAgentMac-Bridging-Header.h"; sourceTree = "<group>"; };
+		C7000C04BF487280321F2B00 /* LlamaEngineBridge.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = LlamaEngineBridge.mm; sourceTree = "<group>"; };
+		C83E4EBDB4BCA671C696134F /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
+		D6173B21739A59035C24027F /* history24-search.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "history24-search.md"; sourceTree = "<group>"; };
+		D8BDBC1511D68C88C7A6B55C /* LocalServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalServices.swift; sourceTree = "<group>"; };
+		DB696F83BD18CF4338090914 /* LocalProxyServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalProxyServer.swift; sourceTree = "<group>"; };
+		DBB4851FED4DD6171A3209FB /* LlamaEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaEngine.swift; sourceTree = "<group>"; };
+		F3B6ACBCAA4F571AADD5949A /* Soul.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = Soul.md; sourceTree = "<group>"; };
+		FEC7B6CDC8BE82B2373E9B03 /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		0662D2E84EB977CAE5E739BE /* Storage */ = {
+			isa = PBXGroup;
+			children = (
+				1610E25772876336C17833E0 /* AppPaths.swift */,
+				259A743E3C8DDB65F1C769A7 /* AppPorts.swift */,
+				71A357E27F8E31A85E496539 /* ChatStore.swift */,
+				533831181CF7A9C5E8F76D14 /* MemoryStore.swift */,
+				B89BCA9182B1F8315E2575BB /* SkillStore.swift */,
+			);
+			path = Storage;
+			sourceTree = "<group>";
+		};
+		0D032FB85B05A9FDC62A339C /* Supporting */ = {
+			isa = PBXGroup;
+			children = (
+				1EE1B12F75E985FFB52F5D0C /* Info.plist */,
+				BDA1E3032395FC02D2170EB4 /* NPUAgentMac-Bridging-Header.h */,
+			);
+			path = Supporting;
+			sourceTree = "<group>";
+		};
+		1E8399A89539D38BA2E925FD /* NPUAgent */ = {
+			isa = PBXGroup;
+			children = (
+				CB3EF079E29CB6D71B6F355D /* ios */,
+			);
+			name = NPUAgent;
+			path = ..;
+			sourceTree = "<group>";
+		};
+		22C5B01E87866DAB8AD8C3C3 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8DA156D8F29668C10010573A /* NPUAgentMac.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		63E2765D4933669AFEAB483F /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				7803B2AE046553DE5E5ABAE0 /* macOS.xcconfig */,
+			);
+			path = Config;
+			sourceTree = "<group>";
+		};
+		662FF2E6AC5B29F1E8F28ABD /* App */ = {
+			isa = PBXGroup;
+			children = (
+				BCF4FE79B0F58D0479ECD95E /* ContentView.swift */,
+				A4CD9CD67BF1BAF5514992F8 /* MacWebView.swift */,
+				413F5718C3811E67564CCFC0 /* NPUAgentMacApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		73B6332EB245DF74BDAC8F95 /* NPUAgent */ = {
+			isa = PBXGroup;
+			children = (
+				9881C18316609AFFE38F2A2A /* App */,
+				AEA2B6C957567E589349E0C8 /* Engine */,
+				761F7737DA163FFC16A50EE6 /* Server */,
+				0662D2E84EB977CAE5E739BE /* Storage */,
+				E94F92C9CA56C03CAB5B0F69 /* Tools */,
+			);
+			path = NPUAgent;
+			sourceTree = "<group>";
+		};
+		7403519B51E8C6C3238FA115 /* NPUAgent */ = {
+			isa = PBXGroup;
+			children = (
+				662FF2E6AC5B29F1E8F28ABD /* App */,
+				DBFC480CC89FB7DE0328E6EE /* Resources */,
+				0D032FB85B05A9FDC62A339C /* Supporting */,
+			);
+			path = NPUAgent;
+			sourceTree = "<group>";
+		};
+		761F7737DA163FFC16A50EE6 /* Server */ = {
+			isa = PBXGroup;
+			children = (
+				79A799F4387C4FD6F6269F6D /* LocalHTTPServer.swift */,
+				DB696F83BD18CF4338090914 /* LocalProxyServer.swift */,
+				D8BDBC1511D68C88C7A6B55C /* LocalServices.swift */,
+				805C10420B8B4CC54529E577 /* UIRouter.swift */,
+			);
+			path = Server;
+			sourceTree = "<group>";
+		};
+		7F54F5FF9BDE4D211369EE13 /* skills */ = {
+			isa = PBXGroup;
+			children = (
+				90A28B94621113FCCF5EF6B8 /* Biographies-search.md */,
+				43DE24FF05C6B728E735D478 /* create-skill.md */,
+				D6173B21739A59035C24027F /* history24-search.md */,
+			);
+			path = skills;
+			sourceTree = "<group>";
+		};
+		9881C18316609AFFE38F2A2A /* App */ = {
+			isa = PBXGroup;
+			children = (
+				9B5C028DEFFE86F3089F2863 /* Importer.swift */,
+				B45DE1763BB4E09D61A72026 /* WebViewModel.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		AEA2B6C957567E589349E0C8 /* Engine */ = {
+			isa = PBXGroup;
+			children = (
+				4B997853FEE7020967C1E89C /* llama_ios.cpp */,
+				DBB4851FED4DD6171A3209FB /* LlamaEngine.swift */,
+				BA80993AC546A0263DE614EA /* LlamaEngineBridge.h */,
+				C7000C04BF487280321F2B00 /* LlamaEngineBridge.mm */,
+			);
+			path = Engine;
+			sourceTree = "<group>";
+		};
+		CB3EF079E29CB6D71B6F355D /* ios */ = {
+			isa = PBXGroup;
+			children = (
+				73B6332EB245DF74BDAC8F95 /* NPUAgent */,
+			);
+			path = ios;
+			sourceTree = "<group>";
+		};
+		D69F86865CEAFD9DDFE09453 /* memory */ = {
+			isa = PBXGroup;
+			children = (
+				00B3F28979926BC7D5B78FC4 /* memory.md */,
+				F3B6ACBCAA4F571AADD5949A /* Soul.md */,
+			);
+			path = memory;
+			sourceTree = "<group>";
+		};
+		DBFC480CC89FB7DE0328E6EE /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				D69F86865CEAFD9DDFE09453 /* memory */,
+				7F54F5FF9BDE4D211369EE13 /* skills */,
+				FEC7B6CDC8BE82B2373E9B03 /* AppIcon.icns */,
+				C83E4EBDB4BCA671C696134F /* index.html */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		E2649BEC04DC1DD7B164141A = {
+			isa = PBXGroup;
+			children = (
+				63E2765D4933669AFEAB483F /* Config */,
+				7403519B51E8C6C3238FA115 /* NPUAgent */,
+				1E8399A89539D38BA2E925FD /* NPUAgent */,
+				22C5B01E87866DAB8AD8C3C3 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		E94F92C9CA56C03CAB5B0F69 /* Tools */ = {
+			isa = PBXGroup;
+			children = (
+				1D65DA0B7CE0F8B3FDE99A94 /* LocalTools.swift */,
+			);
+			path = Tools;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		5423F6F9F9F6E36733B73D71 /* NPUAgentMac */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D0500073C7F00608B8A4C095 /* Build configuration list for PBXNativeTarget "NPUAgentMac" */;
+			buildPhases = (
+				CD4EF9A23EF24594DCA4BBC4 /* Sources */,
+				93B5C581E526BC30CE068B6E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NPUAgentMac;
+			packageProductDependencies = (
+			);
+			productName = NPUAgentMac;
+			productReference = 8DA156D8F29668C10010573A /* NPUAgentMac.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		2ECC59F5BBB02BC764C8B9BD /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 8042A7210AD5875D5540AF03 /* Build configuration list for PBXProject "NPUAgentMac" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = E2649BEC04DC1DD7B164141A;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 22C5B01E87866DAB8AD8C3C3 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				5423F6F9F9F6E36733B73D71 /* NPUAgentMac */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		93B5C581E526BC30CE068B6E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3603E494A5664FE159867900 /* AppIcon.icns in Resources */,
+				294441BAE44CD20C63EA57CA /* Biographies-search.md in Resources */,
+				48053B829CF398788C297279 /* Soul.md in Resources */,
+				FB1560647EE3CD241FAB4ACA /* create-skill.md in Resources */,
+				B05F0E929DEF439044AC406B /* history24-search.md in Resources */,
+				826E148E0B80DF106DD83FFF /* index.html in Resources */,
+				6CF3BE4C089AB80CEAA2FF82 /* memory.md in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		CD4EF9A23EF24594DCA4BBC4 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CE82E7911C16D5DE29612E50 /* AppPaths.swift in Sources */,
+				62D135358DE64747207AF50A /* AppPorts.swift in Sources */,
+				8F82CBE94E6E81C4BAF46298 /* ChatStore.swift in Sources */,
+				229CE9D28DCA9D48A28E43F6 /* ContentView.swift in Sources */,
+				958FCFD186291F40AB90093A /* Importer.swift in Sources */,
+				35C0A2B01C78716D6803A8EC /* LlamaEngine.swift in Sources */,
+				1CE9094ADF2510EABEF81EED /* LlamaEngineBridge.mm in Sources */,
+				D2DCC3BC1A9EA4CFAEA99C18 /* LocalHTTPServer.swift in Sources */,
+				A6FC1A7FF3B468F942DD68DF /* LocalProxyServer.swift in Sources */,
+				1B2914DFC5FC990443A7B91B /* LocalServices.swift in Sources */,
+				970C4196A6A9708B6C725AB6 /* LocalTools.swift in Sources */,
+				41CDE444C3F75B77901B5DBC /* MacWebView.swift in Sources */,
+				46C54EE8CA1BF5A99F6806E2 /* MemoryStore.swift in Sources */,
+				DCC667325F55E7927CCF01E9 /* NPUAgentMacApp.swift in Sources */,
+				8D830886FAE06E8BD830D990 /* SkillStore.swift in Sources */,
+				9BAAEAF174DE74BAE4ED87A0 /* UIRouter.swift in Sources */,
+				61C27239CB82C6ACC8E79084 /* WebViewModel.swift in Sources */,
+				729901EDD3CB2A29EBEAA8C0 /* llama_ios.cpp in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		033357EC7B80FA4E52BFC255 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7803B2AE046553DE5E5ABAE0 /* macOS.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		81937D165316FC5FFC7C2B4A /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgentMac;
+				PRODUCT_NAME = NPUAgent;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "NPUAgent/Supporting/NPUAgentMac-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		DAA54A882DC5D2F233879E1C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7803B2AE046553DE5E5ABAE0 /* macOS.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		FF42A67E9DB5F907DE2800D9 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CLANG_CXX_LANGUAGE_STANDARD = "c++17";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGNING_ALLOWED = YES;
+				CODE_SIGNING_REQUIRED = NO;
+				COMBINE_HIDPI_IMAGES = YES;
+				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 12.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgentMac;
+				PRODUCT_NAME = NPUAgent;
+				SDKROOT = macosx;
+				SWIFT_OBJC_BRIDGING_HEADER = "NPUAgent/Supporting/NPUAgentMac-Bridging-Header.h";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		8042A7210AD5875D5540AF03 /* Build configuration list for PBXProject "NPUAgentMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DAA54A882DC5D2F233879E1C /* Debug */,
+				033357EC7B80FA4E52BFC255 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		D0500073C7F00608B8A4C095 /* Build configuration list for PBXNativeTarget "NPUAgentMac" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				81937D165316FC5FFC7C2B4A /* Debug */,
+				FF42A67E9DB5F907DE2800D9 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 2ECC59F5BBB02BC764C8B9BD /* Project object */;
+}

@@ -116,7 +116,7 @@ final class LocalHTTPServer {
         var buffer = Data()
         let deadline = Date().addingTimeInterval(20)
         let terminator = Data("\r\n\r\n".utf8)
-        while !buffer.contains(terminator), Date() < deadline {
+        while buffer.range(of: terminator) == nil, Date() < deadline {
             guard let chunk = readChunk(fd) else { return nil }
             if chunk.isEmpty { return nil }
             buffer.append(chunk)

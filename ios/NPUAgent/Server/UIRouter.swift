@@ -94,13 +94,18 @@ final class UIRouter {
         let modelID = defaults.string(forKey: "model_id") ?? ""
         let context = defaults.integer(forKey: "context_size")
         let file = (modelPath as NSString).lastPathComponent
+        #if os(macOS)
+        let runtime = "llama.cpp-macos-metal"
+        #else
+        let runtime = "llama.cpp-ios-metal"
+        #endif
         return .json([
             "model": modelID,
-            "api": "http://127.0.0.1:18181",
+            "api": "http://127.0.0.1:\(AppPorts.api)",
             "nctx": context > 0 ? context : 16_384,
             "vit_compute": "",
             "model_file": file,
-            "runtime": "llama.cpp-ios-metal",
+            "runtime": runtime,
         ])
     }
 
@@ -109,7 +114,7 @@ final class UIRouter {
         guard LlamaEngine.shared.loaded else {
             return .json(["ok": false, "error": "engine not loaded"], status: 503)
         }
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:18181/v1/chat/completions")!)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(AppPorts.api)/v1/chat/completions")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(LocalServices.shared.apiToken, forHTTPHeaderField: "X-Local-LLM-Token")

@@ -13,10 +13,10 @@ final class LocalServices {
     private init() {
         let token = UUID().uuidString
         apiToken = token
-        uiServer = LocalHTTPServer(port: 18_690) { request in
+        uiServer = LocalHTTPServer(port: AppPorts.ui) { request in
             UIRouter(apiToken: token).handle(request)
         }
-        proxy = LocalProxyServer(port: 18_181, upstreamPort: 18_182, apiToken: token)
+        proxy = LocalProxyServer(port: AppPorts.api, upstreamPort: AppPorts.engine, apiToken: token)
     }
 
     func start() {
@@ -25,7 +25,7 @@ final class LocalServices {
             try uiServer.start()
             try proxy.start()
             started = true
-            NSLog("[NPUAgent] local servers ready: ui=18690 api=18181 engine=18182")
+            NSLog("[NPUAgent] local servers ready: ui=\(AppPorts.ui) api=\(AppPorts.api) engine=\(AppPorts.engine)")
         } catch {
             NSLog("[NPUAgent] failed to start local servers: \(error.localizedDescription)")
         }

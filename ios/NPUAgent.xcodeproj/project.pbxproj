@@ -26,6 +26,7 @@
 		93F7F8D634451FDA605E0C7C /* SkillStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5711E7F44018EC32E804443 /* SkillStore.swift */; };
 		A19ADF65A19A3F02049910C1 /* Soul.md in Resources */ = {isa = PBXBuildFile; fileRef = 607AF7068876B06157131583 /* Soul.md */; };
 		A25810AD9990AFE1B43553C0 /* AppPaths.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D0EFBC6C0A244C594DDD079 /* AppPaths.swift */; };
+		BB171151B6C060A4B273E7DA /* AppPorts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 298783C1650469ADB902B149 /* AppPorts.swift */; };
 		BBE29A0C86B89C18359CFC79 /* LlamaEngineBridge.mm in Sources */ = {isa = PBXBuildFile; fileRef = D9D52678CE5033E7C6776451 /* LlamaEngineBridge.mm */; };
 		C58BDA7A041DB1CF4B0B4B5B /* history24-search.md in Resources */ = {isa = PBXBuildFile; fileRef = E1A1E83209C21A343FC35C9C /* history24-search.md */; };
 		D4004EA896D45D003AA9CEAC /* LlamaEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5E029780ED76C64514E0A04 /* LlamaEngine.swift */; };
@@ -37,6 +38,7 @@
 /* Begin PBXFileReference section */
 		0514E6FD3CA1D9B37B44DF59 /* UIRouter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UIRouter.swift; sourceTree = "<group>"; };
 		0920992840A3EA38562996B6 /* create-skill.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "create-skill.md"; sourceTree = "<group>"; };
+		298783C1650469ADB902B149 /* AppPorts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppPorts.swift; sourceTree = "<group>"; };
 		33D2CF770C8F5ED6CA54A1C9 /* index.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = index.html; sourceTree = "<group>"; };
 		4254BA59A082F28BBE1DB15C /* Biographies-search.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "Biographies-search.md"; sourceTree = "<group>"; };
 		434D026CA808803997D960F0 /* NPUAgentApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NPUAgentApp.swift; sourceTree = "<group>"; };
@@ -193,6 +195,7 @@
 			isa = PBXGroup;
 			children = (
 				9D0EFBC6C0A244C594DDD079 /* AppPaths.swift */,
+				298783C1650469ADB902B149 /* AppPorts.swift */,
 				707CE8406690C91E78CFEAD0 /* ChatStore.swift */,
 				C97BF252201B6DF251703DEA /* MemoryStore.swift */,
 				F5711E7F44018EC32E804443 /* SkillStore.swift */,
@@ -274,6 +277,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A25810AD9990AFE1B43553C0 /* AppPaths.swift in Sources */,
+				BB171151B6C060A4B273E7DA /* AppPorts.swift in Sources */,
 				90D67F0F44E72645A3AF05F2 /* BackgroundKeepAlive.swift in Sources */,
 				6E194A47030B64004B258692 /* ChatStore.swift in Sources */,
 				1064DA88BE3D9B681B9E820E /* ContentView.swift in Sources */,
