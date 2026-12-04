@@ -40,8 +40,8 @@ targets:
     settings:
       PRODUCT_NAME: NPUAgent
       PRODUCT_BUNDLE_IDENTIFIER: com.idea2realSoft.NPUAgentMac
-      MARKETING_VERSION: 0.3.2
-      CURRENT_PROJECT_VERSION: 4
+      MARKETING_VERSION: 0.3.3
+      CURRENT_PROJECT_VERSION: 5
       SWIFT_OBJC_BRIDGING_HEADER: NPUAgent/Supporting/NPUAgentMac-Bridging-Header.h
       SWIFT_VERSION: "5.0"
       CLANG_ENABLE_MODULES: YES

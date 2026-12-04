@@ -200,48 +200,96 @@ final class LocalTools {
         }
         defer { sqlite3_close(handle) }
 
-        let fts = corpus == "biography" ? "cfts" : "cfts"
-        let hasFTS: Bool = {
-            var stmt: OpaquePointer?
-            let sql = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='\(fts)' LIMIT 1"
-            guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
+        // LocalLLMTest RAG schema: chunks(id, book, section, text) + fts5(cfts).
+        // Older builds selected a non-existent `chunk` column, which produced
+        // "no such column: c.chunk". Validate the schema up front so a
+        // mismatched index reports a useful error instead of a generic failure.
+        var columns: Set<String> = []
+        if let stmt = prepare(handle, "PRAGMA table_info(chunks)") {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW, let ptr = sqlite3_column_text(stmt, 1) {
+                columns.insert(String(cString: ptr))
+            }
+        }
+        guard columns.contains("text") else {
+            return "[tool_error] \(dbName) schema mismatch: chunks.text missing (columns: \(columns.sorted().joined(separator: ",")))"
+        }
+
+        let hasFTS = prepare(handle, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cfts' LIMIT 1").map { stmt in
             defer { sqlite3_finalize(stmt) }
             return sqlite3_step(stmt) == SQLITE_ROW
-        }()
+        } ?? false
+
         let terms = query.split(whereSeparator: { $0.isWhitespace }).map(String.init).filter { !$0.isEmpty }
         guard !terms.isEmpty else { return "[tool_error] empty query" }
-        let escaped = terms.map { $0.replacingOccurrences(of: "\"", with: "\"\"") }
-            .map { "\"\($0)\"" }.joined(separator: " AND ")
-        let bookClause = book.isEmpty ? "" : " AND c.book LIKE '%\(book.replacingOccurrences(of: "'", with: "''"))%'"
-        let sql: String
-        if hasFTS {
-            sql = "SELECT c.book, c.chunk FROM chunks c JOIN \(fts) f ON f.rowid = c.rowid WHERE \(fts) MATCH ?\(bookClause) LIMIT ?"
-        } else {
-            sql = "SELECT c.book, c.chunk FROM chunks c WHERE \(terms.map { _ in "c.chunk LIKE ?" }.joined(separator: " AND "))\(bookClause) LIMIT ?"
+        func isHan(_ character: Character) -> Bool {
+            guard let scalar = character.unicodeScalars.first else { return false }
+            return (0x3400...0x9FFF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value)
         }
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK else {
-            return "[tool_error] query failed: \(String(cString: sqlite3_errmsg(handle)))"
-        }
-        defer { sqlite3_finalize(stmt) }
-        if hasFTS {
-            sqlite3_bind_text(stmt, 1, escaped, -1, SQLITE_TRANSIENT)
-            sqlite3_bind_int(stmt, 2, Int32(max(1, min(count, 10))))
-        } else {
-            for (i, term) in terms.enumerated() {
-                sqlite3_bind_text(stmt, Int32(i + 1), "%\(term)%", -1, SQLITE_TRANSIENT)
+
+        // FTS5 unicode61 indexes CJK one character per token. A phrase like
+        // "竺可桢" therefore matches nothing, while single-character phrases do.
+        // Build the FTS side from single Han characters, and always add a LIKE
+        // predicate so multi-character phrases still match contiguous text.
+        var ftsTokens: [String] = []
+        for term in terms {
+            let han = term.filter(isHan)
+            let escaped = term.replacingOccurrences(of: "\"", with: "\"\"")
+            if han.isEmpty {
+                ftsTokens.append("\"\(escaped)\"")
+            } else {
+                ftsTokens.append(han.map { "\"\($0)\"" }.joined(separator: " AND "))
             }
-            sqlite3_bind_int(stmt, Int32(terms.count + 1), Int32(max(1, min(count, 10))))
         }
+        let ftsQuery = ftsTokens.map { "(\($0))" }.joined(separator: " AND ")
+        let patterns = terms.map { "%\($0)%" } + (book.isEmpty ? [] : ["%\(book)%"])
+        let likeWhere = terms.map { _ in "c.text LIKE ?" } + (book.isEmpty ? [] : ["c.book LIKE ?"])
+        let limit = max(1, min(count, 10))
+
         func columnText(_ statement: OpaquePointer, _ index: Int32) -> String {
             guard let ptr = sqlite3_column_text(statement, index) else { return "" }
             return String(cString: ptr)
         }
-        var lines: [String] = []
-        while let statement = stmt, sqlite3_step(statement) == SQLITE_ROW {
-            lines.append("[\(columnText(statement, 0))] \(columnText(statement, 1))")
+        func run(_ sql: String, _ bindings: [String]) -> [String] {
+            guard let stmt = prepare(handle, sql) else {
+                return ["[tool_error] query failed: \(String(cString: sqlite3_errmsg(handle)))"]
+            }
+            defer { sqlite3_finalize(stmt) }
+            for (i, pattern) in bindings.enumerated() {
+                sqlite3_bind_text(stmt, Int32(i + 1), pattern, -1, SQLITE_TRANSIENT)
+            }
+            sqlite3_bind_int(stmt, Int32(bindings.count + 1), Int32(limit))
+            var lines: [String] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let name = columnText(stmt, 0)
+                let section = columnText(stmt, 1)
+                let text = columnText(stmt, 2)
+                lines.append(section.isEmpty ? "[\(name)] \(text)" : "[\(name) · \(section)] \(text)")
+            }
+            return lines
         }
-        return lines.isEmpty ? "No results for \(query)" : lines.joined(separator: "\n\n")
+
+        let plainSQL = "SELECT c.book, c.section, c.text FROM chunks c"
+            + (likeWhere.isEmpty ? "" : " WHERE " + likeWhere.joined(separator: " AND "))
+            + " LIMIT ?"
+        if hasFTS {
+            let ftsSQL = "SELECT c.book, c.section, c.text FROM chunks c JOIN cfts f ON f.rowid = c.rowid WHERE cfts MATCH ?"
+                + (likeWhere.isEmpty ? "" : " AND " + likeWhere.joined(separator: " AND "))
+                + " LIMIT ?"
+            let hits = run(ftsSQL, [ftsQuery] + patterns)
+            if !hits.isEmpty, !hits[0].hasPrefix("[tool_error]") {
+                return hits.joined(separator: "\n\n")
+            }
+        }
+        // FTS tokenization can miss mixed-script queries entirely; fall back
+        // to a direct scan of chunks.text so Chinese phrases still resolve.
+        let hits = run(plainSQL, patterns)
+        return hits.isEmpty ? "No results for \(query)" : hits.joined(separator: "\n\n")
+    }
+
+    private func prepare(_ handle: OpaquePointer, _ sql: String) -> OpaquePointer? {
+        var stmt: OpaquePointer?
+        return sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK ? stmt : nil
     }
 
     private func toolError(_ message: String) -> NSError {
