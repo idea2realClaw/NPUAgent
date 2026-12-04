@@ -18,6 +18,7 @@
 		48053B829CF398788C297279 /* Soul.md in Resources */ = {isa = PBXBuildFile; fileRef = F3B6ACBCAA4F571AADD5949A /* Soul.md */; };
 		61C27239CB82C6ACC8E79084 /* WebViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B45DE1763BB4E09D61A72026 /* WebViewModel.swift */; };
 		62D135358DE64747207AF50A /* AppPorts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 259A743E3C8DDB65F1C769A7 /* AppPorts.swift */; };
+		63061334C05C11D5C2B126DB /* MacAppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70BDEC12C06B6CAE585548EA /* MacAppDelegate.swift */; };
 		6CF3BE4C089AB80CEAA2FF82 /* memory.md in Resources */ = {isa = PBXBuildFile; fileRef = 00B3F28979926BC7D5B78FC4 /* memory.md */; };
 		729901EDD3CB2A29EBEAA8C0 /* llama_ios.cpp in Sources */ = {isa = PBXBuildFile; fileRef = 4B997853FEE7020967C1E89C /* llama_ios.cpp */; };
 		826E148E0B80DF106DD83FFF /* index.html in Resources */ = {isa = PBXBuildFile; fileRef = C83E4EBDB4BCA671C696134F /* index.html */; };
@@ -44,6 +45,7 @@
 		43DE24FF05C6B728E735D478 /* create-skill.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = "create-skill.md"; sourceTree = "<group>"; };
 		4B997853FEE7020967C1E89C /* llama_ios.cpp */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.cpp; path = llama_ios.cpp; sourceTree = "<group>"; };
 		533831181CF7A9C5E8F76D14 /* MemoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MemoryStore.swift; sourceTree = "<group>"; };
+		70BDEC12C06B6CAE585548EA /* MacAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacAppDelegate.swift; sourceTree = "<group>"; };
 		71A357E27F8E31A85E496539 /* ChatStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatStore.swift; sourceTree = "<group>"; };
 		7803B2AE046553DE5E5ABAE0 /* macOS.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = macOS.xcconfig; sourceTree = "<group>"; };
 		79A799F4387C4FD6F6269F6D /* LocalHTTPServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalHTTPServer.swift; sourceTree = "<group>"; };
@@ -118,6 +120,7 @@
 			isa = PBXGroup;
 			children = (
 				BCF4FE79B0F58D0479ECD95E /* ContentView.swift */,
+				70BDEC12C06B6CAE585548EA /* MacAppDelegate.swift */,
 				A4CD9CD67BF1BAF5514992F8 /* MacWebView.swift */,
 				413F5718C3811E67564CCFC0 /* NPUAgentMacApp.swift */,
 			);
@@ -317,6 +320,7 @@
 				A6FC1A7FF3B468F942DD68DF /* LocalProxyServer.swift in Sources */,
 				1B2914DFC5FC990443A7B91B /* LocalServices.swift in Sources */,
 				970C4196A6A9708B6C725AB6 /* LocalTools.swift in Sources */,
+				63061334C05C11D5C2B126DB /* MacAppDelegate.swift in Sources */,
 				41CDE444C3F75B77901B5DBC /* MacWebView.swift in Sources */,
 				46C54EE8CA1BF5A99F6806E2 /* MemoryStore.swift in Sources */,
 				DCC667325F55E7927CCF01E9 /* NPUAgentMacApp.swift in Sources */,
@@ -396,14 +400,14 @@
 				CODE_SIGNING_ALLOWED = YES;
 				CODE_SIGNING_REQUIRED = NO;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgentMac;
 				PRODUCT_NAME = NPUAgent;
 				SDKROOT = macosx;
@@ -484,14 +488,14 @@
 				CODE_SIGNING_ALLOWED = YES;
 				CODE_SIGNING_REQUIRED = NO;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 3;
+				CURRENT_PROJECT_VERSION = 4;
 				INFOPLIST_FILE = NPUAgent/Supporting/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 12.0;
-				MARKETING_VERSION = 0.3.0;
+				MARKETING_VERSION = 0.3.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.idea2realSoft.NPUAgentMac;
 				PRODUCT_NAME = NPUAgent;
 				SDKROOT = macosx;

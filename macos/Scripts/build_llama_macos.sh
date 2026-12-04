@@ -24,6 +24,35 @@ fi
 
 JOBS="${JOBS:-$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)}"
 
+# Embedded builds must not let llama-server install process-wide SIGTERM
+# handlers that call exit() from signal context: that races with Metal device
+# teardown and aborts in ggml_metal_rsets_free. Patch the vendored source only
+# for this build and restore it afterwards.
+SERVER_CPP="$LLAMA/tools/server/server.cpp"
+SERVER_CPP_BACKUP="$(mktemp)"
+cp "$SERVER_CPP" "$SERVER_CPP_BACKUP"
+restore_server_cpp() { cp "$SERVER_CPP_BACKUP" "$SERVER_CPP"; rm -f "$SERVER_CPP_BACKUP"; }
+trap restore_server_cpp EXIT
+python3 - "$SERVER_CPP" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+inc_old = "#include <signal.h>\n"
+inc_new = "#include <signal.h>\n#include <cstdlib>\n"
+if inc_old in text and inc_new not in text:
+    text = text.replace(inc_old, inc_new, 1)
+call_old = "    const int result = server_run(params, argc, argv, role, server_run_opts{});"
+call_new = """    server_run_opts opts;
+    if (std::getenv("NPUAGENT_EMBEDDED") != nullptr) {
+        // Embedded in a GUI app: the host owns process lifecycle.
+        opts.install_signal_handlers = false;
+    }
+    const int result = server_run(params, argc, argv, role, opts);"""
+if call_old in text and call_new not in text:
+    text = text.replace(call_old, call_new, 1)
+open(path, "w", encoding="utf-8").write(text)
+PY
+
 echo "==> configuring llama.cpp for macOS arm64 (Metal)"
 "$CMAKE" -S "$LLAMA" -B "$BUILD" -G Xcode \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \

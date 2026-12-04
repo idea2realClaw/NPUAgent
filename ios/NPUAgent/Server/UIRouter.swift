@@ -50,7 +50,7 @@ final class UIRouter {
             return .json(["ok": true, "result": result])
         case ("/api/engine/status", "GET"):
             return .json([
-                "loaded": LlamaEngine.shared.loaded,
+                "loaded": LlamaEngine.shared.loaded || LlamaEngine.shared.isReady,
                 "status": LlamaEngine.shared.status,
                 "running": LlamaEngineBridge.isRunning(),
                 "exit_code": LlamaEngineBridge.exitCode(),
@@ -111,7 +111,7 @@ final class UIRouter {
 
     /// End-to-end check: UI server -> loopback proxy -> llama-server (Metal).
     private func smoke() -> HTTPResponse {
-        guard LlamaEngine.shared.loaded else {
+        guard LlamaEngine.shared.isReady else {
             return .json(["ok": false, "error": "engine not loaded"], status: 503)
         }
         var request = URLRequest(url: URL(string: "http://127.0.0.1:\(AppPorts.api)/v1/chat/completions")!)

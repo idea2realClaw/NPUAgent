@@ -36,7 +36,6 @@ SERVER_CMAKE="$LLAMA/tools/server/CMakeLists.txt"
 SERVER_BACKUP="$(mktemp)"
 cp "$SERVER_CMAKE" "$SERVER_BACKUP"
 restore_server_cmake() { cp "$SERVER_BACKUP" "$SERVER_CMAKE"; rm -f "$SERVER_BACKUP"; }
-trap restore_server_cmake EXIT
 python3 - "$SERVER_CMAKE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -45,6 +44,33 @@ old = "install(TARGETS ${TARGET} RUNTIME)"
 new = "if(NOT IOS)\n    install(TARGETS ${TARGET} RUNTIME)\nendif()"
 if old in text and new not in text:
     open(path, "w", encoding="utf-8").write(text.replace(old, new))
+PY
+
+# Same embedded-server signal fix as the macOS build. Restore both vendored
+# files on exit so the submodule stays clean.
+SERVER_CPP="$LLAMA/tools/server/server.cpp"
+SERVER_CPP_BACKUP="$(mktemp)"
+cp "$SERVER_CPP" "$SERVER_CPP_BACKUP"
+restore_server_cpp() { cp "$SERVER_CPP_BACKUP" "$SERVER_CPP"; rm -f "$SERVER_CPP_BACKUP"; }
+trap 'restore_server_cmake; restore_server_cpp' EXIT
+python3 - "$SERVER_CPP" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+inc_old = "#include <signal.h>\n"
+inc_new = "#include <signal.h>\n#include <cstdlib>\n"
+if inc_old in text and inc_new not in text:
+    text = text.replace(inc_old, inc_new, 1)
+call_old = "    const int result = server_run(params, argc, argv, role, server_run_opts{});"
+call_new = """    server_run_opts opts;
+    if (std::getenv("NPUAGENT_EMBEDDED") != nullptr) {
+        // Embedded in a GUI app: the host owns process lifecycle.
+        opts.install_signal_handlers = false;
+    }
+    const int result = server_run(params, argc, argv, role, opts);"""
+if call_old in text and call_new not in text:
+    text = text.replace(call_old, call_new, 1)
+open(path, "w", encoding="utf-8").write(text)
 PY
 
 build_one() {

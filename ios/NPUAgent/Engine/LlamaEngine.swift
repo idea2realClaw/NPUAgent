@@ -108,6 +108,18 @@ final class LlamaEngine: ObservableObject {
         workQueue.async { self.stopInternal() }
     }
 
+    /// Synchronous variant for app termination: Metal contexts must be released
+    /// before C++ static destructors run, otherwise exiting can abort in
+    /// ggml_metal_rsets_free.
+    func stopAndWait(timeout: TimeInterval = 40) {
+        let done = DispatchSemaphore(value: 0)
+        workQueue.async {
+            self.stopInternal()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + timeout)
+    }
+
     func recover() -> Bool {
         guard let args = lastLoad else { return false }
         let semaphore = DispatchSemaphore(value: 0)
@@ -118,6 +130,13 @@ final class LlamaEngine: ObservableObject {
         }
         _ = semaphore.wait(timeout: .now() + 16 * 60)
         return ok
+    }
+
+    /// True when the native server is alive and answering /health. The @Published
+    /// flag can briefly lag behind during concurrent load requests, so API
+    /// consumers should use this instead of trusting the flag alone.
+    var isReady: Bool {
+        LlamaEngineBridge.isRunning() && healthCode() == 200
     }
 
     func healthCode() -> Int {

@@ -4,6 +4,7 @@
 // Metal GPU backend instead of Hexagon HTP.
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -18,6 +19,21 @@ std::mutex server_mutex;
 std::thread server_thread;
 std::atomic<bool> server_running{false};
 std::atomic<int> server_exit_code{0};
+
+// The vendored llama-server installs process-wide SIGINT/SIGTERM handlers that
+// call exit(). In an embedded GUI app that unwinds C++ statics while Metal is
+// still tearing down, which can abort in ggml_metal_rsets_free. The build
+// scripts patch llama-server to honour NPUAGENT_EMBEDDED and skip those
+// handlers. Residency sets also spawn a dispatch worker that must be joined
+// during static destruction; disabling it removes that race entirely.
+void configure_embedded_runtime() {
+    if (std::getenv("NPUAGENT_EMBEDDED") == nullptr) {
+        ::setenv("NPUAGENT_EMBEDDED", "1", 0);
+    }
+    if (std::getenv("GGML_METAL_NO_RESIDENCY") == nullptr) {
+        ::setenv("GGML_METAL_NO_RESIDENCY", "1", 0);
+    }
+}
 } // namespace
 
 extern "C" bool npuagent_llama_start(const char * model_path,
@@ -26,6 +42,8 @@ extern "C" bool npuagent_llama_start(const char * model_path,
                                      const char * model_id,
                                      int port) {
     if (model_path == nullptr || context_size < 2048 || context_size > 32768 || port <= 0) return false;
+
+    configure_embedded_runtime();
 
     std::lock_guard<std::mutex> guard(server_mutex);
     if (server_running.load()) return false;

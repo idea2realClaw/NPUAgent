@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct NPUAgentMacApp: App {
+    @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
     @StateObject private var engine = LlamaEngine.shared
 
     init() {
