@@ -77,9 +77,9 @@ if call_old in text and call_new not in text:
 open(path, "w", encoding="utf-8").write(text)
 PY
 
-# Upstream server-context.cpp: when pre_decode()/process_*_slots() throws
-# (e.g. std::bad_alloc under memory pressure), abort_all_slots() releases the
-# slots but leaves a half-built `batch`. The following
+# Upstream server-context.cpp: when decode()/pre_decode()/process_*_slots()
+# throws (e.g. std::bad_alloc under memory pressure), abort_all_slots() releases
+# the slots but leaves a half-built `batch`. The following
 #   GGML_ASSERT(batch.slot_batched || batch.size() == 0)
 # then aborts the whole process, taking the GUI app down with it. Clear the
 # half-built batch after each abort so the loop can recover and serve the next
@@ -88,10 +88,11 @@ python3 - "$SERVER_CTX" <<'PY'
 import sys
 path = sys.argv[1]
 text = open(path, encoding="utf-8").read()
-for label in ["pre_decode()", "process_tts_slots()", "process_realtime_slots()"]:
+for label in ["decode()", "pre_decode()", "post_decode()", "process_tts_slots()", "process_realtime_slots()"]:
     old = 'abort_all_slots("%s failed: " + std::string(e.what()));' % label
-    new = old + '\n            batch.clear(); // NPUAGENT: drop half-built batch to avoid assert abort'
-    text = text.replace(old, new)
+    new = old + '\n                batch.clear(); // NPUAGENT: drop half-built batch to avoid assert abort'
+    if old in text and new not in text:
+        text = text.replace(old, new)
 open(path, "w", encoding="utf-8").write(text)
 PY
 
