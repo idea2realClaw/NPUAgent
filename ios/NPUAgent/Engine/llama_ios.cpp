@@ -34,6 +34,24 @@ void configure_embedded_runtime() {
         ::setenv("GGML_METAL_NO_RESIDENCY", "1", 0);
     }
 }
+
+// On iOS the model weights (Qwen3.5-4B Q4_0 ~2.6 GB) plus the mmproj and a
+// 12K Metal KV cache leave too little headroom on 6 GB devices: long prompts
+// hit std::bad_alloc and, in older builds, a fatal assert. Cap the context to
+// what the device can actually hold. Users can still lower it in the UI.
+int safe_context_size(int requested) {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    // Keep a hard ceiling regardless of the memory snapshot at launch time:
+    // free memory looks ample before the 2.6 GB model + mmproj are mapped, but
+    // is gone by the time a long prompt needs its Metal compute buffers.
+    // 8K keeps the KV cache small enough for a 6 GB device. Users who still
+    // want more can edit the plist, but the default path stays stable.
+    const int cap = 8192;
+    return requested > cap ? cap : requested;
+#else
+    return requested;
+#endif
+}
 } // namespace
 
 extern "C" bool npuagent_llama_start(const char * model_path,
@@ -44,6 +62,7 @@ extern "C" bool npuagent_llama_start(const char * model_path,
     if (model_path == nullptr || context_size < 2048 || context_size > 32768 || port <= 0) return false;
 
     configure_embedded_runtime();
+    context_size = safe_context_size(context_size);
 
     std::lock_guard<std::mutex> guard(server_mutex);
     if (server_running.load()) return false;
@@ -60,9 +79,10 @@ extern "C" bool npuagent_llama_start(const char * model_path,
         "--threads", "4",
         "--jinja",
         "--no-webui",
-        // Metal is selected automatically when GGML_METAL is compiled in.
-        // 99 layers means "all"; llama.cpp clamps to the model's real layer count.
-        "--n-gpu-layers", "99",
+        // Let llama.cpp's --fit pick a GPU layer count that fits free memory;
+        // pinning 99 (all layers) disabled that logic and caused OOM on 6 GB
+        // iPhones. Metal is selected automatically when GGML_METAL is compiled.
+        "--fit", "on",
     };
     if (mmproj_path != nullptr && *mmproj_path != '\0') {
         args.emplace_back("--mmproj");

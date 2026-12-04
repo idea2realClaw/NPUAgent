@@ -12,6 +12,9 @@ struct NPUAgentApp: App {
         // Keep the display awake while NPUAgent is active: long on-device
         // Metal inference runs must not be interrupted by iOS Auto-Lock.
         UIApplication.shared.isIdleTimerDisabled = true
+        // Auto-reload the engine if a native inference fault kills it, so the
+        // app recovers instead of staying disconnected until manually restarted.
+        engine.startWatchdog()
     }
 
     var body: some Scene {

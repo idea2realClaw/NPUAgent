@@ -52,7 +52,11 @@ SERVER_CPP="$LLAMA/tools/server/server.cpp"
 SERVER_CPP_BACKUP="$(mktemp)"
 cp "$SERVER_CPP" "$SERVER_CPP_BACKUP"
 restore_server_cpp() { cp "$SERVER_CPP_BACKUP" "$SERVER_CPP"; rm -f "$SERVER_CPP_BACKUP"; }
-trap 'restore_server_cmake; restore_server_cpp' EXIT
+SERVER_CTX="$LLAMA/tools/server/server-context.cpp"
+SERVER_CTX_BACKUP="$(mktemp)"
+cp "$SERVER_CTX" "$SERVER_CTX_BACKUP"
+restore_server_ctx() { cp "$SERVER_CTX_BACKUP" "$SERVER_CTX"; rm -f "$SERVER_CTX_BACKUP"; }
+trap 'restore_server_cmake; restore_server_cpp; restore_server_ctx' EXIT
 python3 - "$SERVER_CPP" <<'PY'
 import sys
 path = sys.argv[1]
@@ -70,6 +74,24 @@ call_new = """    server_run_opts opts;
     const int result = server_run(params, argc, argv, role, opts);"""
 if call_old in text and call_new not in text:
     text = text.replace(call_old, call_new, 1)
+open(path, "w", encoding="utf-8").write(text)
+PY
+
+# Upstream server-context.cpp: when pre_decode()/process_*_slots() throws
+# (e.g. std::bad_alloc under memory pressure), abort_all_slots() releases the
+# slots but leaves a half-built `batch`. The following
+#   GGML_ASSERT(batch.slot_batched || batch.size() == 0)
+# then aborts the whole process, taking the GUI app down with it. Clear the
+# half-built batch after each abort so the loop can recover and serve the next
+# request. Restore on exit to keep the vendored submodule pristine.
+python3 - "$SERVER_CTX" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+for label in ["pre_decode()", "process_tts_slots()", "process_realtime_slots()"]:
+    old = 'abort_all_slots("%s failed: " + std::string(e.what()));' % label
+    new = old + '\n            batch.clear(); // NPUAGENT: drop half-built batch to avoid assert abort'
+    text = text.replace(old, new)
 open(path, "w", encoding="utf-8").write(text)
 PY
 

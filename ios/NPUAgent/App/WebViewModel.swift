@@ -132,7 +132,9 @@ final class WebViewModel: ObservableObject {
     }
 
     func cycleContext() {
-        let values = [12_288, 16_384, 32_768]
+        // 4K/8K are safe on 6 GB iPhones; larger contexts make the Metal KV
+        // cache push inference into std::bad_alloc / Jetsam during long prompts.
+        let values = [4_096, 8_192, 12_288, 16_384, 32_768]
         let current = engine.contextSize
         let next = values.first { $0 > current } ?? values[0]
         engine.contextSize = next

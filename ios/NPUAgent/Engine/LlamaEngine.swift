@@ -23,6 +23,8 @@ final class LlamaEngine: ObservableObject {
     private let workQueue = DispatchQueue(label: "npuagent.engine", qos: .userInitiated)
     private let enginePort = Int(AppPorts.engine)
     private var lastLoad: LoadArgs?
+    private var watchdog: DispatchSourceTimer?
+    private var isRecovering = false
 
     /// llama-server writes diagnostics to stdout/stderr; persist them in the
     /// app container so GPU-load failures can be inspected after the fact.
@@ -45,7 +47,10 @@ final class LlamaEngine: ObservableObject {
     var contextSize: Int {
         get {
             let value = defaults.integer(forKey: "context_size")
-            return (12_288...32_768).contains(value) ? value : 16_384
+            // 8K is the safe default on 6 GB iPhones: larger contexts made the
+            // Metal KV cache push the app into Jetsam / std::bad_alloc during
+            // long prompts. Users can still opt into a larger value in settings.
+            return (4_096...32_768).contains(value) ? value : 8_192
         }
         set { defaults.set(newValue, forKey: "context_size") }
     }
@@ -137,6 +142,35 @@ final class LlamaEngine: ObservableObject {
     /// consumers should use this instead of trusting the flag alone.
     var isReady: Bool {
         LlamaEngineBridge.isRunning() && healthCode() == 200
+    }
+
+    /// Watch for an unexpected engine exit (e.g. a native assert that our
+    /// build-time patches failed to contain) and reload from the last known
+    /// good arguments, so a single inference crash does not leave the app
+    /// permanently showing "Local LLM 未连接".
+    func startWatchdog() {
+        guard watchdog == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: workQueue)
+        timer.schedule(deadline: .now() + 10, repeating: 10)
+        timer.setEventHandler { [weak self] in
+            guard let self, let args = self.lastLoad, !self.isRecovering else { return }
+            guard !LlamaEngineBridge.isRunning() else { return }
+            print("[NPUAgent] watchdog: engine not running, auto-recovering")
+            self.isRecovering = true
+            self.load(model: args.model, mmproj: args.mmproj, context: args.context, modelID: args.modelID) { result in
+                self.isRecovering = false
+                if case .failure(let error) = result {
+                    print("[NPUAgent] watchdog: recover failed: \(error.localizedDescription)")
+                }
+            }
+        }
+        watchdog = timer
+        timer.resume()
+    }
+
+    func stopWatchdog() {
+        watchdog?.cancel()
+        watchdog = nil
     }
 
     func healthCode() -> Int {
