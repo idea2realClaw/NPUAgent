@@ -155,7 +155,9 @@ internal class LocalTools(
                 val code = args.optString("code")
                 require(code.isNotBlank()) { "code is required" }
                 val title = args.optString("title", "")
-                runPythonWithTimeout(60, "plot_bridge", "draw", code, pythonHome, title)
+                val animate = args.optBoolean("animate", false)
+                val fps = args.optInt("fps", 10).coerceIn(1, 30)
+                runPythonWithTimeout(60, "plot_bridge", "draw", code, pythonHome, title, animate, fps)
             }
             "mail" -> {
                 check(preferences.getBoolean("python_enabled", false)) { "邮件工具依赖 Python，默认关闭；请先在 Android 工具栏手动启用。" }

@@ -5,8 +5,13 @@ inside the assistant's answer bubble ("画板"). No GUI backend is used: matplot
 forced to Agg, which is the only backend available on Android.
 
 Two entry points:
-  * draw(code, home, title) -> JSON envelope (used by the `plot` tool)
+  * draw(code, home, title, animate, fps) -> JSON envelope (used by the `plot` tool)
   * marker_from_current()   -> "__NL_PLOT__data:image/png;base64,..." (used by run_code)
+
+When animate=True, the code must define `ani = matplotlib.animation.FuncAnimation(...)`
+(or ArtistAnimation); it is saved with PillowWriter to a private temp file and returned
+as a data:image/gif;base64 URI. PillowWriter needs a real path (BytesIO is rejected by
+matplotlib 3.8.4), hence the temp-file round trip. The static PNG path is unchanged.
 """
 import base64
 import io
@@ -14,6 +19,7 @@ import json
 import os
 import sys
 import traceback
+import uuid
 
 
 def _ensure_home(home: str) -> None:
@@ -55,6 +61,32 @@ def _export_current(dpi: int = 120):
         return None, 0
 
 
+def _export_animation(ns: dict, fps: int, dpi: int = 100):
+    """Return (gif_bytes, error). Expects an Animation object named `ani` in ns."""
+    ani = ns.get("ani")
+    if ani is None:
+        return None, "animate=true 时请在 code 里定义 ani = FuncAnimation(...)。"
+    if not hasattr(ani, "save"):
+        return None, "变量 ani 不是 matplotlib Animation 对象。"
+
+    home = os.environ.get("HOME") or "."
+    path = os.path.join(home, "_nl_plot_%s.gif" % uuid.uuid4().hex[:8])
+    try:
+        ani.save(path, writer="pillow", fps=fps, dpi=dpi)
+        with open(path, "rb") as f:
+            gif = f.read()
+        if not gif or gif[:6] not in (b"GIF87a", b"GIF89a"):
+            return None, "GIF 编码结果无效。"
+        return gif, None
+    except Exception:
+        return None, traceback.format_exc()[:3000]
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def marker_from_current(title: str = "") -> str:
     """Append-only marker consumed by the WebView. Empty string when no figure exists."""
     png, count = _export_current()
@@ -64,8 +96,8 @@ def marker_from_current(title: str = "") -> str:
     return "__NL_PLOT__data:image/png;base64," + b64
 
 
-def draw(code: str, home: str, title: str = "") -> str:
-    """Execute matplotlib code and return a JSON envelope containing a PNG data URI."""
+def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int = 10) -> str:
+    """Execute matplotlib code and return a JSON envelope with a PNG or GIF data URI."""
     _ensure_home(home)
     old_out, old_err = sys.stdout, sys.stderr
     out, err = _Capture(), _Capture()
@@ -74,16 +106,48 @@ def draw(code: str, home: str, title: str = "") -> str:
         matplotlib.use("Agg")  # must precede pyplot import
         import matplotlib.pyplot as plt
 
-        sys.stdout, sys.stderr = out, err
         ns = {"__name__": "__main__", "plt": plt}
+        if animate:
+            from matplotlib.animation import FuncAnimation, ArtistAnimation
+            ns["FuncAnimation"] = FuncAnimation
+            ns["ArtistAnimation"] = ArtistAnimation
+
+        sys.stdout, sys.stderr = out, err
         exec(compile(code, "<plot>", "exec"), ns)
+
+        stdout_text = out.getvalue().strip()[:4000]
+        if animate:
+            fps = int(fps) if fps else 10
+            fps = max(1, min(fps, 30))
+            gif, error = _export_animation(ns, fps)
+            plt.close("all")
+            if error:
+                return json.dumps({
+                    "__nl_plot": True,
+                    "ok": False,
+                    "error": error,
+                    "stdout": stdout_text,
+                }, ensure_ascii=False)
+            b64 = base64.b64encode(gif).decode("ascii")
+            return json.dumps({
+                "__nl_plot": True,
+                "ok": True,
+                "image": "data:image/gif;base64," + b64,
+                "mime": "image/gif",
+                "animated": True,
+                "bytes": len(gif),
+                "fps": fps,
+                "title": title or "matplotlib 动画",
+                "stdout": stdout_text,
+            }, ensure_ascii=False)
+
         png, count = _export_current(dpi=120)
         if not png:
             return json.dumps({
                 "__nl_plot": True,
                 "ok": False,
                 "error": "代码没有生成 matplotlib 图形；请在 code 里用 plt.plot()/plt.scatter() 等画图。",
-                "stdout": out.getvalue().strip()[:4000],
+                "stdout": stdout_text,
             }, ensure_ascii=False)
         b64 = base64.b64encode(png).decode("ascii")
         return json.dumps({
@@ -93,7 +157,7 @@ def draw(code: str, home: str, title: str = "") -> str:
             "bytes": len(png),
             "figures": count,
             "title": title or "matplotlib 绘图",
-            "stdout": out.getvalue().strip()[:4000],
+            "stdout": stdout_text,
         }, ensure_ascii=False)
     except BaseException:
         return json.dumps({

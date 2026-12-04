@@ -640,7 +640,7 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'mail', description:'在 Android 设备上运行内嵌的 Python 邮件工具（Gmail 或 163），通过 SMTP/IMAP 收发、搜索、读取邮件。args.argv 是命令行参数数组，与桌面 gmail_tool.py / mail163_tool.py 用法一致，例如 gmail 的 ["inbox","5"] 或 ["send","收件人","主题","正文"]；163 的 ["list","-n","10"] 或 ["send","--to","x@163.com","--subject","主题","--body","正文"]。首次使用需传 email 与 password（Gmail 用应用专用密码，163 用授权码），会写入 App 私有配置；之后可省略。用户要求发邮件、查邮件、搜索邮件、回复邮件时必须调用本工具，不要只写操作说明。', parameters:{type:'object', required:['provider','argv'], properties:{provider:{type:'string', enum:['gmail','163'], description:'邮箱服务商：gmail 或 163。'}, argv:{type:'array', items:{type:'string'}, description:'命令行参数数组，见工具描述中的示例。'}, email:{type:'string', description:'邮箱地址，首次或换账号时提供。'}, password:{type:'string', description:'Gmail 应用专用密码 / 163 授权码，首次或换账号时提供。'}, timeout:{type:'number', description:'超时秒数 1-60，默认 30。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'crypto', description:'在 Android 设备上用系统 javax.crypto 处理 CryptoJS/OpenSSL 共享密钥密文（U2FsdGVkX1...），AES-256-CBC + MD5 EVP_BytesToKey，与桌面 crypto_secret.py 完全兼容，零新增依赖。action=probe 探测环境；action=decrypt 传入 cipher 与 key 解密；action=encrypt 传入 text 与 key 加密；action=python_probe 验证 Chaquopy Java 桥。用户要求解密后使用、加密后返回，或提到 U2FsdGVkX1/共享密钥/CryptoJS 时必须调用本工具。', parameters:{type:'object', required:['action'], properties:{action:{type:'string', enum:['probe','decrypt','encrypt','python_probe'], description:'操作类型。'}, cipher:{type:'string', description:'Base64 密文，以 U2FsdGVkX1 开头；decrypt 时必填。'}, text:{type:'string', description:'待加密明文；encrypt 时必填。'}, key:{type:'string', description:'共享密钥口令；encrypt/decrypt 时必填。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'run_python', description:'在 Android 设备内嵌的 CPython 3.13 中执行一段短 Python 代码。标准库 + matplotlib 3.8.4 / numpy 1.26.2 可用（需要 python_enabled 开关）；输出最多 20000 字符。用于临时计算、文本/JSON 处理、验证 Python 环境。如果代码里用 matplotlib 画图，图像会自动显示在回答气泡的画板里。需要操作邮件请用 mail 工具。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'要执行的 Python 代码。'}}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'plot', description:'在 Android 设备内嵌 CPython 3.13 中用 matplotlib 3.8.4 绘图，并把 PNG 直接渲染到回答气泡的画板上（Agg 后端，无需 plt.show()）。用户要求画图、绘图、可视化、画图表、plot 时必须调用本工具，不要只把 matplotlib 代码写进 run_python 或回答里。code 中可直接用 plt（已 import）。默认字体无中文，中文标题会显示为方块。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'matplotlib 绘图代码，可直接使用 plt，例如 plt.plot([1,2,3]); plt.title("x")。'}, title:{type:'string', description:'画板标题，可选。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'plot', description:'在 Android 设备内嵌 CPython 3.13 中用 matplotlib 3.8.4 绘图，并把图像渲染到回答气泡的画板上（Agg 后端，无需 plt.show()）。默认输出静态 PNG；设 animate=true 时输出可播放的 GIF 动图（画板会自动循环播放）。用户要求画图、绘图、可视化、画图表、plot、动画、动图、动态图时必须调用本工具，不要只把 matplotlib 代码写进 run_python 或回答里。code 中可直接用 plt（已 import）。默认字体无中文，中文标题会显示为方块。', parameters:{type:'object', required:['code'], properties:{code:{type:'string', description:'matplotlib 绘图代码，可直接使用 plt，例如 plt.plot([1,2,3]); plt.title("x")。动画模式必须定义 ani = FuncAnimation(...)，FuncAnimation 已 import 可直接使用。'}, title:{type:'string', description:'画板标题，可选。'}, animate:{type:'boolean', description:'设为 true 生成 GIF 动图（code 里需定义 ani = FuncAnimation(fig, update, frames=...)）；默认 false 输出静态 PNG。'}, fps:{type:'number', description:'GIF 播放帧率 1-30，默认 10。仅 animate=true 时有效。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'get_location', description:'获取 Android 设备当前 GPS/网络定位（经纬度、精度、海拔、速度、时间）。用户询问“我在哪”“当前位置”“定位”“坐标”或需要基于位置的回答时必须调用本工具。需要 App 启动时授予定位权限且系统定位服务已开启。', parameters:{type:'object', properties:{maxWaitMs:{type:'number', description:'等待新鲜定位的最长毫秒数，默认 4000，范围 0-15000；0 表示只用缓存。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'list_media', description:'列出 Android 公共存储中的媒体文件（通过 MediaStore，无需绝对路径）。用户要找照片、视频、音乐、下载文件时调用，返回 id/name/mime/size/relativePath/uri；后续用 read_media 按 uri 或 id 读取。需要 App 启动时授予相应媒体权限。', parameters:{type:'object', required:['kind'], properties:{kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型：image/视频 video/音频 audio/下载与文档 download/file。'}, limit:{type:'number', description:'返回条数 1-100，默认 20。'}, nameContains:{type:'string', description:'可选文件名关键字过滤。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'read_media', description:'读取 Android 公共存储的媒体文件内容。文本类返回文本；图片在 asDataUri=true 时返回 data:image/jpeg;base64 并在回答气泡显示；二进制媒体会给出明确提示。先用 list_media 拿到 uri 或 id。', parameters:{type:'object', properties:{uri:{type:'string', description:'list_media 返回的 content:// uri。'}, kind:{type:'string', enum:['image','video','audio','download','file'], description:'媒体类型，配合 id 使用。'}, id:{type:'number', description:'list_media 返回的媒体 id（与 uri 二选一）。'}, asDataUri:{type:'boolean', description:'图片设为 true 返回可显示的 data URI，默认 false。'}, maxEdge:{type:'number', description:'图片缩放最大边长 256-2048，默认 1024。'}, maxChars:{type:'number', description:'文本最多返回字符数 500-200000，默认 20000。'}}, additionalProperties:false}, strict:false}},
@@ -765,9 +765,13 @@ function extractPlots(rawResult) {
     const obj = JSON.parse(text);
     if (obj && obj.__nl_plot === true) {
       if (obj.ok === true && obj.image) {
-        plots.push({ image: obj.image, title: obj.title || 'matplotlib 绘图',
-                     meta: `${obj.bytes || 0} 字节 PNG · ${obj.figures || 1} 张图` });
-        const notes = [obj.stdout ? String(obj.stdout).slice(0, 400) : '', `图像已生成并在回答气泡画板中显示（${obj.bytes || 0} 字节）。`].filter(Boolean);
+        const isGif = /^data:image\/gif/i.test(obj.image) || obj.animated === true;
+        plots.push({ image: obj.image, title: obj.title || (isGif ? 'matplotlib 动画' : 'matplotlib 绘图'),
+                     animated: isGif, fps: obj.fps || 10,
+                     meta: isGif
+                       ? `${obj.bytes || 0} 字节 GIF · ${obj.fps || 10} fps · 循环播放`
+                       : `${obj.bytes || 0} 字节 PNG · ${obj.figures || 1} 张图` });
+        const notes = [obj.stdout ? String(obj.stdout).slice(0, 400) : '', `${isGif ? 'GIF 动图' : '图像'}已生成并在回答气泡画板中显示（${obj.bytes || 0} 字节）。`].filter(Boolean);
         clean = notes.join('\n');
       } else {
         clean = '[tool_error] ' + (obj.error || '绘图失败');
@@ -796,16 +800,24 @@ function appendPlotBoard(ui, plot) {
   const title = document.createElement('div');
   title.className = 'plot-board-title';
   const label = document.createElement('span');
-  label.textContent = '📊 ' + (plot.title || '绘图画板');
+  label.textContent = (plot.animated ? '🎞️ ' : '📊 ') + (plot.title || '绘图画板');
   title.appendChild(label);
+  if (plot.animated) {
+    const toggle = document.createElement('button');
+    toggle.className = 'plot-save plot-toggle';
+    toggle.textContent = '暂停';
+    toggle.title = '暂停/继续播放动图';
+    title.appendChild(toggle);
+  }
   const save = document.createElement('button');
   save.className = 'plot-save';
-  save.textContent = '下载 PNG';
+  const ext = plot.animated ? 'gif' : 'png';
+  save.textContent = plot.animated ? '下载 GIF' : '下载 PNG';
   save.title = '保存图片到本地';
   save.onclick = () => {
     try {
       const a = document.createElement('a');
-      a.href = plot.image; a.download = (plot.title || 'plot').replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.png';
+      a.href = plot.image; a.download = (plot.title || 'plot').replace(/[^\w\u4e00-\u9fa5-]+/g, '_') + '.' + ext;
       document.body.appendChild(a); a.click(); a.remove();
     } catch (e) { console.warn('plot download failed', e); }
   };
@@ -816,6 +828,29 @@ function appendPlotBoard(ui, plot) {
   img.alt = plot.title || '绘图输出';
   img.loading = 'eager';
   board.appendChild(img);
+  if (plot.animated) {
+    // WebView animates GIF <img> natively. Toggle by swapping src to a detached copy
+    // (paused) and back to the live data URI (resume), so no extra decoder is needed.
+    let paused = false;
+    const btn = title.querySelector('.plot-toggle');
+    btn.onclick = () => {
+      paused = !paused;
+      if (paused) {
+        img.dataset.liveSrc = img.src;
+        // Freeze on the current frame via canvas snapshot.
+        try {
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth || 300; c.height = img.naturalHeight || 200;
+          c.getContext('2d').drawImage(img, 0, 0);
+          img.src = c.toDataURL('image/png');
+        } catch (_) { /* keep current frame if canvas blocked */ }
+        btn.textContent = '播放';
+      } else {
+        img.src = img.dataset.liveSrc || plot.image;
+        btn.textContent = '暂停';
+      }
+    };
+  }
   if (plot.meta) {
     const meta = document.createElement('div');
     meta.className = 'plot-meta';
