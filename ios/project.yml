@@ -24,6 +24,7 @@ targets:
           - NPUAgent/Resources
           - NPUAgent/Supporting/Info.plist
     resources:
+      - path: NPUAgent/Resources/Assets.xcassets
       - path: NPUAgent/Resources/index.html
       - path: NPUAgent/Resources/skills/history24-search.md
       - path: NPUAgent/Resources/skills/Biographies-search.md
@@ -36,6 +37,7 @@ targets:
     settings:
       PRODUCT_NAME: NPUAgent
       PRODUCT_BUNDLE_IDENTIFIER: com.idea2realSoft.NPUAgent
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
       SWIFT_OBJC_BRIDGING_HEADER: NPUAgent/Supporting/NPUAgent-Bridging-Header.h
       SWIFT_VERSION: "5.0"
       CLANG_ENABLE_MODULES: YES
