@@ -98,14 +98,14 @@ final class WebViewModel: ObservableObject {
     }
 
     func importFile(at url: URL, kind: ImportKind) {
-        guard url.startAccessingSecurityScopedResource() else {
-            presentError("无法访问所选文件，请重试")
-            return
-        }
-        defer { url.stopAccessingSecurityScopedResource() }
         importing = true
         status = "正在导入 \(url.lastPathComponent)…"
         DispatchQueue.global(qos: .userInitiated).async {
+            // security-scoped URL 必须在整个复制周期内保持访问权限。
+            // 之前在主线程用 defer 释放：函数一返回 scope 就失效，后台复制
+            // 从「文件」App / 解压 App 选出的大 GGUF 时会报“没有读取权限”。
+            let didStart = url.startAccessingSecurityScopedResource()
+            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
             do {
                 let destination = try Importer.copyImportedFile(url, kind: kind)
                 DispatchQueue.main.async {
