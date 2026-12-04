@@ -1,6 +1,6 @@
 # NPUAgent iOS 测试版 · 朋友安装指南
 
-> 版本：0.4.1 (build 3) · 分发方式：TestFlight 外部测试 · 更新：2026-12-04
+> 版本：0.4.1 (build 3) · 分发方式：TestFlight（内部测试员，无需 Beta 审核）· 更新：2026-12-04
 
 ## 一、安装 TestFlight 版 NPUAgent
 
@@ -9,17 +9,19 @@
 - 一个 Apple ID（你收到邀请时用的那个邮箱）
 - 手机能访问 App Store（TestFlight App 需要从 App Store 下载）
 
-### 安装步骤
-1. 在 App Store 搜索并安装 **TestFlight**（Apple 官方 App，白色图标、蓝色飞行测试标志）。
-2. 你会收到一封来自 **TestFlight / App Store Connect** 的邮件，标题类似
-   “Invitation to Test NPUAgent” 或 “你受邀测试 NPUAgent”。
-3. 用手机打开邮件，**点击邮件里的 “View in TestFlight” / “在 TestFlight 中查看”** 按钮
-   （邮件必须在手机上打开，电脑浏览器里的链接无法直接唤起）。
-4. 在 TestFlight 里点 **“接受（Accept）” → “安装（Install）”**，等待安装完成。
-5. 桌面上出现 **NPUAgent** 图标即可打开。
+### 安装步骤（内部测试员，无需等审核）
+1. 先到邮箱查收一封来自 **Apple / App Store Connect** 的团队邀请邮件，标题类似
+   “You've been invited to join the NPUAgent team” / “你被邀请加入团队”。
+   **点开并按提示接受邀请**（因为内部测试员 = 开发者团队成员，需先加入团队）。
+   - 如果此前已经接受过该开发者团队的邀请（例如 `tuishoudao@gmail.com` 账号本人），跳过这步。
+2. 在 App Store 搜索并安装 **TestFlight**（Apple 官方 App，白色图标、蓝色飞行测试标志）。
+3. 打开 **TestFlight** App → 底部切到 **“我的 Apps / Apps”** 标签，
+   找到 **NPUAgent**（内部测试 build 会自动出现，**无需邀请码、无需 Beta 审核**）。
+4. 点 **“安装（Install）”**，等待安装完成；桌面上出现 **NPUAgent** 图标即可打开。
 
-> ⚠️ 收不到邮件？检查垃圾邮件箱；确认邮件里的 Apple ID 和你手机登录的 Apple ID 一致。
-> 也可以让分发者在 App Store Connect 里重新发送邀请。
+> ⚠️ 看不到 NPUAgent？① 确认第 1 步的团队邀请已接受；② TestFlight 下拉刷新一次；
+> ③ 确认手机登录的 Apple ID 和接受邀请的邮箱一致。也可能收到第二封 TestFlight 测试邀请邮件，
+> 按邮件里的 “View in TestFlight” 在手机上打开即可。
 
 ## 二、导入模型（**必做，否则 App 无法对话**）
 
