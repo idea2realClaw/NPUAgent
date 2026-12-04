@@ -198,6 +198,9 @@ const localApiHeaders = (headers = {}) => {
   return {...headers, 'X-Local-LLM-Token': token};
 };
 let controller = null;
+// 上一轮推理结束后短暂冷却，避免背靠背请求在 Metal 内存回收完成前再次分配而触发 bad_alloc。
+let sendCooldownUntil = 0;
+const SEND_COOLDOWN_MS = 1200;
 let recoveryPromise = null, recoveryInProgress = false;
 let CFG = {};   // 由 应用控制栏 的 serve.ps1 通过 /config.json 提供: { model, api, nctx }
 let history = [];          // {role, content}  content: string | array
@@ -242,9 +245,11 @@ let online = false, modelReady = false, failCount = 0, firstProbeDone = false, m
 function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
 function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
 function updateSendEnabled() {
-  const busy = controller !== null || recoveryInProgress;
+  const cooling = Date.now() < sendCooldownUntil;
+  const busy = controller !== null || recoveryInProgress || cooling;
   $('send').disabled = busy || !online || !modelReady;
-  $('send').title = !online ? 'Local LLM 未连接,请先运行 应用控制栏' : (!modelReady ? '模型不可用' : '');
+  $('send').title = cooling ? '正在准备下一轮推理…' : (!online ? 'Local LLM 未连接,请先运行 应用控制栏' : (!modelReady ? '模型不可用' : ''));
+  if (cooling) setTimeout(updateSendEnabled, 250);
 }
 async function recoverAndroidEngine(ui = null) {
   if (!nativeAndroid) return false;
@@ -1311,7 +1316,7 @@ async function sendMessage() {
         : '正在结束本轮推理并重启隔离推理进程…';
       await recoverAndroidEngine(ui);
     }
-  } finally { if (session === chatSession) { clearTimeout(stallTimer); stopReady = false; setBusy(false); controller = null; } }
+  } finally { if (session === chatSession) { clearTimeout(stallTimer); stopReady = false; controller = null; sendCooldownUntil = Date.now() + SEND_COOLDOWN_MS; setBusy(false); } }
 }
 
 // ---------- 保存到 SQLite(serve.ps1 的 /api/chat/save 写入 data\chats.db) ----------
