@@ -729,6 +729,11 @@ function normalizeToolCalls(msg) {
     const call = parseToolCallBlock(m[1], idx++);
     if (call) calls.push(call);
   }
+  if (calls.length && typeof msg?.content === 'string') {
+    // 标签已被解析执行：从正文剥离，否则会显示给用户并在工具回填轮里被模型复述一遍。
+    re.lastIndex = 0;
+    msg.content = content.replace(re, '').trim();
+  }
   return calls;
 }
 function appendToolPanel(ui, call, result, pending = false) {
