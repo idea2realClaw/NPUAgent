@@ -26,6 +26,10 @@ final class WebViewModel: ObservableObject {
         token = LocalServices.shared.apiToken
         LocalServices.shared.start()
         adoptPreinstalledModelIfNeeded()
+        // adoptPreinstalledModelIfNeeded may have re-pointed model_path to a
+        // new container after an app update; refresh the engine's recovery
+        // args so the watchdog does not keep retrying the stale old path.
+        engine.refreshLoadArgsFromDefaults()
         refreshModelInfo()
     }
 
@@ -61,13 +65,33 @@ final class WebViewModel: ObservableObject {
         guard let model = modelURL else { return }
         let siblingDir = model.deletingLastPathComponent()
         let siblings = (try? fm.contentsOfDirectory(at: siblingDir, includingPropertiesForKeys: nil)) ?? []
+        var mmprojURL: URL?
         if let mmproj = siblings.first(where: {
             $0.pathExtension.lowercased() == "gguf" && $0.lastPathComponent.lowercased().contains("mmproj")
-        }), defaults.string(forKey: "mmproj_path") != mmproj.path {
-            defaults.set(mmproj.path, forKey: "mmproj_path")
-            configChanged = true
+        }) {
+            mmprojURL = mmproj
+            if defaults.string(forKey: "mmproj_path") != mmproj.path {
+                defaults.set(mmproj.path, forKey: "mmproj_path")
+                configChanged = true
+            }
         }
-        if configChanged { defaults.set(false, forKey: "engine_loaded") }
+
+        // An app update replaces the container UUID, so persisted model paths
+        // point into the old, now-deleted container. When adopt re-points the
+        // model to a real file, keep the "user had a model loaded" intent and
+        // reload the engine from the fresh path. Otherwise the watchdog keeps
+        // retrying the stale path forever and the app never reconnects.
+        if configChanged {
+            let hadModelLoaded = defaults.bool(forKey: "engine_loaded")
+            if hadModelLoaded {
+                defaults.set(true, forKey: "engine_loaded")
+                let modelID = defaults.string(forKey: "model_id") ?? "local/model"
+                engine.load(model: model.path, mmproj: mmprojURL?.path ?? "",
+                            context: engine.contextSize, modelID: modelID) { _ in }
+            } else {
+                defaults.set(false, forKey: "engine_loaded")
+            }
+        }
     }
 
     var modelInfo: String {

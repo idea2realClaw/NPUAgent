@@ -44,6 +44,25 @@ final class LlamaEngine: ObservableObject {
         }
     }
 
+    /// Re-read the persisted load arguments from UserDefaults. Called after the
+    /// file importer adopts a model at a new path (e.g. after an app update
+    /// changes the container UUID), so the watchdog recovers from the current
+    /// GGUF instead of a stale path from the old container.
+    func refreshLoadArgsFromDefaults() {
+        guard defaults.bool(forKey: "engine_loaded"),
+              let model = defaults.string(forKey: "model_path"), !model.isEmpty,
+              FileManager.default.fileExists(atPath: model) else { return }
+        lastLoad = LoadArgs(model: model,
+                            mmproj: defaults.string(forKey: "mmproj_path") ?? "",
+                            context: contextSize,
+                            modelID: defaults.string(forKey: "model_id") ?? "local/model")
+        // Keep the mirror keys in sync so a fresh process also sees this path.
+        defaults.set(model, forKey: "engine_model_path")
+        defaults.set(lastLoad?.mmproj ?? "", forKey: "engine_mmproj_path")
+        defaults.set(lastLoad?.context ?? 8192, forKey: "engine_context")
+        defaults.set(lastLoad?.modelID ?? "local/model", forKey: "engine_model_id")
+    }
+
     var contextSize: Int {
         get {
             let value = defaults.integer(forKey: "context_size")
