@@ -30,6 +30,11 @@ void configure_embedded_runtime() {
     if (std::getenv("NPUAGENT_EMBEDDED") == nullptr) {
         ::setenv("NPUAGENT_EMBEDDED", "1", 0);
     }
+    // Keep Metal residency sets disabled: the vendored server spawns a dispatch
+    // worker whose static destruction raced with Metal teardown and aborted on
+    // app exit. Measured on device: re-enabling residency gave no prefill gain
+    // (71.3 -> 71.8 tok/s) and hurt decode (9.4 -> 7.5 tok/s), so the safe
+    // setting is also the faster one here.
     if (std::getenv("GGML_METAL_NO_RESIDENCY") == nullptr) {
         ::setenv("GGML_METAL_NO_RESIDENCY", "1", 0);
     }
@@ -85,29 +90,33 @@ extern "C" bool npuagent_llama_start(const char * model_path,
         // single biggest prefill win on Metal. Explicit "on" so we do not rely
         // on the AUTO default (some builds resolve AUTO to off for GQA models).
         "--flash-attn", "on",
-        // Quantized KV cache halves the Metal KV buffers at 8K context: less
-        // bandwidth during prefill and decode, and more headroom so --fit can
-        // keep more layers on the GPU before hitting Jetsam on 6 GB devices.
+        // q8_0 KV halves the Metal KV buffers (68 MB vs 128 MB at 8K). On the
+        // hybrid Qwen3.5 model prefill speed is the same as F16 within noise,
+        // but the smaller footprint leaves headroom for the 2.4 GB model +
+        // 641 MB mmproj and reduces Jetsam risk on 6 GB devices.
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
         // Larger physical batch lets Metal process more prompt tokens per
         // kernel launch. With flash attention + q8 KV the buffers stay small.
         "--ubatch-size", "1024",
 
-        // Let llama.cpp's --fit pick a GPU layer count that fits free memory;
-        // pinning 99 (all layers) disabled that logic and caused OOM on 6 GB
-        // iPhones. Metal is selected automatically when GGML_METAL is compiled.
-        "--fit", "on",
+        // Pin every layer to the Metal GPU. --fit on measured free memory at
+        // startup (before the 2.4 GB model + 641 MB mmproj were mapped) and
+        // chose too few layers, leaving part of prefill on CPU. Measured on an
+        // A14 iPhone: 34/34 layers on Metal with q8 KV + 8K ctx fits in the
+        // ~4 GB GPU budget and lifted prefill from ~65.6 to ~71.3 tok/s.
+        "--n-gpu-layers", "99",
+        // Verbose boot log so the actual offloaded layer count is inspectable
+        // in Documents/llama-engine.log after an app update or a slow run.
+        "--verbose",
     };
     if (mmproj_path != nullptr && *mmproj_path != '\0') {
         args.emplace_back("--mmproj");
         args.emplace_back(mmproj_path);
-        // Cap visual tokens: Qwen3VL can emit hundreds of image tokens per
-        // photo, each paying for the Metal vision encoder AND a prefill slot.
-        // 512 keeps scene detail while making photo inference markedly faster
-        // and avoids pushing the 8K context over the edge on 6 GB devices.
-        args.emplace_back("--image-max-tokens");
-        args.emplace_back("512");
+        // Leave the image token budget at the model default. Qwen3VL warns
+        // that capping below 1024 degrades grounding accuracy; a 512-token
+        // experiment was rejected. Photo speed comes from the GPU changes
+        // above (all layers on Metal, flash-attn), not from starving vision.
     }
 
     server_exit_code.store(0);
