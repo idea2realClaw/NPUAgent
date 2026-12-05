@@ -1,6 +1,6 @@
 # NPUAgent iOS 测试版 · 朋友安装指南
 
-> 版本：0.4.1 (build 4) · 分发方式：TestFlight（内部测试员，无需 Beta 审核）· 更新：2026-12-05
+> 版本：0.4.1 (build 5) · 分发方式：TestFlight（内部测试员，无需 Beta 审核）· 更新：2026-12-05
 
 ## 一、安装 TestFlight 版 NPUAgent
 
@@ -44,7 +44,11 @@ NPUAgent 是一个**纯本地运行**的 AI 助手，**App 本身不包含模型
 5. App 顶部会显示 “GGUF：xxx · mmproj：xxx”，说明导入成功。
 
 > build 4 已修复：从「文件」App 或第三方解压 App（如 unzip）里选文件导入时，
-> 大 GGUF 曾报“没有读取权限”而失败。若你用的是 build 3，请在 TestFlight 里更新到 build 4 后再导入。
+> 大 GGUF 曾报“没有读取权限”而失败。若你用的是 build 3 或更早，请先在 TestFlight 里更新后再导入。
+
+> build 5 更新：Metal GPU 加速优化（全部 34 层上 GPU + Flash Attention + q8 KV cache），
+> prefill/识图更快；识图用的视觉 token 现在按你选的上下文自动分档——上下文 <16K 用 256、
+> 16K 用 512、32K 用 1024。想让识图更精细就切到 16K/32K，想更快更省内存就用 4K/8K。
 
 ### 开始使用
 - 导入后 App 会自动加载模型，首次加载约需 10–30 秒（取决于机型）。
