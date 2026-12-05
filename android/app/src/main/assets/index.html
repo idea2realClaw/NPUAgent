@@ -204,7 +204,11 @@ let history = [];          // {role, content}  content: string | array
 let pendingImage = null;   // data URI
 const EMPTY_HTML = '<div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div>';
 const newId = () => (crypto.randomUUID ? crypto.randomUUID() : 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10));
-let conversationId = newId();   // 当前对话 ID; 每轮对话完成后按此 ID 追加保存到 SQLite
+// 当前对话 ID 记到 localStorage：Android 后台久了会回收进程，WebView 重载后 JS 内存归零，
+// 页面需据此从 SQLite 读回该会话。每轮 saveExchange / 每次 newChat 都会同步这个值。
+const ACTIVE_CONV_KEY = 'gx_active_conv_id';
+function rememberActiveConversation(id) { try { localStorage.setItem(ACTIVE_CONV_KEY, id); } catch {} }
+let conversationId = localStorage.getItem(ACTIVE_CONV_KEY) || newId();
 let chatSession = 0;            // 每次“新对话”加 1; 旧对话遗留的异步回调据此判断自己已过期
 
 // ---------- 持久化设置 ----------
@@ -1344,6 +1348,7 @@ async function saveExchange(ui, convId, ex) {
       body: JSON.stringify({ conversation_id: convId, title: $('topTitle').textContent, model: $('model').value, messages: [userMsg, asstMsg] }) });
     const d = await r.json().catch(() => ({}));
     if (!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    rememberActiveConversation(convId);   // 进程被回收后靠这个值恢复当前会话
     ui.stats.textContent += ' · 已保存';
   } catch (e) {
     ui.stats.textContent += ' · ⚠ 未能保存到数据库: ' + (e.message || e);
@@ -1359,6 +1364,7 @@ function newChat() {
   controller?.abort(); controller = null;
   setBusy(false);
   conversationId = newId();
+  rememberActiveConversation(conversationId);   // 新对话立刻落盘, 避免重载后又被旧 ID 覆盖
   history = [];
   pendingImage = null; $('preview').classList.remove('show');
   chat.innerHTML = EMPTY_HTML;
@@ -1387,6 +1393,68 @@ $('input').addEventListener('input', e => {
 });
 $('clear').onclick = newChat;   // 清空 = 新对话(旧对话已在数据库里, 不会被后续消息混入)
 
+// ---------- 恢复上次会话（进程被回收后）----------
+// Android 切后台久了系统可能杀进程，WebView 重载 → history/conversationId 归零。
+// 对话每轮都已存进 SQLite，这里按 localStorage 记住的 ID 读回并重建界面 + history。
+let restoredOnce = false;
+async function restoreLastConversation() {
+  if (restoredOnce || !nativeAndroid) return;      // 桌面版进程不会被回收, 无此问题
+  restoredOnce = true;
+  let id = localStorage.getItem(ACTIVE_CONV_KEY);
+  let fromListFallback = false;
+  if (!id) {
+    // 升级前的老用户没记过 ID：从数据库取最近更新的会话（仅此一次兜底）
+    try {
+      const lr = await fetch('/api/chat/list', {cache:'no-store', headers:localApiHeaders()});
+      const ld = await lr.json();
+      const rows = (lr.ok && ld.ok !== false && Array.isArray(ld.result)) ? ld.result : [];
+      if (!rows.length) return;
+      id = rows[0].id; fromListFallback = true;
+    } catch { return; }
+  }
+  try {
+    const r = await fetch('/api/chat/get?id=' + encodeURIComponent(id), {cache:'no-store', headers:localApiHeaders()});
+    const d = await r.json();
+    // 注意：ID 存在但库里查不到 = 用户主动开了新对话还没发消息，必须保持空白，不能回退旧会话。
+    if (!r.ok || d.ok === false || !d.result) return;
+    rememberActiveConversation(conversationId = id);
+    const messages = d.result.messages || [];
+    if (!messages.length) return;
+    conversationId = d.result.conversation.id;
+    setTopTitle(d.result.conversation.title || '恢复的对话');
+
+    chat.innerHTML = '';
+    history = [];
+    for (const m of messages) {
+      const role = m.role;
+      if (role === 'user') {
+        const text = m.content || '';
+        const image = m.image || null;
+        history.push({ role:'user', content: image
+          ? [{type:'image_url', image_url:{url:image}}, {type:'text', text: text || '请描述这张图片。'}]
+          : text });
+        addMsg('user', {text, image});
+      } else if (role === 'assistant') {
+        history.push({ role:'assistant', content: m.content || '' });
+        const ui = addMsg('assistant', {});
+        paint(ui, m.thinking || '', m.content || '');
+        if (m.stats) ui.stats.textContent = m.stats;
+        if (m.tool_calls) {                          // 还原工具调用面板
+          try {
+            const log = JSON.parse(m.tool_calls);
+            if (Array.isArray(log) && log.length) appendToolPanels(ui, log, log.map(x => x.result || ''));
+          } catch {}
+        }
+      }
+    }
+    if (!history.length) { chat.innerHTML = EMPTY_HTML; return; }
+    main.scrollTop = main.scrollHeight;
+    console.log('[restore] 已恢复对话 ' + conversationId + ' (' + messages.length + ' 条消息)');
+  } catch (e) {
+    console.warn('[restore] 恢复上次对话失败', e);
+  }
+}
+
 (async () => {
   try {
     CFG = await (await fetch('/config.json', {cache:'no-store'})).json();
@@ -1394,6 +1462,7 @@ $('clear').onclick = newChat;   // 清空 = 新对话(旧对话已在数据库�
     if (!localStorage.getItem('gx_model') && CFG.model) $('model').value = CFG.model;
   } catch { /* 直接用 file:// 打开时没有 config.json, 保持原有行为 */ }
   loadModels();
+  restoreLastConversation();
 })();
 </script>
 </body>
