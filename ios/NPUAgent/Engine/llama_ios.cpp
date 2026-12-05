@@ -79,6 +79,21 @@ extern "C" bool npuagent_llama_start(const char * model_path,
         "--threads", "4",
         "--jinja",
         "--no-webui",
+
+        // ---- GPU speed optimizations (iOS 2026-12-05) ----
+        // Flash attention: O(n) prefill memory instead of O(n^2), and it is the
+        // single biggest prefill win on Metal. Explicit "on" so we do not rely
+        // on the AUTO default (some builds resolve AUTO to off for GQA models).
+        "--flash-attn", "on",
+        // Quantized KV cache halves the Metal KV buffers at 8K context: less
+        // bandwidth during prefill and decode, and more headroom so --fit can
+        // keep more layers on the GPU before hitting Jetsam on 6 GB devices.
+        "--cache-type-k", "q8_0",
+        "--cache-type-v", "q8_0",
+        // Larger physical batch lets Metal process more prompt tokens per
+        // kernel launch. With flash attention + q8 KV the buffers stay small.
+        "--ubatch-size", "1024",
+
         // Let llama.cpp's --fit pick a GPU layer count that fits free memory;
         // pinning 99 (all layers) disabled that logic and caused OOM on 6 GB
         // iPhones. Metal is selected automatically when GGML_METAL is compiled.
@@ -87,6 +102,12 @@ extern "C" bool npuagent_llama_start(const char * model_path,
     if (mmproj_path != nullptr && *mmproj_path != '\0') {
         args.emplace_back("--mmproj");
         args.emplace_back(mmproj_path);
+        // Cap visual tokens: Qwen3VL can emit hundreds of image tokens per
+        // photo, each paying for the Metal vision encoder AND a prefill slot.
+        // 512 keeps scene detail while making photo inference markedly faster
+        // and avoids pushing the 8K context over the edge on 6 GB devices.
+        args.emplace_back("--image-max-tokens");
+        args.emplace_back("512");
     }
 
     server_exit_code.store(0);
