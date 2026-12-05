@@ -236,19 +236,36 @@ function Resolve-ImageFile([string]$Name) {
     return $null
 }
 
-# ---------- 24 histories RAG (resident Python service, NPU query encoder) ----------
+# ---------- RAG (resident Python service + repo-local CLI via exec) ----------
 # rag\rag_server.py loads the QNN context once (~3 s) and then answers in ~40 ms; it is started on first use.
 $script:RagPort = 18691
 $script:RagPy = $null
-function Get-RagPython {
-    if ($script:RagPy) { return $script:RagPy }
-    $cands = @()
-    $env_ = Join-Path $env:LOCALAPPDATA 'QAIModelBuilder\envs\.venv_arm64_313\Scripts\python.exe'
-    $cands += $env_
-    foreach ($c in $cands) { if (Test-Path $c) { $script:RagPy = $c; return $c } }
+$script:RagPyBackend = ''
+function Test-RagPython([string]$Py, [string]$Backend) {
+    if (-not $Py -or -not (Test-Path -LiteralPath $Py -PathType Leaf)) { return $false }
+    $mods = @('numpy', 'tokenizers')
+    if ($Backend -ne 'cpu') { $mods += 'qai_appbuilder' }
+    try {
+        $null = & $Py -c ("import " + ($mods -join ',')) 2>$null
+        return ($LASTEXITCODE -eq 0)
+    } catch { return $false }
+}
+function Get-RagPython([string]$Backend = '') {
+    if (-not $Backend) { $Backend = if ($env:RAG_BACKEND) { $env:RAG_BACKEND } else { 'npu' } }
+    if ($script:RagPy -and $script:RagPyBackend -eq $Backend) { return $script:RagPy }
+    $cands = @(
+        (Join-Path $env:LOCALAPPDATA 'QAIModelBuilder\envs\.venv_arm64_313\Scripts\python.exe'),
+        (Join-Path $env:LOCALAPPDATA 'QAIModelBuilder\envs\.venv_arm64_310\Scripts\python.exe'),
+        'D:\.venvx64\Scripts\python.exe',
+        'D:\.venv\Scripts\python.exe'
+    )
     $cmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($cmd) { $script:RagPy = $cmd.Source; return $script:RagPy }
-    throw 'rag: no Python interpreter found (need the ARM64 venv with qai_appbuilder for NPU)'
+    if ($cmd) { $cands += $cmd.Source }
+    foreach ($c in $cands) {
+        if (Test-RagPython $c $Backend) { $script:RagPy = $c; $script:RagPyBackend = $Backend; return $c }
+    }
+    $need = if ($Backend -eq 'cpu') { 'numpy + tokenizers' } else { 'numpy + tokenizers + qai_appbuilder' }
+    throw "rag: no Python with $need found (checked: $($cands -join ', '))"
 }
 function Test-RagUp {
     try { $r = Invoke-RestMethod -Uri "http://127.0.0.1:$($script:RagPort)/health" -TimeoutSec 2; return [bool]$r.ok } catch { return $false }
@@ -268,16 +285,18 @@ function Start-RagServer {
     while (((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep -Milliseconds 500; if (Test-RagUp) { return } }
     throw "rag: server did not become ready within 90 s (see $log)"
 }
-function Invoke-RagSearch([string]$Query, [int]$K = 5, [string]$Book = '') {
+function Invoke-RagSearch([string]$Query, [int]$K = 5, [string]$Book = '', [string]$Data = '', [string]$Db = '') {
     Start-RagServer
     $u = "http://127.0.0.1:$($script:RagPort)/search?q=$([uri]::EscapeDataString($Query))&k=$K"
     if ($Book) { $u += "&book=$([uri]::EscapeDataString($Book))" }
+    if ($Data) { $u += "&data=$([uri]::EscapeDataString($Data))" }
+    if ($Db)   { $u += "&db=$([uri]::EscapeDataString($Db))" }
     $raw = (Invoke-WebRequest -Uri $u -UseBasicParsing -TimeoutSec 60).RawContentStream
     return [Text.Encoding]::UTF8.GetString($raw.ToArray())
 }
 function Format-RagResult([string]$Json) {
     # Chinese labels built from code points: serve.ps1 has no UTF-8 BOM, PowerShell 5.1 would read literals as ANSI.
-    $HEAD = -join ([char]0x3010,[char]0x4E8C,[char]0x5341,[char]0x56DB,[char]0x53F2,[char]0x68C0,[char]0x7D22,[char]0x3011)
+    $HEAD = -join ([char]0x3010,[char]0x68C0,[char]0x7D22,[char]0x3011)
     $TIAO = [string][char]0x6761
     $LQ = [string][char]0x300A; $RQ = [string][char]0x300B
     $KW = -join ([char]0x5173,[char]0x952E,[char]0x8BCD,[char]0x547D,[char]0x4E2D)
@@ -315,7 +334,11 @@ function Invoke-LMTool([string]$Name, $ArgsObj) {
             if ($ArgsObj.PSObject.Properties.Name -contains 'k' -and $ArgsObj.k) { $k = [Math]::Min([Math]::Max([int]$ArgsObj.k, 1), 10) }
             $book = ''
             if ($ArgsObj.PSObject.Properties.Name -contains 'book' -and $ArgsObj.book) { $book = [string]$ArgsObj.book }
-            return Format-RagResult (Invoke-RagSearch $query $k $book)
+            $data = ''
+            if ($ArgsObj.PSObject.Properties.Name -contains 'data' -and $ArgsObj.data) { $data = [string]$ArgsObj.data }
+            $db = ''
+            if ($ArgsObj.PSObject.Properties.Name -contains 'db' -and $ArgsObj.db) { $db = [string]$ArgsObj.db }
+            return Format-RagResult (Invoke-RagSearch $query $k $book $data $db)
         }
         'get_current_time' {
             return (@{ now = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'); timezone = [TimeZoneInfo]::Local.Id } | ConvertTo-Json -Compress)
@@ -383,6 +406,15 @@ function Invoke-LMTool([string]$Name, $ArgsObj) {
             if ([string]::IsNullOrWhiteSpace($command)) { throw "exec: 'command' argument is required" }
             $timeoutSec = 0
             if ($ArgsObj.PSObject.Properties.Name -contains 'timeout' -and $ArgsObj.timeout) { $timeoutSec = [int]$ArgsObj.timeout }
+            # Repo-local RAG CLI must use the verified project Python, not whatever `python` is on PATH.
+            if ($command -match '^\s*(?:python(?:\.exe)?|py(?:\s+-[0-9.]+)?)\s+(?<rest>.*)$') {
+                $rest = $Matches['rest']
+                if ($rest -match 'rag[\\/][^\s"'']+\.py') {
+                    $ragBackend = if ($command -match '--backend[=\s]+cpu') { 'cpu' } else { 'npu' }
+                    $py = Get-RagPython $ragBackend
+                    $command = '"' + $py + '" ' + $rest
+                }
+            }
             $psi = [Diagnostics.ProcessStartInfo]::new()
             $psi.FileName = $env:ComSpec
             $psi.Arguments = "/d /s /c `"$command`""

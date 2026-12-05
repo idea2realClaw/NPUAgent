@@ -8,6 +8,8 @@
 encode(texts) -> float32 [N,512], L2-normalised.  Run from the ARM64 venv (qai_appbuilder).
 Texts are routed to the smallest compiled static sequence length that fits.
 """
+import contextlib
+import gc
 import os
 import numpy as np
 
@@ -17,6 +19,29 @@ MODEL_DIR = os.environ.get('BGE_MODEL', os.path.join(DATA, 'tokenizer'))  # quer
 CPU_ONNX = os.path.join(DATA, 'bge-small-zh-v1.5.onnx')
 NPU_DIR = os.path.join(DATA, 'npu')
 NPU_B = 8  # batch of the b8 binaries
+
+
+@contextlib.contextmanager
+def _quiet_stdout():
+    """Mute fd 1 while QNN builds a context: it prints a harmless [SetBufName] line to stdout.
+
+    Python-level redirect_stdout cannot catch C-level writes, so duplicate fd 1 to /dev/null.
+    """
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        saved = os.dup(1)
+        os.dup2(devnull, 1)
+    except Exception:
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            os.dup2(saved, 1)
+        finally:
+            os.close(saved)
+            os.close(devnull)
 
 
 def _bins():
@@ -40,18 +65,19 @@ class Encoder:
         self.tok.enable_truncation(512)
         if backend == 'npu':
             from qai_appbuilder import QNNContext, QNNConfig, Runtime, LogLevel, ProfilingLevel, PerfProfile
-            QNNConfig.Config(Runtime.HTP, LogLevel.ERROR, ProfilingLevel.OFF)
-            self._perf = PerfProfile
-            self.bins = _bins()
-            if not self.bins:
-                raise FileNotFoundError(f'no NPU binaries in {NPU_DIR}')
-            self._QNNContext = QNNContext
-            self.ctx = {}
-            # lazy: each QNN context costs ~50 MB RSS; queries normally only need b1_s64, the b8 ones load on demand.
-            for k in sorted(self.bins):
-                if not lazy or k == (1, 64):
-                    self._load(k)
-            PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST)
+            with _quiet_stdout():
+                QNNConfig.Config(Runtime.HTP, LogLevel.ERROR, ProfilingLevel.OFF)
+                self._perf = PerfProfile
+                self.bins = _bins()
+                if not self.bins:
+                    raise FileNotFoundError(f'no NPU binaries in {NPU_DIR}')
+                self._QNNContext = QNNContext
+                self.ctx = {}
+                # lazy: each QNN context costs ~50 MB RSS; queries normally only need b1_s64, the b8 ones load on demand.
+                for k in sorted(self.bins):
+                    if not lazy or k == (1, 64):
+                        self._load(k)
+                PerfProfile.SetPerfProfileGlobal(PerfProfile.BURST)
         else:
             import onnxruntime as ort
             so = ort.SessionOptions(); so.intra_op_num_threads = os.cpu_count()
@@ -59,12 +85,16 @@ class Encoder:
 
     def _load(self, key):
         if key not in self.ctx:
-            self.ctx[key] = self._QNNContext(f'bge_b{key[0]}_s{key[1]}', self.bins[key])
+            with _quiet_stdout():
+                self.ctx[key] = self._QNNContext(f'bge_b{key[0]}_s{key[1]}', self.bins[key])
         return self.ctx[key]
 
     def close(self):
         if self.backend == 'npu':
-            self._perf.RelPerfProfileGlobal(); self.ctx.clear()
+            with _quiet_stdout():
+                self._perf.RelPerfProfileGlobal()
+                self.ctx.clear()
+                gc.collect()  # QNN releases its queues here; keep that log off JSON stdout
 
     def _call(self, key, ids, am):
         b, S = key

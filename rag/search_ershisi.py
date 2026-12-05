@@ -16,8 +16,11 @@ _PUNCT = str.maketrans({c: ' ' for c in '，。、；：！？,.;:!?（）()「�
 
 
 class Searcher:
-    def __init__(self, backend='npu', data_dir=DATA, db_name='ershisi.db'):
-        self.enc = Encoder(backend)
+    def __init__(self, backend='npu', data_dir=DATA, db_name='ershisi.db', enc=None):
+        # enc=None -> own a fresh encoder (CLI mode). rag_server passes one shared encoder
+        # so several indexes can coexist without creating a second NPU/QNN context.
+        self.owns_enc = enc is None
+        self.enc = enc if enc is not None else Encoder(backend)
         self.data_dir = os.path.abspath(data_dir)
         self.con = sqlite3.connect(os.path.join(self.data_dir, db_name), check_same_thread=False)  # callers serialise (rag_server LOCK)
         # stay float16 + mmap (77 MB, paged on demand) instead of a 155 MB float32 copy; scored chunk-wise
@@ -64,7 +67,9 @@ class Searcher:
         return out
 
     def close(self):
-        self.enc.close()
+        if self.owns_enc:
+            self.enc.close()
+        self.con.close()
 
 
 def main():
@@ -75,17 +80,31 @@ def main():
     ap.add_argument('--data', default=DATA, help='directory containing db and embeddings')
     ap.add_argument('--db', default='ershisi.db', help='SQLite index filename')
     a = ap.parse_args()
+    # QNN writes C-level logs to fd 1, including a late "failed to close queue" line.
+    # Mute fd 1 for the whole run and emit our own result on the saved descriptor.
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    real_stdout = os.dup(1)
+    os.dup2(devnull, 1)
     s = Searcher(a.backend, a.data, a.db)
     try:
         res = s.search(a.query, a.k, a.book)
     finally:
         s.close()
     if a.json:
-        sys.stdout.buffer.write(json.dumps(dict(backend=a.backend, results=res), ensure_ascii=False).encode('utf-8'))
+        payload = json.dumps(dict(backend=a.backend, results=res), ensure_ascii=False).encode('utf-8')
     else:
-        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-        for r in res:
-            print(f"[{r['book']} · {r['section']}] cos={r['cos']:.3f}{' +kw' if r['keyword_hit'] else ''}\n  {r['text']}\n")
+        payload = ''.join(
+            f"[{r['book']} · {r['section']}] cos={r['cos']:.3f}{' +kw' if r['keyword_hit'] else ''}\n  {r['text']}\n\n"
+            for r in res
+        ).encode('utf-8')
+    mv = memoryview(payload)
+    while mv:
+        mv = mv[os.write(real_stdout, mv):]
+    os.close(real_stdout)
+    os.close(devnull)
+    # fd 1 stays redirected to devnull until normal exit, so QNN finalizer logs cannot
+    # pollute stdout. Do NOT use os._exit here: it skips QNN queue cleanup and deadlocks
+    # the next process (observed: "failed to close queue" then hung QNNContext creation).
 
 
 if __name__ == '__main__':
