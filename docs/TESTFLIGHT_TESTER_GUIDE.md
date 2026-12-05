@@ -1,6 +1,6 @@
 # NPUAgent iOS 测试版 · 朋友安装指南
 
-> 版本：0.4.1 (build 3) · 分发方式：TestFlight（内部测试员，无需 Beta 审核）· 更新：2026-12-04
+> 版本：0.4.1 (build 4) · 分发方式：TestFlight（内部测试员，无需 Beta 审核）· 更新：2026-12-05
 
 ## 一、安装 TestFlight 版 NPUAgent
 
@@ -42,6 +42,9 @@ NPUAgent 是一个**纯本地运行**的 AI 助手，**App 本身不包含模型
 3. 在弹出的文件选择器里，找到并选中主模型 `.gguf` 文件，点“打开”。
 4. （可选）同样方式导入 `mmproj` 文件——文件名里带 `mmproj` 的会被自动识别为视觉投影。
 5. App 顶部会显示 “GGUF：xxx · mmproj：xxx”，说明导入成功。
+
+> build 4 已修复：从「文件」App 或第三方解压 App（如 unzip）里选文件导入时，
+> 大 GGUF 曾报“没有读取权限”而失败。若你用的是 build 3，请在 TestFlight 里更新到 build 4 后再导入。
 
 ### 开始使用
 - 导入后 App 会自动加载模型，首次加载约需 10–30 秒（取决于机型）。
