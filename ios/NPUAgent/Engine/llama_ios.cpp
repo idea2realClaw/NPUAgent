@@ -66,6 +66,12 @@ extern "C" bool npuagent_llama_start(const char * model_path,
                                      int port) {
     if (model_path == nullptr || context_size < 2048 || context_size > 32768 || port <= 0) return false;
 
+    // Remember the user's UI context choice BEFORE safe_context_size() caps it
+    // to 8K. The image-token budget is derived from this value so that e.g. a
+    // 16K/32K selection gets more visual detail even though the engine itself
+    // runs a capped context on 6 GB devices.
+    const int requested_context = context_size;
+
     configure_embedded_runtime();
     context_size = safe_context_size(context_size);
 
@@ -113,10 +119,26 @@ extern "C" bool npuagent_llama_start(const char * model_path,
     if (mmproj_path != nullptr && *mmproj_path != '\0') {
         args.emplace_back("--mmproj");
         args.emplace_back(mmproj_path);
-        // Leave the image token budget at the model default. Qwen3VL warns
-        // that capping below 1024 degrades grounding accuracy; a 512-token
-        // experiment was rejected. Photo speed comes from the GPU changes
-        // above (all layers on Metal, flash-attn), not from starving vision.
+
+        // Scale the per-image token budget with the context the user selected
+        // in the UI. Vision tokens are fed through both the Metal vision
+        // encoder and a prefill slot, so they are the single biggest cost of
+        // photo inference on a 6 GB A14 device:
+        //   < 16K context : 256 tokens  (4K/8K/12K - fastest, tightest memory)
+        //   = 16K context : 512 tokens  (balanced)
+        //   > 16K context : 1024 tokens (32K - full vision detail)
+        // The model's own default is ~1024; Qwen3VL warns that fewer tokens
+        // can reduce grounding accuracy, which is the accepted trade-off on
+        // the smaller budgets. Use the requested (uncapped) context so a 16K
+        // or 32K UI choice still selects its tier.
+        int image_max_tokens = 256;
+        if (requested_context > 16384) {
+            image_max_tokens = 1024;
+        } else if (requested_context == 16384) {
+            image_max_tokens = 512;
+        }
+        args.emplace_back("--image-max-tokens");
+        args.emplace_back(std::to_string(image_max_tokens));
     }
 
     server_exit_code.store(0);

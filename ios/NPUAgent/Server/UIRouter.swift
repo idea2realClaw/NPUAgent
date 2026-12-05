@@ -61,9 +61,13 @@ final class UIRouter {
             guard FileManager.default.fileExists(atPath: model) else {
                 return .json(["ok": false, "error": "no GGUF model configured"], status: 400)
             }
+            // Optional ?context=N overrides the persisted context for this load.
+            // Backwards compatible: without it the normal stored value is used.
+            let requested = Int(request.query["context"] ?? "")
+            let context = (4096...32768).contains(requested ?? 0) ? requested! : engine.contextSize
             engine.load(model: model,
                         mmproj: defaults.string(forKey: "mmproj_path") ?? "",
-                        context: engine.contextSize,
+                        context: context,
                         modelID: defaults.string(forKey: "model_id") ?? "local/model") { result in
                 let ok = if case .success = result { true } else { false }
                 print("[NPUAgent] load api result: \(ok)")
