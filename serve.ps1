@@ -5,6 +5,8 @@ param(
     [int]$Nctx = 32000,
     [string]$VitCompute = ''
 )
+# 记录本实例 PID：Windows App 重启时可据此清理残留 serve.ps1（HttpListener 端口归属 System，无法反查真实进程）。
+try { $PID | Set-Content -Path (Join-Path $PSScriptRoot '.serve.pid') -Encoding ascii } catch { }
 # Minimal local WebUI server for index.html.
 # GET  /             -> index.html
 # GET  /config.json  -> { model, api, nctx }
