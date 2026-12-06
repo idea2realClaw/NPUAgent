@@ -19,23 +19,25 @@ import java.util.Locale
 /**
  * Continuous GPS track recorder for the "打开GPS跟踪" setting.
  *
- * Samples are appended to /sdcard/NPUAgent/GPSTrack/GPSTrack_YYYY_MM_DD_HOUR_MIN.gpx
- * via the SAF tree grant (app-private files/Memory/ is only a fallback).
- * The file rotates on the minute boundary of the fix timestamp, so a long walk produces one
- * valid GPX 1.1 document per minute instead of one giant file. Listener callbacks run on a
- * dedicated HandlerThread: location updates never block the UI thread or the local HTTP threads.
+ * Samples are appended to /sdcard/NPUAgent/GPSTrack/GPSTrack_YYYY_MM_DD_N.gpx via the SAF tree
+ * grant (app-private files/Memory/ is only a fallback). YYYY_MM_DD is the recording start date
+ * and N is the sequence number of that recording on the same date (1, 2, 3, ...). One
+ * enable/disable cycle writes to exactly one file: disabling and re-enabling starts a new file;
+ * keeping it on keeps appending to the same file. Listener callbacks run on a dedicated
+ * HandlerThread: location updates never block the UI thread or the local HTTP threads.
  */
 internal object GpsTracker {
     private const val TAG = "NPUAgent-Gps"
     // A time-based cadence (rather than a distance threshold) keeps a stationary device from
     // producing an empty track file, while leaving the phone free to sleep between fixes.
-    private const val MIN_TIME_MS = 15_000L
+    private const val MIN_TIME_MS = 4_000L
     private const val MIN_DISTANCE_M = 0f
     private const val GPX_CLOSE = "    </trkseg>\n  </trk>\n</gpx>\n"
 
     private val lock = Any()
-    private val fileStampFormat = SimpleDateFormat("yyyy_MM_dd_HH_mm", Locale.ROOT)
+    private val dateFormat = SimpleDateFormat("yyyy_MM_dd", Locale.ROOT)
     private val isoTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT)
+    private val filePattern = Regex("^GPSTrack_\\d{4}_\\d{2}_\\d{2}_(\\d+)\\.gpx$")
 
     @Volatile private var enabled = false
     private var appContext: Context? = null
@@ -45,6 +47,7 @@ internal object GpsTracker {
     private var currentPath = ""
     private var currentDisplayPath = ""
     private var pointCount = 0
+    private var lastFixMs = 0L
     private var lastError = ""
 
     private val listener = object : LocationListener {
@@ -103,10 +106,19 @@ internal object GpsTracker {
 
         enabled = true
         lastError = ""
-        // Seed the current minute with a cached fix; subsequent points arrive from the listener.
+        lastFixMs = 0L
+        // Fix the file name for this session: start date + next sequence number for that date.
+        // It stays the same until disable(), even across minute/day boundaries.
+        synchronized(lock) {
+            currentStamp = nextStampLocked(app)
+            // Pre-create a valid, closed GPX document even before the first fix arrives.
+            openForStampLocked(app, currentStamp)
+            closeWriterLocked()
+        }
+        // Seed with a cached fix (forced, bypassing the 4s gap); listener points follow.
         for (provider in providers) {
             try {
-                lm.getLastKnownLocation(provider)?.let { synchronized(lock) { appendLocked(it) } }
+                lm.getLastKnownLocation(provider)?.let { synchronized(lock) { appendLocked(it, force = true) } }
             } catch (_: SecurityException) { }
         }
         Log.i(TAG, "GPS tracking enabled via ${providers.joinToString("/")}; file=$currentPath")
@@ -155,12 +167,45 @@ internal object GpsTracker {
         context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Returns "<startDate>_<N>" where startDate is today's yyyy_MM_dd and N is one higher than
+     * the largest existing sequence for that date. Old minute-stamped names do not match the
+     * numeric-suffix pattern, so they are ignored. Must be called while holding [lock].
+     */
+    private fun nextStampLocked(app: Context): String {
+        val date = dateFormat.format(Date())
+        val prefix = "GPSTrack_${date}_"
+        var maxSeq = 0
+        val gpsDir = ExternalStorage.gpsDir(app)
+        if (gpsDir != null) {
+            for (doc in gpsDir.listFiles()) {
+                val name = doc.name ?: continue
+                if (!name.startsWith(prefix) || !name.endsWith(".gpx")) continue
+                val seq = filePattern.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                if (seq > maxSeq) maxSeq = seq
+            }
+        } else {
+            val dir = File(app.filesDir, "Memory")
+            dir.listFiles()?.forEach { file ->
+                val name = file.name
+                if (!name.startsWith(prefix) || !name.endsWith(".gpx")) return@forEach
+                val seq = filePattern.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEach
+                if (seq > maxSeq) maxSeq = seq
+            }
+        }
+        return "${date}_${maxSeq + 1}"
+    }
+
     /** Must be called while holding [lock]. */
-    private fun appendLocked(location: Location) {
+    private fun appendLocked(location: Location, force: Boolean = false) {
         val app = appContext ?: return
-        val stamp = fileStampFormat.format(Date(location.time))
-        if (writer == null || stamp != currentStamp) {
-            openForStampLocked(app, stamp)
+        // Global 4s cadence across all providers; force=true lets the first cached fix through.
+        val now = System.currentTimeMillis()
+        if (!force && lastFixMs > 0L && now - lastFixMs < MIN_TIME_MS) return
+        lastFixMs = now
+        // One enable/disable cycle = one file. Reopen only if a previous close left no writer.
+        if (writer == null) {
+            openForStampLocked(app, currentStamp)
         }
         val writer = writer ?: return
         val lat = String.format(Locale.ROOT, "%.7f", location.latitude)
