@@ -42,8 +42,9 @@ internal class EngineController(
     @Volatile private var loaded = false
     @Volatile var progressListener: ((Int, String) -> Unit)? = null
 
-    // Held only while an inference request is in flight, so the CPU does not sleep mid-generation but the phone
-    // can still doze between requests. Timeout is a safety net in case a response stream is never consumed.
+    // Held only while a POST inference request is in flight, so the CPU does not sleep mid-generation but the
+    // phone can still doze between requests. Health/model polls are deliberately lock-free. The timeout is a
+    // safety net in case a response stream is never consumed.
     private val wakeLock: PowerManager.WakeLock? = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
         ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "$TAG::inference")
         ?.apply { setReferenceCounted(false) }
@@ -285,7 +286,12 @@ internal class EngineController(
             readUtf8Body(session)
         } else null
         val query = session.queryParameterString?.let { "?$it" } ?: ""
-        acquireWakeLock()
+        // Only a real generation request justifies a CPU wake lock. The WebView polls
+        // /health and /v1/models every few seconds; grabbing a 15-minute PARTIAL_WAKE_LOCK
+        // for each of those probes kept the CPU awake after screen-off. Fast GETs have no
+        // reason to block deep sleep, so leave them lock-free.
+        val holdWakeLock = session.method == Method.POST && uri.startsWith("/v1/")
+        if (holdWakeLock) acquireWakeLock()
         var attempt = 0
         while (true) {
             val connection = URL("http://127.0.0.1:$enginePort$uri$query").openConnection() as HttpURLConnection
@@ -308,17 +314,21 @@ internal class EngineController(
                 connection.disconnect()
                 if (attempt++ == 0 && lastLoad != null && uri.startsWith("/v1/chat")) {
                     runCatching { recoverEngine() }.onFailure {
-                        releaseWakeLock()
+                        if (holdWakeLock) releaseWakeLock()
                         return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程恢复失败：${it.message}")
                     }
                     continue
                 }
-                releaseWakeLock()
+                if (holdWakeLock) releaseWakeLock()
                 return plain(Response.Status.SERVICE_UNAVAILABLE, "推理进程不可用：${e.message}")
             }
             val stream: InputStream = (if (status >= 400) connection.errorStream else connection.inputStream) ?: "".byteInputStream()
             val mime = connection.contentType ?: "application/json; charset=utf-8"
-            val response = FlushingResponse(Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR, mime, stream, ::releaseWakeLock)
+            val onSent: () -> Unit = { if (holdWakeLock) releaseWakeLock() }
+            val response = FlushingResponse(
+                Response.Status.lookup(status) ?: Response.Status.INTERNAL_ERROR,
+                mime, stream, onSent
+            )
             response.addHeader("Access-Control-Allow-Origin", "*")
             response.addHeader("Access-Control-Allow-Headers", "Content-Type")
             response.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -355,7 +365,7 @@ internal class EngineController(
     private companion object {
         const val TAG = "EngineController"
         const val MODEL_LOAD_TIMEOUT_MS = 15 * 60 * 1000L
-        const val WAKE_LOCK_TIMEOUT_MS = 15 * 60 * 1000L
+        const val WAKE_LOCK_TIMEOUT_MS = 5 * 60 * 1000L
         const val PREF_ENGINE_LOADED = "engine_loaded"
         const val PREF_ENGINE_MODEL = "engine_model_path"
         const val PREF_ENGINE_MMPROJ = "engine_mmproj_path"

@@ -143,6 +143,7 @@
         <div class="field"><label for="maxtok">max_tokens</label><input id="maxtok" type="number" min="0" step="64" value="0" title="0 = 不限制(小值在 Qwen3.5 上可能报 400)"></div>
         <label class="check-row"><input id="stream" type="checkbox" checked> 流式输出</label>
         <label class="check-row"><input id="tools" type="checkbox" checked> 启用工具调用（含联网搜索）</label>
+        <label class="check-row"><input id="gpsTrack" type="checkbox"> 打开GPS跟踪</label>
       </section>
     </div>
   </aside>
@@ -219,6 +220,38 @@ for (const k of ['endpoint','temp','maxtok']) {
 const savedTools = localStorage.getItem('gx_tools');
 if (savedTools !== null) $('tools').checked = savedTools === '1';
 $('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
+
+// GPS 跟踪：勾选后原生侧持续采样，按分钟写入 Memory/GPSTrack_YYYY_MM_DD_HOUR_MIN.gpx。
+const GPS_TRACK_KEY = 'gx_gps_track';
+function rememberGpsTrack(on) { try { localStorage.setItem(GPS_TRACK_KEY, on ? '1' : '0'); } catch {} }
+function setGpsCheckbox(on) { $('gpsTrack').checked = !!on; rememberGpsTrack(on); }
+const savedGpsTrack = localStorage.getItem(GPS_TRACK_KEY);
+if (savedGpsTrack !== null) setGpsCheckbox(savedGpsTrack === '1');
+if (nativeAndroid) {
+  try {
+    const state = JSON.parse(window.LocalLLMNative.getGpsTracking());
+    if (state.ok) setGpsCheckbox(state.enabled);
+  } catch (e) { console.warn('GPS state sync failed', e); }
+}
+$('gpsTrack').addEventListener('change', async () => {
+  const wanted = $('gpsTrack').checked;
+  rememberGpsTrack(wanted);
+  if (!nativeAndroid) { console.warn('GPS 跟踪仅在 NPUAgent 客户端可用'); return; }
+  try {
+    const raw = window.LocalLLMNative.setGpsTracking(wanted);
+    const result = JSON.parse(raw);
+    if (!result.ok) {
+      setGpsCheckbox(!wanted);
+      alert(result.error || 'GPS 跟踪设置失败');
+    } else if (wanted) {
+      console.log('GPS tracking started:', result.path);
+    }
+  } catch (e) {
+    setGpsCheckbox(!wanted);
+    alert('GPS 跟踪设置失败：' + (e && e.message ? e.message : e));
+  }
+});
+
 $('endpoint').readOnly = true;
 const base = () => 'http://127.0.0.1:18181';
 
@@ -228,6 +261,28 @@ const base = () => 'http://127.0.0.1:18181';
 // 连续 FAIL_LIMIT 次探测失败才告警, 单次失败不改变状态。
 const FAIL_LIMIT = 3, POLL_MS = 3000, PROBE_TIMEOUT_MS = 4000;
 const STALL_MS = 90000;      // 超过 90 秒没有收到数据就停止等待
+// 后台/锁屏时停掉定时探活：WebView 的 setInterval 在后台仍会周期性唤醒 CPU，
+// 每次 /health 探活还会让本机代理短暂持有唤醒锁，导致手机无法深度休眠。
+let pollTimer = null;
+function appBackground() { return document.hidden || window.__NL_BACKGROUND === true; }
+function startPolling() {
+  if (pollTimer !== null) return;
+  pollTimer = setInterval(() => {
+    if (appBackground()) { stopPolling(); return; }
+    loadModels();
+  }, POLL_MS);
+}
+function stopPolling() {
+  if (pollTimer === null) return;
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+function onVisibilityChange() {
+  if (appBackground()) stopPolling();
+  else { startPolling(); loadModels(); }
+}
+document.addEventListener('visibilitychange', onVisibilityChange);
+window.addEventListener('nlvisibility', onVisibilityChange);
 let stallTimer = null, stalled = false;
 let cachedIds = [];
 let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
@@ -330,7 +385,7 @@ async function loadModels() {
   showBanner('连续 ' + FAIL_LIMIT + ' 次无法连接 <code>' + esc(base()) + '</code>。手机本机推理服务没有运行,请双击 <code>应用控制栏</code> 启动(页面会自动重连,无需刷新)。');
   updateSendEnabled();
 }
-setInterval(loadModels, POLL_MS);
+startPolling();
 $('model').addEventListener('change', () => {
   $('model').value = $('model').value.trim();
   localStorage.setItem('gx_model', $('model').value);

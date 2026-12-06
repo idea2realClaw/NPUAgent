@@ -86,6 +86,7 @@ class MainActivity : Activity() {
         const val REQ_LOCATION_MEDIA = 107
         const val UI_PORT = 18690
         const val API_PORT = 18181
+        const val GPS_TRACKING_PREF = "gps_tracking_enabled"
         const val ENGINE_PORT = 18182
         const val MEMORY_REFRESH_INTERVAL_MS = 2_000L
         const val MEMORY_GREEN_THRESHOLD_BYTES = 6L * 1024L * 1024L * 1024L
@@ -272,6 +273,49 @@ class MainActivity : Activity() {
                         }, 80L)
                     }
                 }
+
+                /** State of the GPS track recorder; called when the settings page loads. */
+                @JavascriptInterface
+                fun getGpsTracking(): String {
+                    val state = org.json.JSONObject(GpsTracker.statusJson())
+                    state.put("enabled", prefs.getBoolean(GPS_TRACKING_PREF, false))
+                    return state.toString()
+                }
+
+                /** Toggle the "打开GPS跟踪" checkbox. Returns a JSON result for the UI to inspect. */
+                @JavascriptInterface
+                fun setGpsTracking(enabled: Boolean): String {
+                    val fine = this@MainActivity.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val coarse = this@MainActivity.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (enabled && !fine && !coarse) {
+                        mainHandler.post { requestLocationAndMediaPermissions() }
+                        return org.json.JSONObject()
+                            .put("ok", false)
+                            .put("error", "定位权限未授予，请在弹出的系统对话框中允许位置权限")
+                            .toString()
+                    }
+                    prefs.edit().putBoolean(GPS_TRACKING_PREF, enabled).apply()
+                    syncGpsTrackingService(enabled)
+                    val result = if (enabled) {
+                        GpsTracker.enable(applicationContext)
+                    } else {
+                        GpsTracker.disable()
+                    }
+                    val ok = org.json.JSONObject(result).optBoolean("ok")
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                if (ok) "GPS 跟踪已${if (enabled) "打开，数据写入 Memory/GPSTrack_*.gpx" else "关闭"}"
+                                else "GPS 跟踪打开失败：${org.json.JSONObject(result).optString("error")}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return result
+                }
             }, "LocalLLMNative")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -414,6 +458,23 @@ class MainActivity : Activity() {
             }
         } catch (e: Exception) {
             android.util.Log.w("MainActivity", "keep-alive service start failed: ${e.message}")
+        }
+    }
+
+    /** Tell the main-process foreground service to add/remove the location FGS type and start/stop recording. */
+    private fun syncGpsTrackingService(enabled: Boolean) {
+        val intent = Intent(this, MainKeepAliveService::class.java).apply {
+            action = MainKeepAliveService.ACTION_GPS_STATE
+            putExtra(MainKeepAliveService.EXTRA_GPS_ENABLED, enabled)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        } catch (e: Exception) {
+            android.util.Log.w("MainActivity", "GPS state service sync failed: ${e.message}")
         }
     }
 
@@ -975,12 +1036,16 @@ class MainActivity : Activity() {
         updateMemoryStatus()
         mainHandler.postDelayed(memoryStatusUpdater, MEMORY_REFRESH_INTERVAL_MS)
         // Screen-off / background suspends the WebView's long-lived fetch/SSE streams. Nudge the front-end
-        // to re-fetch models and reconnect as soon as we return to the foreground.
-        webView.evaluateJavascript("window.dispatchEvent(new Event('focus'))", null)
+        // to re-fetch models and reconnect as soon as we return to the foreground. The background flag
+        // also restarts the health/model polling timer that onPause() stopped.
+        webView.evaluateJavascript("window.__NL_BACKGROUND=false;window.dispatchEvent(new Event('nlvisibility'));window.dispatchEvent(new Event('focus'));", null)
     }
 
     override fun onPause() {
         mainHandler.removeCallbacks(memoryStatusUpdater)
+        // Stop WebView polling while the Activity is not visible: a 3s /health timer used to keep
+        // NanoHTTPD + the CPU waking up all night even though no one was looking at the UI.
+        webView.evaluateJavascript("window.__NL_BACKGROUND=true;window.dispatchEvent(new Event('nlvisibility'));", null)
         super.onPause()
     }
 
