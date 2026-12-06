@@ -59,6 +59,8 @@ internal class LocalTools(
 
     fun resolveWorkspaceFile(path: String): DocumentFile? = workspace.resolveFile(path)
 
+    fun openWorkspaceDocument(document: DocumentFile): java.io.InputStream? = workspace.openDocument(document)
+
     private fun memoryRelative(path: String): String? {
         val clean = path.replace('\\', '/').trim().removePrefix("./")
         return when {

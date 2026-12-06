@@ -19,7 +19,8 @@ import java.util.Locale
 /**
  * Continuous GPS track recorder for the "打开GPS跟踪" setting.
  *
- * Samples are appended to app-private files/Memory/GPSTrack_YYYY_MM_DD_HOUR_MIN.gpx.
+ * Samples are appended to /sdcard/NPUAgent/GPSTrack/GPSTrack_YYYY_MM_DD_HOUR_MIN.gpx
+ * via the SAF tree grant (app-private files/Memory/ is only a fallback).
  * The file rotates on the minute boundary of the fix timestamp, so a long walk produces one
  * valid GPX 1.1 document per minute instead of one giant file. Listener callbacks run on a
  * dedicated HandlerThread: location updates never block the UI thread or the local HTTP threads.
@@ -39,9 +40,10 @@ internal object GpsTracker {
     @Volatile private var enabled = false
     private var appContext: Context? = null
     private var handlerThread: HandlerThread? = null
-    private var writer: java.io.BufferedWriter? = null
+    private var writer: java.io.Writer? = null
     private var currentStamp = ""
     private var currentPath = ""
+    private var currentDisplayPath = ""
     private var pointCount = 0
     private var lastError = ""
 
@@ -132,7 +134,7 @@ internal object GpsTracker {
             .put("enabled", enabled)
             .put("active", enabled)
             .put("points", pointCount)
-            .put("path", if (currentPath.isBlank()) "" else "Memory/${File(currentPath).name}")
+            .put("path", currentDisplayPath)
             .put("error", lastError)
             .toString()
     }
@@ -144,7 +146,7 @@ internal object GpsTracker {
             .put("enabled", false)
             .put("active", false)
             .put("points", pointCount)
-            .put("path", currentPath)
+            .put("path", currentDisplayPath)
             .put("error", message)
             .toString()
     }
@@ -180,29 +182,54 @@ internal object GpsTracker {
     /** Must be called while holding [lock]. */
     private fun openForStampLocked(app: Context, stamp: String) {
         closeWriterLocked()
-        val dir = File(app.filesDir, "Memory").apply { mkdirs() }
-        val file = File(dir, "GPSTrack_$stamp.gpx")
+        val name = "GPSTrack_$stamp.gpx"
         currentStamp = stamp
+        val gpsDir = ExternalStorage.gpsDir(app)
+        if (gpsDir != null) {
+            val doc = gpsDir.findFile(name) ?: gpsDir.createFile("application/octet-stream", name)
+            if (doc == null) {
+                lastError = "无法在 /sdcard/NPUAgent/GPSTrack 创建 GPX 文件"
+                return
+            }
+            currentPath = doc.uri.toString()
+            currentDisplayPath = "${ExternalStorage.DISPLAY_PATH}/GPSTrack/$name"
+            val existing = app.contentResolver.openInputStream(doc.uri)
+                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            val trimmed = existing.trimEnd()
+            val stripped = if (trimmed.endsWith(GPX_CLOSE.trimEnd())) {
+                trimmed.removeSuffix(GPX_CLOSE.trimEnd()) + "\n"
+            } else ""
+            app.contentResolver.openOutputStream(doc.uri, "wt")?.use {
+                it.write(stripped.toByteArray(Charsets.UTF_8))
+            }
+            writer = app.contentResolver.openOutputStream(doc.uri, "wa")?.bufferedWriter(Charsets.UTF_8)
+            if (stripped.isEmpty()) writeHeaderLocked(stamp)
+            return
+        }
+
+        val dir = File(app.filesDir, "Memory").apply { mkdirs() }
+        val file = File(dir, name)
         currentPath = file.absolutePath
+        currentDisplayPath = "Memory/$name"
         if (file.exists()) {
-            // A previous tracking session in the same minute left a complete document. Reopen it
-            // by removing the closing tags so the new points stay in the same valid GPX file.
             val text = file.readText(Charsets.UTF_8)
             val trimmed = text.trimEnd()
-            if (trimmed.endsWith(GPX_CLOSE.trimEnd())) {
-                file.writeText(trimmed.removeSuffix(GPX_CLOSE.trimEnd()) + "\n", Charsets.UTF_8)
-            } else {
-                file.writeText("", Charsets.UTF_8)
-            }
+            file.writeText(
+                if (trimmed.endsWith(GPX_CLOSE.trimEnd())) trimmed.removeSuffix(GPX_CLOSE.trimEnd()) + "\n" else "",
+                Charsets.UTF_8
+            )
         }
         val append = file.exists() && file.length() > 0
         writer = java.io.FileOutputStream(file, append).bufferedWriter(Charsets.UTF_8)
-        if (!append) {
-            writer?.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-            writer?.write("<gpx version=\"1.1\" creator=\"NPUAgent\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
-            writer?.write("  <trk><name>GPSTrack_$stamp</name>\n    <trkseg>\n")
-            writer?.flush()
-        }
+        if (!append) writeHeaderLocked(stamp)
+    }
+
+    /** Must be called while holding [lock]. */
+    private fun writeHeaderLocked(stamp: String) {
+        writer?.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        writer?.write("<gpx version=\"1.1\" creator=\"NPUAgent\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
+        writer?.write("  <trk><name>GPSTrack_$stamp</name>\n    <trkseg>\n")
+        writer?.flush()
     }
 
     /** Must be called while holding [lock]. */

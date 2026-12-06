@@ -108,8 +108,9 @@ internal class LocalWebServer(
     private fun skills(): Response {
         val mobileNote = """
             # Android tool environment
-            This app runs fully on-device. The workspace is a user-selected Android Storage Access Framework folder.
-            File paths must be relative to that folder. Shell commands run in the app's isolated Android sandbox,
+            This app runs fully on-device. The default workspace is /sdcard/NPUAgent (created at startup); a
+            user-selected Android Storage Access Framework folder overrides it. File paths must be relative to
+            the workspace root. Shell commands run in the app's isolated Android sandbox,
             not Windows PowerShell; do not claim Windows paths or host services are available.
             history_search and biography_search query imported LocalLLMTest SQLite indexes locally. Android uses
             FTS5 when available and falls back to LIKE matching on the chunks table when the system SQLite lacks FTS5.
@@ -119,8 +120,9 @@ internal class LocalWebServer(
             Android retrieval is keyword-based (not the desktop HTP/vector semantic reranker).
             User-created skills live in the app-private files/skills directory and are appended after built-in skills.
             Use create_skill to create or update them; a skill's `match` frontmatter decides when it is injected later.
-            Long-term memory lives in the app-private files/Memory directory: Soul.md and memory.md are injected every
-            turn, and work logs are appended to Memory/worklog/YYYY-MM-DD.md. read/write/edit tools expose these as
+            Long-term memory lives in /sdcard/NPUAgent/Memory (app-private files/Memory is only a fallback): Soul.md
+            and memory.md are injected every turn, and work logs are appended to Memory/worklog/YYYY-MM-DD.md.
+            read/write/edit tools expose these as
             Memory/... relative paths. Do not look for desktop skills/*/SKILL.md or Memory/Soul.md absolute paths.
         """.trimIndent()
         val body = listOf(mobileNote, skillStore.allText()).filter { it.isNotBlank() }.joinToString("\n\n")
@@ -129,7 +131,7 @@ internal class LocalWebServer(
 
     private fun image(name: String): Response {
         val doc = tools.resolveWorkspaceFile(name) ?: return text("Image not found in the selected workspace", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
-        val input = appContext.contentResolver.openInputStream(doc.uri)
+        val input = tools.openWorkspaceDocument(doc)
             ?: return text("Cannot read image", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
         val mime = doc.type?.takeIf { it.startsWith("image/") } ?: "image/jpeg"
         return newChunkedResponse(Response.Status.OK, mime, input).apply { addHeader("Cache-Control", "no-store") }

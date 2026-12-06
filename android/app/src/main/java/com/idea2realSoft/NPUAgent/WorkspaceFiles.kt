@@ -5,23 +5,39 @@ import android.content.SharedPreferences
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
 
+/**
+ * File tools root. Default is the SAF-granted /sdcard/NPUAgent tree; a user-selected workspace
+ * (`workspace_uri`) still wins. Both are DocumentFile trees, so no broad storage permission is needed.
+ */
 internal class WorkspaceFiles(private val context: Context, private val preferences: SharedPreferences) {
+    fun displayRoot(): String {
+        if (preferences.getString("workspace_uri", null) != null) {
+            return root()?.name ?: "已选工作目录"
+        }
+        return if (ExternalStorage.hasAccess(context)) ExternalStorage.DISPLAY_PATH else "未设置（需要选择 NPUAgent 文件夹）"
+    }
+
     fun root(): DocumentFile? {
-        val uri = preferences.getString("workspace_uri", null)?.let(Uri::parse) ?: return null
-        return DocumentFile.fromTreeUri(context, uri)
+        val workspace = preferences.getString("workspace_uri", null)?.let(Uri::parse)
+        if (workspace != null) return DocumentFile.fromTreeUri(context, workspace)
+        return ExternalStorage.root(context)
     }
 
     fun resolveFile(path: String): DocumentFile? {
         val segments = safeSegments(path) ?: return null
+        if (segments.isEmpty()) return null
         var current = root() ?: return null
         for (segment in segments) current = current.findFile(segment) ?: return null
         return current.takeIf { it.isFile }
     }
 
+    fun openDocument(document: DocumentFile): InputStream? = context.contentResolver.openInputStream(document.uri)
+
     fun openText(path: String, maxChars: Int = 200_000): String {
-        val file = resolveFile(path) ?: throw IllegalArgumentException("File not found in selected workspace: $path")
+        val file = resolveFile(path) ?: throw IllegalArgumentException("File not found in workspace: $path")
         val stream = context.contentResolver.openInputStream(file.uri) ?: throw IllegalStateException("Cannot open file: $path")
         return stream.use { input ->
             val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
@@ -37,7 +53,7 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
     }
 
     fun writeText(path: String, content: String) {
-        val segments = safeSegments(path) ?: throw IllegalArgumentException("Path must be relative to the selected workspace")
+        val segments = safeSegments(path) ?: throw IllegalArgumentException("Path must be relative to the workspace")
         require(segments.isNotEmpty()) { "A file name is required" }
         var current = root() ?: throw IllegalStateException("Select a workspace folder first")
         for (segment in segments.dropLast(1)) {
@@ -48,36 +64,40 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
         val name = segments.last()
         val existing = current.findFile(name)
         require(existing == null || existing.isFile) { "Path is not a file: $path" }
-        val created = existing ?: current.createFile("text/plain", name)
+        // application/octet-stream keeps the exact file name: text/plain makes DocumentsProvider
+        // append ".txt" to files named *.md / *.gguf.
+        val created = existing ?: current.createFile("application/octet-stream", name)
             ?: throw IllegalStateException("Cannot create file: $path")
         context.contentResolver.openOutputStream(created.uri, "wt")?.use { output ->
             output.write(content.toByteArray(Charsets.UTF_8))
         } ?: throw IllegalStateException("Cannot write file: $path")
     }
 
-    fun files(path: String = ""): Sequence<Pair<String, DocumentFile>> = sequence {
+    fun files(path: String = ""): Sequence<Pair<String, DocumentFile>> {
         val prefix = path.replace('\\', '/').trim().removePrefix("./").trim('/')
         val start = if (path.isBlank() || path == ".") root() else resolveAny(path)
-            ?: throw IllegalArgumentException("Path not found in selected workspace: $path")
+            ?: throw IllegalArgumentException("Path not found in workspace: $path")
         if (start == null) throw IllegalStateException("Select a workspace folder first")
-        val pending = ArrayDeque<Pair<String, DocumentFile>>()
-        pending.add((if (prefix == ".") "" else prefix) to start)
-        var visited = 0
-        while (pending.isNotEmpty() && visited < 5000) {
-            val (relative, current) = pending.removeFirst()
-            if (current.isFile) {
-                yield(relative to current)
-                visited++
-                continue
-            }
-            if (current.isDirectory) {
-                for (child in current.listFiles()) {
-                    if (child.name.orEmpty().startsWith('.')) continue
-                    val childPath = if (relative.isBlank()) child.name.orEmpty() else "$relative/${child.name.orEmpty()}"
-                    if (child.isDirectory) pending.add(childPath to child) else if (child.isFile) {
-                        yield(childPath to child)
-                        visited++
-                        if (visited >= 5000) break
+        return sequence {
+            val pending = ArrayDeque<Pair<String, DocumentFile>>()
+            pending.add((if (prefix == ".") "" else prefix) to start)
+            var visited = 0
+            while (pending.isNotEmpty() && visited < 5000) {
+                val (relative, current) = pending.removeFirst()
+                if (current.isFile) {
+                    yield(relative to current)
+                    visited++
+                    continue
+                }
+                if (current.isDirectory) {
+                    for (child in current.listFiles()) {
+                        if (child.name.orEmpty().startsWith('.')) continue
+                        val childPath = if (relative.isBlank()) child.name.orEmpty() else "$relative/${child.name.orEmpty()}"
+                        if (child.isDirectory) pending.add(childPath to child) else if (child.isFile) {
+                            yield(childPath to child)
+                            visited++
+                            if (visited >= 5000) break
+                        }
                     }
                 }
             }

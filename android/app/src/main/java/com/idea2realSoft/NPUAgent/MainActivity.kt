@@ -50,6 +50,7 @@ import java.util.concurrent.TimeUnit
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("local_llm", MODE_PRIVATE) }
     private val inference by lazy { EngineController(applicationContext, API_PORT, ENGINE_PORT, apiToken) }
+    private val workspace by lazy { WorkspaceFiles(this, prefs) }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val memoryStatusUpdater = object : Runnable {
         override fun run() {
@@ -84,6 +85,7 @@ class MainActivity : Activity() {
         const val REQ_WORKSPACE = 105
         const val REQ_NOTIFICATION = 106
         const val REQ_LOCATION_MEDIA = 107
+        const val REQ_STORAGE = 109
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val GPS_TRACKING_PREF = "gps_tracking_enabled"
@@ -108,6 +110,7 @@ class MainActivity : Activity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         contextSize = prefs.getInt("context_size", 16_384).coerceIn(12_288, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
+        ensureNpuAgentStorage()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -394,6 +397,27 @@ class MainActivity : Activity() {
     }
 
     /**
+     * Make /sdcard/NPUAgent the default workspace. Only this folder is granted (via SAF tree
+     * URI), not the whole shared storage. The grant is persisted; ask once if it is missing.
+     */
+    private fun ensureNpuAgentStorage() {
+        if (ExternalStorage.hasAccess(this)) return
+        android.util.Log.w("MainActivity", "NPUAgent folder not granted yet; using app-private fallback")
+        if (!prefs.getBoolean("storage_access_requested", false)) {
+            prefs.edit().putBoolean("storage_access_requested", true).apply()
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    try {
+                        ExternalStorage.requestAccess(this, REQ_STORAGE)
+                    } catch (e: Exception) {
+                        android.util.Log.w("MainActivity", "folder picker failed: ${e.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Runtime permissions for the get_location / list_media / read_media tools.
      * Location is a dangerous permission on every supported API; media read is split into
      * READ_MEDIA_* on Android 13+ and READ_EXTERNAL_STORAGE on older devices. Requesting them
@@ -596,6 +620,17 @@ class MainActivity : Activity() {
             imageCallback?.onReceiveValue(null)
             imageCallback = null
             if (resultCode == RESULT_OK && uri != null) processPickedImage(uri)
+            return
+        }
+        if (requestCode == REQ_STORAGE) {
+            if (resultCode == RESULT_OK && uri != null) {
+                val ok = ExternalStorage.onTreeResult(this, uri)
+                setStatus(if (ok) "工作目录已授权：/sdcard/NPUAgent" else "文件夹授权失败，请重试")
+                if (ok) {
+                    ensureNpuAgentStorage()
+                    updateModelInfo()
+                }
+            }
             return
         }
         if (resultCode != RESULT_OK || uri == null) return
@@ -969,7 +1004,7 @@ class MainActivity : Activity() {
         val mmproj = prefs.getString("mmproj_path", null)?.let(::File)
         val modelLabel = model?.takeIf { it.isFile }?.let { "GGUF：${it.name}" } ?: "尚未导入 GGUF 模型"
         val visionLabel = mmproj?.takeIf { it.isFile }?.let { " · mmproj：${it.name}" } ?: " · 未导入视觉投影文件"
-        modelInfo.text = modelLabel + visionLabel
+        modelInfo.text = "$modelLabel$visionLabel\n工作目录：${workspace.displayRoot()}"
     }
 
     private fun updateConfigStatus() {
@@ -1032,6 +1067,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        ensureNpuAgentStorage()
+        updateModelInfo()
         mainHandler.removeCallbacks(memoryStatusUpdater)
         updateMemoryStatus()
         mainHandler.postDelayed(memoryStatusUpdater, MEMORY_REFRESH_INTERVAL_MS)
