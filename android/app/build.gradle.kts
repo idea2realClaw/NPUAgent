@@ -5,7 +5,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.1.20"
+val appVersion = "0.1.21"
 
 val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
 val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
@@ -19,7 +19,7 @@ android {
         applicationId = "com.idea2realSoft.NPUAgent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 34
+        versionCode = 35
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }

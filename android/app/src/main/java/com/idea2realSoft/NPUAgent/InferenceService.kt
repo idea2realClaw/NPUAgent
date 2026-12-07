@@ -43,8 +43,23 @@ class InferenceService : Service() {
         val model = intent?.getStringExtra(EXTRA_MODEL).orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
         val generation = intent?.getStringExtra(EXTRA_TOKEN).orEmpty()
-        // System restart (START_STICKY) carries no extras: the main process will re-issue a load intent.
-        if (model.isEmpty() || port <= 0) return START_STICKY
+        val prefs = getSharedPreferences("local_llm", MODE_PRIVATE)
+        if (model.isEmpty() || port <= 0) {
+            // No extras means Android re-launched us after EngineController force-killed this
+            // process. During an intentional stop that resurrection is unwanted: an empty :llm
+            // process comes back and keeps re-occupying the inference port, so killEngine() can
+            // never observe a free port and the next load reports "端口仍被占用". We distinguish
+            // intentional stops (flag set by killEngine) from genuine system reclaim (flag clear):
+            // intentional -> tear down for good; reclaim -> stay sticky so the model can be reloaded.
+            if (prefs.getBoolean(PREF_INTENTIONAL_STOP, false)) {
+                Log.i(TAG, "Intentional stop in progress; declining sticky restart")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            return START_STICKY
+        }
+        // A real load intent: clear the stop flag so later system reclaims are sticky again.
+        prefs.edit().putBoolean(PREF_INTENTIONAL_STOP, false).apply()
         // A real load intent must ALWAYS start the server, even if this service process survived a failed
         // stop with started=true. The old `if (started) return` silently swallowed such loads and left
         // startAndWait waiting for a /health that never came.
@@ -149,6 +164,8 @@ class InferenceService : Service() {
         private const val FOREGROUND_ID = 1001
         private const val LIVENESS_POLL_INTERVAL_MS = 60_000L
         const val STATUS_FILE = "engine_status.json"
+        /** Set by EngineController.killEngine() while an intentional stop is in flight. */
+        const val PREF_INTENTIONAL_STOP = "engine_intentional_stop"
         const val EXTRA_TOKEN = "token"
         const val EXTRA_PORT = "port"
         const val EXTRA_MODEL = "model"

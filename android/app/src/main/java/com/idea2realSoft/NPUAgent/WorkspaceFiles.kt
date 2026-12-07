@@ -52,6 +52,51 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
         }
     }
 
+    /**
+     * Read a bounded line window without materializing the whole file. Returns "lastLine" so a
+     * caller can page forward. Used by the Python workspace bridge for large files (e.g. GPX tracks)
+     * where reading everything into the LLM context is wasteful.
+     */
+    fun readLines(path: String, startLine: Int, lineCount: Int, maxChars: Int = 200_000): LineWindow {
+        val file = resolveFile(path) ?: throw IllegalArgumentException("File not found in workspace: $path")
+        val stream = context.contentResolver.openInputStream(file.uri) ?: throw IllegalStateException("Cannot open file: $path")
+        val start = startLine.coerceAtLeast(1)
+        val count = lineCount.coerceIn(1, 2000)
+        val limit = maxChars.coerceIn(1, 500_000)
+        return stream.use { input ->
+            val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+            val picked = ArrayList<String>()
+            val text = StringBuilder()
+            var lineNo = 0
+            var line: String?
+            while (reader.readLine().also { line = it } != null) {
+                lineNo++
+                if (lineNo < start) continue
+                if (picked.size >= count || text.length >= limit) break
+                val add = line.orEmpty()
+                if (text.length + add.length + 1 > limit) break
+                if (text.isNotEmpty()) text.append('\n')
+                text.append(add)
+                picked.add(add)
+            }
+            LineWindow(
+                startLine = start,
+                nextLine = if (picked.size >= count && lineNo >= start) lineNo + 1 else -1,
+                lines = picked,
+                text = text.toString(),
+                truncated = text.length >= limit
+            )
+        }
+    }
+
+    data class LineWindow(
+        val startLine: Int,
+        val nextLine: Int,          // -1 when EOF reached
+        val lines: List<String>,
+        val text: String,
+        val truncated: Boolean
+    )
+
     fun writeText(path: String, content: String) {
         val segments = safeSegments(path) ?: throw IllegalArgumentException("Path must be relative to the workspace")
         require(segments.isNotEmpty()) { "A file name is required" }

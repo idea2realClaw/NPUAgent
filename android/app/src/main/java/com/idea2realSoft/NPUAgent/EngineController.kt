@@ -204,13 +204,18 @@ internal class EngineController(
     }
 
     /**
-     * Strict loopback bind probe. Deliberately does NOT set reuseAddress: SO_REUSEADDR would let a fresh
-     * socket bind while the old listener's socket is still winding down, which is exactly the state that
-     * produces a bind error for the real server. GET /health is insufficient when an old process owns it.
+     * Loopback bind probe with SO_REUSEADDR, matching what llama-server itself uses.
+     *
+     * A strict (no-reuse) bind reports the port as busy while dozens of TIME_WAIT sockets from the
+     * WebView's health polling are winding down; those take ~60s to expire and make stop/reload fail
+     * with a bogus "端口仍被占用" for minutes. SO_REUSEADDR ignores TIME_WAIT but still FAILS while a
+     * real listener holds the port (two sockets cannot both LISTEN the same addr even with reuse),
+     * so a stale engine is still detected. The definitive "old engine is gone" check is the process
+     * wait in killEngine(), not the socket state.
      */
     private fun enginePortAvailable(): Boolean = try {
         ServerSocket().use { socket ->
-            socket.reuseAddress = false
+            socket.reuseAddress = true
             socket.bind(InetSocketAddress("127.0.0.1", enginePort))
         }
         true

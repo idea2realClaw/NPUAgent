@@ -168,7 +168,9 @@ class MainActivity : Activity() {
 
         addButton(controls, "导入 GGUF") { chooseDocument(REQ_MODEL) }
         addButton(controls, "导入 mmproj") { chooseDocument(REQ_MMPROJ) }
-        loadButton = addButton(controls, "加载模型") { loadModel() }
+        // The button doubles as load/stop: when a model is resident the label becomes "停止模型",
+        // so the click must stop it, not re-enter the reload confirm dialog (which made "stop" seem stuck).
+        loadButton = addButton(controls, "加载模型") { if (serverReady) stopModel() else loadModel() }
         val contextButton = addButton(controls, "上下文 ${contextSize / 1024}K ▾") { }
         contextButton.minimumWidth = dp(136)
         contextButton.contentDescription = "设置上下文长度，当前 ${contextSize / 1024}K"
@@ -975,13 +977,28 @@ class MainActivity : Activity() {
     }
 
     private fun stopModel() {
+        loadButton.isEnabled = false
+        setStatus("正在停止模型…")
         Thread {
-            try { inference.stopModel() } catch (_: Exception) { }
-            serverReady = false
+            val failure = try {
+                inference.stopModel()
+                null
+            } catch (e: Exception) {
+                e.message ?: e.javaClass.simpleName
+            }
+            // Only claim "stopped" when killEngine actually released the engine + port. Swallowing
+            // the exception and flipping serverReady made a failed stop look successful, so the next
+            // load collided with a still-running engine and reported "端口仍被占用".
+            if (failure == null) serverReady = false
             mainHandler.post {
-                loadButton.text = "加载模型"
                 loadButton.isEnabled = true
-                setStatus("本机模型已停止")
+                if (failure == null) {
+                    loadButton.text = "加载模型"
+                    setStatus("本机模型已停止")
+                } else {
+                    loadButton.text = "停止模型" // still resident: allow retry
+                    setStatus("停止失败：$failure")
+                }
             }
         }.start()
     }

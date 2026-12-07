@@ -2,6 +2,7 @@ package com.idea2realSoft.NPUAgent
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONObject
 
 /**
  * SAF-backed file access exposed to the embedded Chaquopy Python.
@@ -19,6 +20,22 @@ class PythonWorkspaceBridge internal constructor(private val workspace: Workspac
 
     /** Read a UTF-8 text file relative to the workspace root, up to maxChars characters. */
     fun readText(path: String, maxChars: Int): String = workspace.openText(path, maxChars.coerceIn(1, 2_000_000))
+
+    /**
+     * Read a bounded line window as JSON: {startLine, nextLine, lines[], text, truncated, totalLinesHint}.
+     * Streams only the requested slice — use this for large files instead of readText().
+     * nextLine = -1 means EOF reached in this page.
+     */
+    fun readRange(path: String, startLine: Int, lineCount: Int, maxChars: Int): String {
+        val window = workspace.readLines(path, startLine, lineCount, maxChars)
+        return JSONObject()
+            .put("startLine", window.startLine)
+            .put("nextLine", window.nextLine)
+            .put("text", window.text)
+            .put("lineCount", window.lines.size)
+            .put("truncated", window.truncated)
+            .toString()
+    }
 
     /** Overwrite/create a UTF-8 text file relative to the workspace root (creates parent dirs). */
     fun writeText(path: String, content: String): String {

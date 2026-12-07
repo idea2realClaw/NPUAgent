@@ -36,12 +36,16 @@ std::string from_jstring(JNIEnv * env, jstring value) {
     return result;
 }
 
-// Strict loopback bind probe: deliberately NO SO_REUSEADDR. Two sockets with SO_REUSEADDR can both
-// bind a port that is winding down, which is exactly the state that makes llama-server's later bind
-// fail with "couldn't bind HTTP server socket". Returns true only when the port is genuinely free.
+// Loopback bind probe using SO_REUSEADDR, matching llama-server's own listener setup.
+// A strict (no-reuse) probe sees the port as busy while TIME_WAIT sockets from rapid health polling
+// wind down (~60s on Android), producing a bogus "端口仍被占用" on stop/reload. SO_REUSEADDR ignores
+// TIME_WAIT but still fails while a real LISTEN socket owns the port, so a stale engine is caught;
+// the authoritative stale-process check happens in Kotlin's killEngine() before this is called.
 bool port_is_free(int port) {
     int fd = ::socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return false;
+    int on = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(static_cast<uint16_t>(port));
