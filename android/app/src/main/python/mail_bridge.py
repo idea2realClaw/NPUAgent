@@ -157,6 +157,13 @@ def run_code(code: str, home: str, bridge=None) -> str:
     exit_code = 0
     try:
         sys.stdout, sys.stderr = out, err
+        # Register the CJK font before any user code imports pyplot, so matplotlib
+        # charts drawn via run_python also render Chinese labels correctly.
+        try:
+            import plot_bridge
+            plot_bridge.ensure_cjk_font()
+        except Exception:
+            pass
         ns = {"__name__": "__main__"}
         if bridge is not None:
             try:

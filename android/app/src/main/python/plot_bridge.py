@@ -28,6 +28,32 @@ def _ensure_home(home: str) -> None:
         os.environ["USERPROFILE"] = home
 
 
+_CJK_FONT_PATH = "/system/fonts/NotoSansCJK-Regular.ttc"
+
+
+def ensure_cjk_font() -> str:
+    """Register Android's Noto CJK font so Chinese titles/labels render as glyphs, not tofu boxes.
+
+    No-op on desktop hosts where the font is absent. Safe to call repeatedly. Must be
+    called BEFORE user code imports pyplot, because matplotlib snapshots the default
+    font family when pyplot first loads.
+    """
+    try:
+        import matplotlib
+        from matplotlib import font_manager
+        if not os.path.exists(_CJK_FONT_PATH):
+            return ""
+        if "matplotlib.pyplot" not in sys.modules:
+            matplotlib.use("Agg")
+        font_manager.fontManager.addfont(_CJK_FONT_PATH)
+        name = font_manager.FontProperties(fname=_CJK_FONT_PATH).get_name()
+        matplotlib.rcParams["font.family"] = name
+        matplotlib.rcParams["axes.unicode_minus"] = False
+        return name
+    except Exception:
+        return ""
+
+
 class _Capture:
     def __init__(self):
         self._buf = io.StringIO()
@@ -108,6 +134,7 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
     try:
         import matplotlib
         matplotlib.use("Agg")  # must precede pyplot import
+        ensure_cjk_font()      # register Noto Sans CJK so Chinese labels are not tofu boxes
         import matplotlib.pyplot as plt
 
         ns = {"__name__": "__main__", "plt": plt}
