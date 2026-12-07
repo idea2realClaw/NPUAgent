@@ -50,6 +50,9 @@ internal class LocalTools(
     private val rag = LocalRag(appContext, preferences)
     private val python by lazy { Python.getInstance() }
     private val pythonHome: String by lazy { appContext.filesDir.absolutePath }
+    // SAF bridge: lets embedded Python read/write workspace files via DocumentFile,
+    // bypassing the raw-path media-type gate that blocks .gpx/.md/.txt in open().
+    private val pythonWorkspace by lazy { PythonWorkspaceBridge.create(appContext, preferences) }
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
@@ -150,7 +153,7 @@ internal class LocalTools(
                 check(preferences.getBoolean("python_enabled", false)) { "Python 执行工具默认关闭；请先在 Android 工具栏手动启用。" }
                 val code = args.optString("code")
                 require(code.isNotBlank()) { "code is required" }
-                runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome)
+                runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
             }
             "plot" -> {
                 check(preferences.getBoolean("python_enabled", false)) { "Python 绘图工具默认关闭；请先在 Android 工具栏手动启用。" }
@@ -159,7 +162,7 @@ internal class LocalTools(
                 val title = args.optString("title", "")
                 val animate = args.optBoolean("animate", false)
                 val fps = args.optInt("fps", 10).coerceIn(1, 30)
-                runPythonWithTimeout(60, "plot_bridge", "draw", code, pythonHome, title, animate, fps)
+                runPythonWithTimeout(60, "plot_bridge", "draw", code, pythonHome, title, animate, fps, pythonWorkspace)
             }
             "mail" -> {
                 check(preferences.getBoolean("python_enabled", false)) { "邮件工具依赖 Python，默认关闭；请先在 Android 工具栏手动启用。" }
@@ -691,36 +694,6 @@ internal class LocalTools(
             if (first == 0xfc || first == 0xfd || (first == 0xfe && (bytes[1].toInt() and 0xc0) == 0x80)) return false
         }
         return true
-    }
-
-    private fun globRegex(glob: String): Pattern {
-        val out = StringBuilder("^")
-        var i = 0
-        while (i < glob.length) {
-            when (glob[i]) {
-                '*' -> if (i + 1 < glob.length && glob[i + 1] == '*') {
-                    // "**/" means zero or more directory levels (standard glob semantics).
-                    // Emitting a plain ".*/" here wrongly requires at least one leading slash,
-                    // so patterns like "**/GPSTrack/**" miss files directly under the tree root.
-                    if (i + 2 < glob.length && glob[i + 2] == '/') {
-                        out.append("(?:.*/)?")
-                        i += 2 // consume the trailing '/' of "**/" as well
-                    } else {
-                        out.append(".*")
-                        i++
-                    }
-                } else out.append("[^/]*")
-                '?' -> out.append("[^/]")
-                else -> {
-                    val c = glob[i]
-                    if (c in ".\\+(){}[]^$|") out.append('\\')
-                    out.append(c)
-                }
-            }
-            i++
-        }
-        out.append('$')
-        return Pattern.compile(out.toString())
     }
 
     private class Expression(source: String) {

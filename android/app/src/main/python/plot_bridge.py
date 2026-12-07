@@ -96,8 +96,12 @@ def marker_from_current(title: str = "") -> str:
     return "__NL_PLOT__data:image/png;base64," + b64
 
 
-def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int = 10) -> str:
-    """Execute matplotlib code and return a JSON envelope with a PNG or GIF data URI."""
+def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int = 10, bridge=None) -> str:
+    """Execute matplotlib code and return a JSON envelope with a PNG or GIF data URI.
+
+    When `bridge` (Kotlin PythonWorkspaceBridge) is supplied, `workspace` is injected
+    into the code namespace so plots can read .gpx/.md/.txt from the SAF working dir.
+    """
     _ensure_home(home)
     old_out, old_err = sys.stdout, sys.stderr
     out, err = _Capture(), _Capture()
@@ -107,6 +111,12 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
         import matplotlib.pyplot as plt
 
         ns = {"__name__": "__main__", "plt": plt}
+        if bridge is not None:
+            try:
+                import workspace_bridge
+                ns["workspace"] = workspace_bridge.Workspace(bridge)
+            except Exception:
+                ns["workspace"] = None
         if animate:
             from matplotlib.animation import FuncAnimation, ArtistAnimation
             ns["FuncAnimation"] = FuncAnimation

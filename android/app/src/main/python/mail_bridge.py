@@ -144,15 +144,27 @@ def run(provider: str, argv: list, home: str, email: str = "", secret: str = "")
     return "\n".join(parts)
 
 
-def run_code(code: str, home: str) -> str:
-    """Run a short arbitrary Python snippet (opt-in, gated by python_enabled in Kotlin)."""
+def run_code(code: str, home: str, bridge=None) -> str:
+    """Run a short arbitrary Python snippet (opt-in, gated by python_enabled in Kotlin).
+
+    `bridge` is the Kotlin PythonWorkspaceBridge proxy passed from LocalTools. When
+    present it is exposed to the snippet as a `workspace` global, giving Python SAF-backed
+    read/write/glob/list/exists over the working directory (.gpx/.md/.txt included).
+    """
     _ensure_home(home)
     old_out, old_err = sys.stdout, sys.stderr
     out, err = _Capture(), _Capture()
     exit_code = 0
     try:
         sys.stdout, sys.stderr = out, err
-        exec(compile(code, "<run_python>", "exec"), {"__name__": "__main__"})
+        ns = {"__name__": "__main__"}
+        if bridge is not None:
+            try:
+                import workspace_bridge
+                ns["workspace"] = workspace_bridge.Workspace(bridge)
+            except Exception:
+                ns["workspace"] = None
+        exec(compile(code, "<run_python>", "exec"), ns)
     except SystemExit as exc:
         exit_code = exc.code if isinstance(exc.code, int) else (0 if not exc.code else 1)
     except BaseException:
