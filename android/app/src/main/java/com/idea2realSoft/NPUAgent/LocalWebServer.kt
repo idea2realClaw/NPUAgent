@@ -57,7 +57,7 @@ internal class LocalWebServer(
                     json(JSONObject(tools.searchCorpusJson(query, count, book, corpus)))
                 }
                 path == "/api/image" && session.method == Method.GET -> image(session.parameters["name"]?.firstOrNull().orEmpty())
-                // Serves persisted plot images from Plots/ over HTTP. No token needed (an <img>
+                // Serves persisted plot images from Python/plot/ over HTTP. No token needed (an <img>
                 // cannot send headers), so the name is strictly validated to that one folder.
                 path == "/plot-file" && session.method == Method.GET ->
                     plotFile(session.parameters["name"]?.firstOrNull().orEmpty())
@@ -133,12 +133,12 @@ internal class LocalWebServer(
         return text(body, "text/plain; charset=utf-8")
     }
 
-    /** Stream a persisted plot image from the workspace Plots/ folder to an <img> tag. */
+    /** Stream a persisted plot image from the workspace Python/plot/ folder to an <img> tag. */
     private fun plotFile(name: String): Response {
-        // Only allow a bare file name inside Plots/, matching what plot_bridge saves.
+        // Only allow a bare file name inside Python/plot/, matching what plot_bridge saves.
         val safe = Regex("Plot_[0-9]{8}_[0-9]{6}_[0-9a-f]{6}\\.(png|gif)")
         if (!safe.matches(name)) return text("Invalid plot file name", "text/plain; charset=utf-8", Response.Status.BAD_REQUEST)
-        val rel = "Plots/$name"
+        val rel = "Python/plot/$name"
         val doc = tools.resolveWorkspaceFile(rel)
             ?: return text("Plot file not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
         val input = tools.openWorkspaceDocument(doc)

@@ -23,6 +23,12 @@ import traceback
 import uuid
 
 
+# All Python-generated plots live under Python/plot/ in the SAF workspace root
+# (/sdcard/NPUAgent/Python/plot). Never write plots to a raw /sdcard path: Android's
+# scoped-storage media-extension gate denies Python's own open()/ani.save() there.
+PLOT_DIR = "Python/plot"
+
+
 def _plot_filename(ext: str) -> str:
     """Unique, human-readable filename: Plot_YYYYMMDD_HHMMSS_<rand>.<ext>."""
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -30,11 +36,11 @@ def _plot_filename(ext: str) -> str:
 
 
 def _persist(bridge, raw: bytes, ext: str) -> str:
-    """Save rendered bytes into the SAF workspace under Plots/. Return relative path or ''."""
+    """Save rendered bytes into the SAF workspace under Python/plot/. Return relative path or ''."""
     if bridge is None:
         return ""
     name = _plot_filename(ext)
-    rel = "Plots/" + name
+    rel = PLOT_DIR + "/" + name
     try:
         import workspace_bridge
         ws = workspace_bridge.Workspace(bridge)
@@ -125,6 +131,24 @@ def _export_animation(ns: dict, fps: int, dpi: int = 100):
             gif = f.read()
         if not gif or gif[:6] not in (b"GIF87a", b"GIF89a"):
             return None, "GIF 编码结果无效。"
+        # Reject "fake animations": frames<2 or all frames identical (e.g. update()
+        # forgot line.set_data(), so the figure never changes). Let the model retry.
+        try:
+            from PIL import Image as _Image
+            _im = _Image.open(path)
+            _n = getattr(_im, "n_frames", 1)
+            if _n < 2:
+                return None, "动画只有 1 帧：update(frame) 里必须调用 line.set_data(...) 让每帧画面变化，且 frames 要 >1。"
+            _first = None; _distinct = 0
+            for _i in range(_n):
+                _im.seek(_i)
+                _sig = _im.convert("RGB").tobytes()
+                if _first is None: _first = _sig
+                elif _sig != _first: _distinct += 1
+            if _distinct == 0:
+                return None, "动画所有帧画面相同（没真正动起来）：update(frame) 里必须调用 line.set_data(vr[:,0], vr[:,1]) 更新线条数据。"
+        except ImportError:
+            pass
         return gif, None
     except Exception:
         return None, traceback.format_exc()[:3000]
@@ -164,7 +188,21 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
         ensure_cjk_font()      # register Noto Sans CJK so Chinese labels are not tofu boxes
         import matplotlib.pyplot as plt
 
-        ns = {"__name__": "__main__", "plt": plt}
+        def _regular_polygon(n, r=1.0, cx=0.0, cy=0.0, rot=0.0):
+            """Return a CLOSED (n+1)x2 vertex array of a regular n-gon (first point repeated at end).
+
+            Use this instead of hand-building vertex arrays: `v = regular_polygon(3, r=1.0)`
+            then `line, = ax.plot(v[:,0], v[:,1], 'o-')`. To rotate, build R from the angle
+            and use `vr = v @ R.T`, then `line.set_data(vr[:,0], vr[:,1])`.
+            """
+            import math
+            import numpy as np
+            n = max(3, int(n))
+            ang = [rot + 2.0 * math.pi * i / n for i in range(n)] + [rot]
+            # Return a numpy (n+1)x2 array so callers can use v[:,0] / v@R.T directly.
+            return np.array([[cx + r * math.cos(a), cy + r * math.sin(a)] for a in ang], dtype=float)
+
+        ns = {"__name__": "__main__", "plt": plt, "regular_polygon": _regular_polygon}
         if bridge is not None:
             try:
                 import workspace_bridge
