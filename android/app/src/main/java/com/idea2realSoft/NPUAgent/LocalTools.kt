@@ -699,7 +699,16 @@ internal class LocalTools(
         while (i < glob.length) {
             when (glob[i]) {
                 '*' -> if (i + 1 < glob.length && glob[i + 1] == '*') {
-                    out.append(".*"); i++
+                    // "**/" means zero or more directory levels (standard glob semantics).
+                    // Emitting a plain ".*/" here wrongly requires at least one leading slash,
+                    // so patterns like "**/GPSTrack/**" miss files directly under the tree root.
+                    if (i + 2 < glob.length && glob[i + 2] == '/') {
+                        out.append("(?:.*/)?")
+                        i += 2 // consume the trailing '/' of "**/" as well
+                    } else {
+                        out.append(".*")
+                        i++
+                    }
                 } else out.append("[^/]*")
                 '?' -> out.append("[^/]")
                 else -> {
