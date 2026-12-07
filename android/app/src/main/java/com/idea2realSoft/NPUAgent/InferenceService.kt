@@ -37,25 +37,38 @@ class InferenceService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    @Volatile private var currentGeneration = ""
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // A restart by the system (START_STICKY) has no extras; the main process will re-issue a load intent
-        // using the persisted model_path. Do not start a second native server here.
         val model = intent?.getStringExtra(EXTRA_MODEL).orEmpty()
         val port = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
         val generation = intent?.getStringExtra(EXTRA_TOKEN).orEmpty()
-        if (started || model.isEmpty() || port <= 0) return START_STICKY
-        started = true
+        // System restart (START_STICKY) carries no extras: the main process will re-issue a load intent.
+        if (model.isEmpty() || port <= 0) return START_STICKY
+        // A real load intent must ALWAYS start the server, even if this service process survived a failed
+        // stop with started=true. The old `if (started) return` silently swallowed such loads and left
+        // startAndWait waiting for a /health that never came.
+        if (generation == currentGeneration && started && NativeBridge.isRunning()) return START_STICKY
         val mmproj = intent?.getStringExtra(EXTRA_MMPROJ).orEmpty()
         val modelId = intent?.getStringExtra(EXTRA_MODEL_ID).orEmpty()
         val context = intent?.getIntExtra(EXTRA_CONTEXT, 16_384) ?: 16_384
+        currentGeneration = generation
         Thread({
+            // Stop any old native server in this process before binding the new one; without this a
+            // surviving thread can keep the port and cause "couldn't bind HTTP server socket".
+            if (started) runCatching { NativeBridge.stopServer() }
+            started = true
             writeStatus(generation, "starting", 0)
             try {
                 val ok = NativeBridge.startServer(
                     model, mmproj, context, modelId, port, applicationInfo.nativeLibraryDir
                 )
                 if (!ok) {
-                    writeStatus(generation, "exited", -1, "llama-server 启动参数无效")
+                    val detail = runCatching { NativeBridge.lastStartError() }.getOrNull().orEmpty()
+                    writeStatus(
+                        generation, "exited", -1,
+                        detail.ifBlank { "llama-server 启动失败：端口 $port 被占用或启动参数无效" }
+                    )
                     return@Thread
                 }
                 // Slow liveness poll: a 300ms loop kept the CPU awake all night and heated the phone.

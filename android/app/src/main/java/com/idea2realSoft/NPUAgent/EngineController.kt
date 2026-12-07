@@ -84,8 +84,13 @@ internal class EngineController(
                 persistLoaded(args)
                 if (!isAlive) start(SOCKET_READ_TIMEOUT, false)
             } catch (e: Exception) {
+                // Full rollback on every failure path: in-memory state, persisted "loaded" flag and process.
+                // A stale engine_loaded=true with a dead/no-listen process made later loads reattach to
+                // nothing and is one of the causes of intermittent bind errors.
                 loaded = false
                 lastLoad = null
+                backendLabel = ""
+                clearPersisted()
                 runCatching { killEngine() }
                     .onFailure { Log.w(TAG, "Failed to clean up after model-load failure", it) }
                 throw e
@@ -165,32 +170,109 @@ internal class EngineController(
         }
     }
 
+    /**
+     * Stops the engine and guarantees the inference port is free before returning.
+     *
+     * Order matters: ask the service to shut down first (its onDestroy runs NativeBridge.stopServer and
+     * the in-process llama-server thread), THEN kill the isolated process as a backstop, THEN wait for the
+     * process to actually disappear and only after that probe the port. killProcess/stopService are async;
+     * probing in between used to report "available" while the old llama-server still held the port, which
+     * made the next start fail with "couldn't bind HTTP server socket" (bind error).
+     */
     private fun killEngine() {
+        // 1. Graceful shutdown so native resources (HTP session, listen socket) are released in-process.
+        runCatching { context.stopService(Intent(context, InferenceService::class.java)) }
+            .onFailure { Log.w(TAG, "stopService failed", it) }
+        // 2. Force-stop every :llm process (there may be a wedged one and a restarting stub).
         forceStopEngineProcess()
-        context.stopService(Intent(context, InferenceService::class.java))
-        val releaseDeadline = System.currentTimeMillis() + 8000
+        // 3. Wait until no :llm process is alive — a bind probe before this point gives false positives.
+        val deadline = System.currentTimeMillis() + ENGINE_EXIT_TIMEOUT_MS
+        while (engineProcessAlive() && System.currentTimeMillis() < deadline) Thread.sleep(100)
+        if (engineProcessAlive()) {
+            Log.w(TAG, ":llm process still alive after ${ENGINE_EXIT_TIMEOUT_MS}ms; sending SIGKILL again")
+            forceStopEngineProcess()
+            val secondDeadline = System.currentTimeMillis() + ENGINE_EXIT_TIMEOUT_MS
+            while (engineProcessAlive() && System.currentTimeMillis() < secondDeadline) Thread.sleep(100)
+        }
+        // 4. Now probe the port with a STRICT bind (no SO_REUSEADDR): TIME_WAIT / a lingering socket
+        //    must count as occupied, otherwise llama-server's own bind will fail moments later.
+        val releaseDeadline = System.currentTimeMillis() + ENGINE_PORT_TIMEOUT_MS
         while (!enginePortAvailable() && System.currentTimeMillis() < releaseDeadline) Thread.sleep(100)
-        check(enginePortAvailable()) { "推理端口 $enginePort 仍被占用，请重启应用后再加载模型" }
+        check(enginePortAvailable()) {
+            "推理端口 $enginePort 仍被占用（旧进程未释放）；请在设置里停止模型后重试，必要时重启应用"
+        }
     }
 
-    /** Attempts a real loopback bind; GET /health is insufficient when an old process owns the port. */
+    /**
+     * Strict loopback bind probe. Deliberately does NOT set reuseAddress: SO_REUSEADDR would let a fresh
+     * socket bind while the old listener's socket is still winding down, which is exactly the state that
+     * produces a bind error for the real server. GET /health is insufficient when an old process owns it.
+     */
     private fun enginePortAvailable(): Boolean = try {
         ServerSocket().use { socket ->
-            socket.reuseAddress = true
+            socket.reuseAddress = false
             socket.bind(InetSocketAddress("127.0.0.1", enginePort))
         }
         true
     } catch (_: Exception) { false }
 
-    /** The llama-server may itself be wedged inside native initialization; kill its isolated process. */
+    /**
+     * PIDs of the isolated inference process. runningAppProcesses is unreliable on modern Android
+     * (often omits other processes of the same app), so use getRunningServices(): InferenceService is a
+     * foreground service and is always listed with its owning pid. Fall back to /proc scanning.
+     */
+    private fun engineProcessPids(): List<Int> {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return emptyList()
+        val expected = "${context.packageName}:llm"
+        val fromServices = runCatching {
+            am.getRunningServices(Int.MAX_VALUE)
+                // Do NOT filter on process: on some OEM builds RunningServiceInfo.process reports the
+                // package's main process even though the service lives in :llm. The pid is authoritative.
+                .filter { it.service.className == InferenceService::class.java.name }
+                .map { it.pid }
+                .filter { it > 0 }
+                .distinct()
+        }.getOrDefault(emptyList())
+        // /proc scan is the authoritative source: cmdline of the :llm process equals the full
+        // process name. Never kill a pid reported by services without verifying it is really :llm —
+        // some OEM builds report the main-process pid there, which would kill our own proxy.
+        val fromProc = runCatching {
+            File("/proc").listFiles()
+                ?.filter { it.name.all(Char::isDigit) }
+                ?.mapNotNull { dir ->
+                    val cmd = runCatching { File(dir, "cmdline").readBytes() }.getOrNull() ?: return@mapNotNull null
+                    val text = String(cmd, Charsets.UTF_8).trim('\u0000').trim()
+                    if (text == expected) dir.name.toIntOrNull() else null
+                }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        // Merge both sources but keep only verified :llm pids (fromProc plus any service pid whose
+        // /proc cmdline also matches). The union handles races where one source is momentarily stale.
+        val verified = fromServices.filter { pid -> isEngineProcess(pid, expected) } + fromProc
+        return verified.distinct()
+    }
+
+    /** Verifies a pid really belongs to <package>:llm before we ever call killProcess on it. */
+    private fun isEngineProcess(pid: Int, expected: String): Boolean {
+        if (pid <= 0 || pid == android.os.Process.myPid()) return false
+        return runCatching {
+            String(File("/proc/$pid/cmdline").readBytes(), Charsets.UTF_8).trim('\u0000').trim() == expected
+        }.getOrDefault(false)
+    }
+
+    /** True while any :llm process is still running. */
+    private fun engineProcessAlive(): Boolean = engineProcessPids().isNotEmpty()
+
+    /**
+     * Kill every isolated inference process. Do not rely on runningAppProcesses alone — it can be null
+     * or omit the :llm process, which used to leave a stale listener holding the port (bind error).
+     */
     private fun forceStopEngineProcess() {
-        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
-        val expectedName = "${context.packageName}:llm"
-        val pid = activityManager.runningAppProcesses
-            ?.firstOrNull { it.processName == expectedName }
-            ?.pid ?: return
-        Log.i(TAG, "Stopping isolated inference process pid=$pid")
-        android.os.Process.killProcess(pid)
+        engineProcessPids().forEach { pid ->
+            Log.i(TAG, "Stopping isolated inference process pid=$pid")
+            runCatching { android.os.Process.killProcess(pid) }
+                .onFailure { Log.w(TAG, "killProcess($pid) failed", it) }
+        }
     }
 
     private fun statusFile() = File(context.filesDir, InferenceService.STATUS_FILE)
@@ -202,6 +284,16 @@ internal class EngineController(
     } catch (_: Exception) { null }
 
     private fun startAndWait(args: LoadArgs, onProgress: (Int, String) -> Unit) {
+        // Last line of defence: refuse to hand a port to llama-server that is not strictly free.
+        // Without this, a stale listener slipping past killEngine() becomes a native bind error.
+        if (!enginePortAvailable()) {
+            val deadline = System.currentTimeMillis() + ENGINE_PORT_TIMEOUT_MS
+            while (!enginePortAvailable() && System.currentTimeMillis() < deadline) Thread.sleep(100)
+        }
+        check(enginePortAvailable()) {
+            "推理端口 $enginePort 被占用，无法启动 llama-server（bind error）"
+        }
+
         val generation = UUID.randomUUID().toString()
         runCatching { statusFile().delete() }
         val serviceIntent = Intent(context, InferenceService::class.java)
@@ -245,10 +337,21 @@ internal class EngineController(
             val args = lastLoad ?: error("No model loaded")
             Log.i(TAG, "[RESET] restarting engine process and reloading the model")
             loaded = false
-            killEngine()
-            startAndWait(args) { pct, stage -> progressListener?.invoke(minOf(pct, 99), stage) }
-            loaded = true
-            progressListener?.invoke(100, "")
+            try {
+                killEngine()
+                startAndWait(args) { pct, stage -> progressListener?.invoke(minOf(pct, 99), stage) }
+                loaded = true
+                progressListener?.invoke(100, "")
+            } catch (e: Exception) {
+                // Keep state consistent: a failed recovery must not leave "loaded" pointing at a dead engine.
+                loaded = false
+                lastLoad = null
+                backendLabel = ""
+                clearPersisted()
+                runCatching { killEngine() }
+                    .onFailure { Log.w(TAG, "cleanup after failed recovery failed", it) }
+                throw e
+            }
         }
     }
 
@@ -366,6 +469,8 @@ internal class EngineController(
         const val TAG = "EngineController"
         const val MODEL_LOAD_TIMEOUT_MS = 15 * 60 * 1000L
         const val WAKE_LOCK_TIMEOUT_MS = 5 * 60 * 1000L
+        const val ENGINE_EXIT_TIMEOUT_MS = 6_000L
+        const val ENGINE_PORT_TIMEOUT_MS = 8_000L
         const val PREF_ENGINE_LOADED = "engine_loaded"
         const val PREF_ENGINE_MODEL = "engine_model_path"
         const val PREF_ENGINE_MMPROJ = "engine_mmproj_path"

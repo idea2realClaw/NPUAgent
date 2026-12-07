@@ -16,4 +16,7 @@ object NativeBridge {
     external fun stopServer()
     external fun isRunning(): Boolean
     external fun exitCode(): Int
+
+    /** Detailed reason for a failed startServer() (e.g. port still bound); empty when none. */
+    external fun lastStartError(): String?
 }

@@ -2,11 +2,17 @@
 #include <android/log.h>
 #include <stdlib.h>
 
+#include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
+#include <cstring>
 #include <mutex>
+#include <netinet/in.h>
 #include <string>
+#include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 // Implemented by llama.cpp's reusable server target (tools/server). This runs the same OpenAI-compatible
@@ -19,6 +25,7 @@ std::mutex server_mutex;
 std::thread server_thread;
 std::atomic<bool> server_running{false};
 std::atomic<int> server_exit_code{0};
+std::string g_last_error;
 
 std::string from_jstring(JNIEnv * env, jstring value) {
     if (value == nullptr) return {};
@@ -27,6 +34,21 @@ std::string from_jstring(JNIEnv * env, jstring value) {
     std::string result(chars);
     env->ReleaseStringUTFChars(value, chars);
     return result;
+}
+
+// Strict loopback bind probe: deliberately NO SO_REUSEADDR. Two sockets with SO_REUSEADDR can both
+// bind a port that is winding down, which is exactly the state that makes llama-server's later bind
+// fail with "couldn't bind HTTP server socket". Returns true only when the port is genuinely free.
+bool port_is_free(int port) {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    const int ok = ::bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0;
+    ::close(fd);
+    return ok;
 }
 } // namespace
 
@@ -41,8 +63,23 @@ Java_com_idea2realSoft_NPUAgent_NativeBridge_startServer(
     if (model.empty() || context_size < 2048 || context_size > 32768 || port <= 0 || lib_dir.empty()) return JNI_FALSE;
 
     std::lock_guard<std::mutex> guard(server_mutex);
-    if (server_running.load()) return JNI_FALSE;
+    // A previous server thread may still be exiting after a failed load. Force it down before any
+    // new bind so an old listener cannot hold the port and turn into a bind error.
+    if (server_running.load()) {
+        llama_server_terminate();
+        for (int i = 0; i < 50 && server_running.load(); ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     if (server_thread.joinable()) server_thread.join();
+
+    // Fail fast on a busy port rather than letting llama-server die deep inside native init with an
+    // opaque "couldn't bind" log. Java reads the detailed error through lastStartError().
+    if (!port_is_free(static_cast<int>(port))) {
+        g_last_error = "端口 " + std::to_string(port) + " 仍被占用（bind error）：旧推理进程尚未释放监听 socket";
+        __android_log_print(ANDROID_LOG_ERROR, "lmtest", "%s", g_last_error.c_str());
+        return JNI_FALSE;
+    }
+    g_last_error.clear();
 
     // FastRPC loads libggml-htp-v*.so from this search path (the APK native lib directory).
     if (!lib_dir.empty()) {
@@ -107,4 +144,10 @@ Java_com_idea2realSoft_NPUAgent_NativeBridge_isRunning(JNIEnv *, jobject) {
 extern "C" JNIEXPORT jint JNICALL
 Java_com_idea2realSoft_NPUAgent_NativeBridge_exitCode(JNIEnv *, jobject) {
     return server_exit_code.load();
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_idea2realSoft_NPUAgent_NativeBridge_lastStartError(JNIEnv * env, jobject) {
+    std::lock_guard<std::mutex> guard(server_mutex);
+    return env->NewStringUTF(g_last_error.c_str());
 }
