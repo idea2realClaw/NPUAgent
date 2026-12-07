@@ -180,6 +180,15 @@ internal class EngineController(
      * made the next start fail with "couldn't bind HTTP server socket" (bind error).
      */
     private fun killEngine() {
+        // 0. Mark this as an intentional teardown so the no-extras START_STICKY restart (Android
+        //    resurrecting a force-killed foreground service) calls stopSelf()+START_NOT_STICKY instead
+        //    of spawning an empty :llm stub that re-claims the inference port. v0.1.21 added the READ
+        //    side in InferenceService but omitted this WRITE side, so the flag was never set and the
+        //    stub kept coming back -> "Bind failed, address already in use" on reload.
+        // commit() (not apply()): the service lives in :llm and restarts in a different process
+        // moments after killProcess — an async apply() may not have hit disk yet, so the resurrected
+        // process would read the stale flag and re-claim the port.
+        prefs.edit().putBoolean(InferenceService.PREF_INTENTIONAL_STOP, true).commit()
         // 1. Graceful shutdown so native resources (HTP session, listen socket) are released in-process.
         runCatching { context.stopService(Intent(context, InferenceService::class.java)) }
             .onFailure { Log.w(TAG, "stopService failed", it) }

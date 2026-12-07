@@ -574,6 +574,11 @@ const REPLY_RESERVE = 256;       // 为模型回复预留的 token, 不计入"�
 // 模型只看得到当前这一句。24576 给历史留出真实空间, 同时仍能限制超长上下文的预填充。
 const MAX_PREFILL_TOKENS = 24576;
 const CTX_L = () => (CFG.nctx || 32000);
+// Leave this much headroom below the window before sending: the estimator is conservative but not
+// exact (Jinja chat template, tool schema framing and image tokens can all add a few hundred). Filling
+// the window to 100% is what triggers HTTP 400 "exceeds the available context size"; keep input at
+// 90% of the budget so the reply reserve + template overhead still fit.
+const CTX_FILL_RATIO = 0.9;
 function estTokens(str) {
   if (!str) return 0;
   const cjk = (str.match(/[\u2E80-\u9FFF\uAC00-\uD7AF\uFF00-\uFFEF]/g) || []).length;
@@ -989,25 +994,90 @@ function buildSystem(soul, memory, skills) {
   if (memory) parts.push('# 长期记忆 (Memory\\memory.md)\n' + memory);
   return parts.join('\n\n');
 }
-// 从最旧的开始丢弃历史, 直到 输入 + 回复预留 < L。始终保留最后一条(本轮用户输入)。
-// 若丢到只剩本轮输入仍超限, 由调用方报"上下文超过 L"。
+// 按标题块拆分系统消息, 便于按优先级裁掉低价值内容(技能 > memory.md > Soul.md 尾部)。
+// Soul.md 开头(人设/铁律)必须保留, 只从中间偏后按行剥离, 保证模型行为不跑偏。
+function splitSystemText(text) {
+  const heads = ['# 技能 (skills)', '# 长期记忆 (Memory\\memory.md)', '# 长期记忆 (Memory\\Soul.md)'];
+  const blocks = [];
+  let rest = String(text || '');
+  for (const h of heads) {
+    const i = rest.indexOf(h);
+    if (i < 0) continue;
+    if (i > 0) blocks.push({ kind: 'head', text: rest.slice(0, i).trim() });
+    const j = heads.slice(heads.indexOf(h) + 1).reduce((acc, nh) => {
+      const k = rest.indexOf(nh, i + h.length); return k >= 0 && (acc < 0 || k < acc) ? k : acc;
+    }, -1);
+    blocks.push({ kind: h.includes('skills') ? 'skills' : h.includes('memory.md') ? 'memory' : 'soul',
+                  text: rest.slice(i, j < 0 ? rest.length : j).trim() });
+    rest = j < 0 ? '' : rest.slice(j);
+  }
+  if (rest.trim()) blocks.push({ kind: 'head', text: rest.trim() });
+  return blocks.length ? blocks : [{ kind: 'head', text: String(text || '') }];
+}
+// 目标: 让 fixed + hist + 预留 <= limit。先丢历史(旧→新, 成对), 仍超则从系统消息按优先级剥离。
+// 返回 {kept, dropped, sysText, sysTrimmed, used, limit, overBudget}。sysText 为裁剪后的字符串。
 function fitHistory(sysMsg, hist, extraTokens = 0) {
   const L = CTX_L();
-  const limit = Math.min(L, MAX_PREFILL_TOKENS);
-  const fixed = (sysMsg ? msgTokens(sysMsg) : 0) + extraTokens;
+  const limit = Math.floor(Math.min(L, MAX_PREFILL_TOKENS) * CTX_FILL_RATIO);
+  const sysText0 = sysMsg ? (typeof sysMsg.content === 'string' ? sysMsg.content : '') : '';
+  let sysText = sysText0;
+  let fixed = () => (sysText ? estTokens(sysText) : 0) + extraTokens;
   let kept = hist.slice(), dropped = 0;
-  const total = () => fixed + sumTokens(kept) + REPLY_RESERVE;
-  while (kept.length > 1 && total() >= limit) {
-    // 成对丢弃(user+assistant), 保证剩下的仍以 user 开头
+  const total = () => fixed() + sumTokens(kept) + REPLY_RESERVE;
+  while (kept.length > 1 && total() > limit) {
     kept.shift(); dropped++;
     if (kept.length > 1 && kept[0].role === 'assistant') { kept.shift(); dropped++; }
   }
-  return { kept, dropped, fixed, used: total(), limit, overBudget: total() >= limit };
+  // 历史丢光仍超: 按优先级压缩系统消息(skills → memory.md → Soul.md 尾部), 不用再丢本轮输入。
+  let sysTrimmed = 0;
+  if (total() > limit && sysText) {
+    const blocks = splitSystemText(sysText);
+    const order = ['skills', 'memory'];       // Soul.md 放最后, 且只砍尾部
+    for (const kind of order) {
+      const idx = blocks.findIndex(b => b.kind === kind);
+      if (idx >= 0) {
+        const before = estTokens(blocks[idx].text);
+        blocks[idx].text = '';
+        sysTrimmed += before;
+        sysText = blocks.filter(b => b.text).map(b => b.text).join('\n\n');
+        if (total() <= limit) break;
+      }
+    }
+    // 还不够: 只保留 Soul.md 前 12 行(人设与硬规则), 其余整段丢掉。
+    if (total() > limit) {
+      const sIdx = blocks.findIndex(b => b.kind === 'soul');
+      if (sIdx >= 0) {
+        const lines = blocks[sIdx].text.split('\n');
+        if (lines.length > 12) {
+          const before = estTokens(blocks[sIdx].text);
+          blocks[sIdx].text = lines.slice(0, 12).join('\n');
+          sysTrimmed += Math.max(0, before - estTokens(blocks[sIdx].text));
+          sysText = blocks.filter(b => b.text).map(b => b.text).join('\n\n');
+        }
+      }
+    }
+  }
+  return { kept, dropped, sysText, sysTrimmed, fixed: fixed(), used: total(), limit,
+           overBudget: total() > limit };
 }
 
 // 服务端(GenieX v0.9.1)对"提示词超过上下文窗口"返回 HTTP 400:
 //   {"error":{"code":"context_length_exceeded","message":"prompt is longer than the model's context window", ...}}
 // 这里按 code 精确识别, 不靠猜文字。
+// 工具调用多轮会不断把 tool 结果塞回 workingMsgs, 几轮后就能撑爆窗口。
+//  per-request 安全网: 保留 system(第0条) + 最后一条(引导/用户输入), 从旧到新丢中间的
+//  tool/assistant/tool_calls 消息, 直到总占用回到 90% 阈值内。只丢历史工具轮, 不碰本轮输入。
+function guardToolMsgs(msgs, extraTokens = 0) {
+  const limit = Math.floor(Math.min(CTX_L(), MAX_PREFILL_TOKENS) * CTX_FILL_RATIO);
+  const total = arr => arr.reduce((n, m) => n + msgTokens(m), 0) + REPLY_RESERVE + extraTokens;
+  if (total(msgs) <= limit || msgs.length <= 3) return { msgs, dropped: 0 };
+  const sys = msgs[0] && msgs[0].role === 'system' ? [msgs[0]] : [];
+  const tail = msgs.slice(-1);                     // 最后一条(引导 user)必须留
+  const middle = msgs.slice(sys.length, msgs.length - 1);
+  let kept = middle.slice(), dropped = 0;
+  while (kept.length && total(sys.concat(kept, tail)) > limit) { kept.shift(); dropped++; }
+  return { msgs: sys.concat(kept, tail), dropped };
+}
 function isContextTooLong(status, bodyText) {
   if (status !== 400) return false;
   try { return JSON.parse(bodyText)?.error?.code === 'context_length_exceeded'; }
@@ -1097,12 +1167,17 @@ async function sendMessage() {
 
   // 优先控制首 token 延迟；估算包含 system、近期历史、工具 schema 和回复预留。
   const fit = fitHistory(sysMsg, history, toolSchemaTokens);
+  // Rebuild the system message from the (possibly compacted) text so skills/memory trims take effect.
+  const usedSysMsg = sysMsg && fit.sysText ? { role: 'system', content: fit.sysText } : sysMsg;
   const messages = [];
-  if (sysMsg) messages.push(sysMsg);
+  if (usedSysMsg) messages.push(usedSysMsg);
   messages.push(...fit.kept);
-  if (fit.dropped > 0) {
+  if (fit.dropped > 0 || fit.sysTrimmed > 0) {
     const note = addMsg('assistant', {});
-    note.body.textContent = `(为控制首次响应时间：估算 ${fit.used}/${fit.limit} tokens，已裁剪最早的 ${fit.dropped} 条历史消息)`;
+    const bits = [];
+    if (fit.dropped > 0) bits.push(`裁剪最早的 ${fit.dropped} 条历史消息`);
+    if (fit.sysTrimmed > 0) bits.push(`精简系统提示词/记忆约 ${fit.sysTrimmed} tokens`);
+    note.body.textContent = `(上下文预算 ${fit.used}/${fit.limit} tokens（${Math.round(CTX_FILL_RATIO*100)}% 阈值）：${bits.join('、')})`;
     note.bubble.style.opacity = '.65';
   }
 
@@ -1204,7 +1279,7 @@ async function sendMessage() {
         : `⚠ 上下文太长(服务端返回 context_length_exceeded, L=${CTX_L()} tokens), 且已没有可丢弃的历史; 请缩短本次输入。`;
       tip.bubble.style.opacity = '.75';
       if (more.dropped === 0) throw e1;                                    // 没得丢: 不重试, 走正常错误显示
-      const retryMsgs = (sysMsg ? [sysMsg] : []).concat(more.kept);
+      const retryMsgs = (usedSysMsg ? [usedSysMsg] : []).concat(more.kept);
       activeMessages = retryMsgs;
       // 被丢掉的旧消息也从长期 history 里删掉, 避免下一轮又超
       const dropFromHistory = more.dropped + (fit.dropped || 0);
@@ -1340,6 +1415,13 @@ async function sendMessage() {
         {role:'user', content: toolGuideText}
       ]);
       showThinking(ui, true);     // 工具已完成，等待模型根据结果继续或生成最终回答
+      const guarded = guardToolMsgs(workingMsgs, toolSchemaTokens);
+      workingMsgs = guarded.msgs;
+      if (guarded.dropped > 0) {
+        const note = addMsg('assistant', {});
+        note.body.textContent = `(工具轮上下文已超 90% 阈值：丢弃 ${guarded.dropped} 条旧工具消息后继续)`;
+        note.bubble.style.opacity = '.65';
+      }
       const rNext = await doRequest(workingMsgs, {stream: $('stream').checked});
       cur = await readMessageFromResponse(rNext);
     }
