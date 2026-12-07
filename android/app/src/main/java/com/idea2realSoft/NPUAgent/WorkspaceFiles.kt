@@ -97,7 +97,10 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
         val truncated: Boolean
     )
 
-    fun writeText(path: String, content: String) {
+    fun writeText(path: String, content: String) = writeBytes(path, content.toByteArray(Charsets.UTF_8))
+
+    /** Write raw bytes (e.g. a rendered PNG/GIF) to a file in the SAF tree. */
+    fun writeBytes(path: String, bytes: ByteArray) {
         val segments = safeSegments(path) ?: throw IllegalArgumentException("Path must be relative to the workspace")
         require(segments.isNotEmpty()) { "A file name is required" }
         var current = root() ?: throw IllegalStateException("Select a workspace folder first")
@@ -110,11 +113,11 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
         val existing = current.findFile(name)
         require(existing == null || existing.isFile) { "Path is not a file: $path" }
         // application/octet-stream keeps the exact file name: text/plain makes DocumentsProvider
-        // append ".txt" to files named *.md / *.gguf.
+        // append ".txt" to files named *.md / *.gguf / *.png.
         val created = existing ?: current.createFile("application/octet-stream", name)
             ?: throw IllegalStateException("Cannot create file: $path")
         context.contentResolver.openOutputStream(created.uri, "wt")?.use { output ->
-            output.write(content.toByteArray(Charsets.UTF_8))
+            output.write(bytes)
         } ?: throw IllegalStateException("Cannot write file: $path")
     }
 

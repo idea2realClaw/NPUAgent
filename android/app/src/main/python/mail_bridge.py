@@ -191,7 +191,7 @@ def run_code(code: str, home: str, bridge=None) -> str:
     try:
         if "matplotlib.pyplot" in sys.modules:
             import plot_bridge
-            marker = plot_bridge.marker_from_current()
+            marker = plot_bridge.marker_from_current(bridge=bridge)
             if marker:
                 parts.append(marker)
     except Exception:

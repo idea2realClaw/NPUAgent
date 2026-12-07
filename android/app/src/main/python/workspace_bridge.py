@@ -49,6 +49,15 @@ class Workspace:
         """Overwrite/create a UTF-8 text file; creates missing parent dirs."""
         return self._b.writeText(str(path), str(content))
 
+    def write_bytes(self, path, data):
+        """Write raw bytes to a workspace file. `data` may be bytes or a base64 str."""
+        import base64 as _b64
+        if isinstance(data, str):
+            b64 = data
+        else:
+            b64 = _b64.b64encode(bytes(data)).decode('ascii')
+        return self._b.writeBytes(str(path), b64)
+
     def glob(self, pattern, cwd=""):
         """Return a list of workspace-relative paths matching a glob pattern."""
         out = self._b.globFiles(str(pattern), str(cwd))

@@ -14,12 +14,34 @@ as a data:image/gif;base64 URI. PillowWriter needs a real path (BytesIO is rejec
 matplotlib 3.8.4), hence the temp-file round trip. The static PNG path is unchanged.
 """
 import base64
+import datetime
 import io
 import json
 import os
 import sys
 import traceback
 import uuid
+
+
+def _plot_filename(ext: str) -> str:
+    """Unique, human-readable filename: Plot_YYYYMMDD_HHMMSS_<rand>.<ext>."""
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    return "Plot_%s_%s.%s" % (stamp, uuid.uuid4().hex[:6], ext)
+
+
+def _persist(bridge, raw: bytes, ext: str) -> str:
+    """Save rendered bytes into the SAF workspace under Plots/. Return relative path or ''."""
+    if bridge is None:
+        return ""
+    name = _plot_filename(ext)
+    rel = "Plots/" + name
+    try:
+        import workspace_bridge
+        ws = workspace_bridge.Workspace(bridge)
+        ws.write_bytes(rel, raw)
+        return rel
+    except Exception:
+        return ""
 
 
 def _ensure_home(home: str) -> None:
@@ -113,13 +135,18 @@ def _export_animation(ns: dict, fps: int, dpi: int = 100):
             pass
 
 
-def marker_from_current(title: str = "") -> str:
+def marker_from_current(title: str = "", bridge=None) -> str:
     """Append-only marker consumed by the WebView. Empty string when no figure exists."""
     png, count = _export_current()
     if not png:
         return ""
+    saved = _persist(bridge, png, "png")
     b64 = base64.b64encode(png).decode("ascii")
-    return "__NL_PLOT__data:image/png;base64," + b64
+    marker = "__NL_PLOT__data:image/png;base64," + b64
+    # Keep the marker regex-compatible: filename appended after the data URI on the same line.
+    if saved:
+        marker += "__NL_FILE__" + saved
+    return marker
 
 
 def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int = 10, bridge=None) -> str:
@@ -166,6 +193,7 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
                     "stdout": stdout_text,
                 }, ensure_ascii=False)
             b64 = base64.b64encode(gif).decode("ascii")
+            saved = _persist(bridge, gif, "gif")
             return json.dumps({
                 "__nl_plot": True,
                 "ok": True,
@@ -175,6 +203,7 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
                 "bytes": len(gif),
                 "fps": fps,
                 "title": title or "matplotlib 动画",
+                "filename": saved,
                 "stdout": stdout_text,
             }, ensure_ascii=False)
 
@@ -187,6 +216,7 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
                 "stdout": stdout_text,
             }, ensure_ascii=False)
         b64 = base64.b64encode(png).decode("ascii")
+        saved = _persist(bridge, png, "png")
         return json.dumps({
             "__nl_plot": True,
             "ok": True,
@@ -194,6 +224,7 @@ def draw(code: str, home: str, title: str = "", animate: bool = False, fps: int 
             "bytes": len(png),
             "figures": count,
             "title": title or "matplotlib 绘图",
+            "filename": saved,
             "stdout": stdout_text,
         }, ensure_ascii=False)
     except BaseException:

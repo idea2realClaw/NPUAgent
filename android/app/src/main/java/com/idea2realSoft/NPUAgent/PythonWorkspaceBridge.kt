@@ -2,6 +2,7 @@ package com.idea2realSoft.NPUAgent
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Base64
 import org.json.JSONObject
 
 /**
@@ -41,6 +42,20 @@ class PythonWorkspaceBridge internal constructor(private val workspace: Workspac
     fun writeText(path: String, content: String): String {
         workspace.writeText(path, content)
         return "Wrote $path"
+    }
+
+    /**
+     * Write binary bytes (given as a base64 string) to a workspace file. Used by the plot tool
+     * to persist the rendered PNG/GIF so it can be referenced by filename later.
+     */
+    fun writeBytes(path: String, base64: String): String {
+        val bytes = try {
+            Base64.decode(base64, Base64.DEFAULT)
+        } catch (e: IllegalArgumentException) {
+            throw IllegalArgumentException("Invalid base64 for $path: ${e.message}")
+        }
+        workspace.writeBytes(path, bytes)
+        return "Wrote $path (${bytes.size} bytes)"
     }
 
     /** Glob match over the workspace tree; returns newline-joined relative paths ("" if none). */

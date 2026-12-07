@@ -49,6 +49,11 @@ internal class LocalTools(
     private val workspace = WorkspaceFiles(appContext, preferences)
     private val rag = LocalRag(appContext, preferences)
     private val python by lazy { Python.getInstance() }
+    // Chaquopy shares ONE interpreter and matplotlib.pyplot keeps process-global figure state.
+    // Concurrent draw()/run_code calls (front-end Promise.all) would otherwise clobber each
+    // other's figures: one export's plt.close("all") closes another's figure before it renders.
+    // Serialize every Python invocation so figure creation -> export -> close is atomic.
+    private val pythonLock = Any()
     private val pythonHome: String by lazy { appContext.filesDir.absolutePath }
     // SAF bridge: lets embedded Python read/write workspace files via DocumentFile,
     // bypassing the raw-path media-type gate that blocks .gpx/.md/.txt in open().
@@ -462,7 +467,11 @@ internal class LocalTools(
      */
     private fun runPythonWithTimeout(timeoutSeconds: Int, module: String, function: String, vararg arguments: Any): String {
         val executor = Executors.newSingleThreadExecutor()
-        val future = executor.submit(Callable { python.getModule(module).callAttr(function, *arguments).toString() })
+        // Serialize the actual Python call: concurrent callers queue on pythonLock so the
+        // create-figure -> export -> close("all") sequence cannot interleave across calls.
+        val future = executor.submit(Callable {
+            synchronized(pythonLock) { python.getModule(module).callAttr(function, *arguments).toString() }
+        })
         return try {
             val result = future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS)
             result
