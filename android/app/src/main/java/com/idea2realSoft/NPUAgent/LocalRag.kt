@@ -28,10 +28,23 @@ internal class LocalRag(private val context: Context, private val preferences: S
             return JSONObject().put("ok", false).put("error", "无法打开 RAG 数据库：${e.message}").put("results", JSONArray()).toString()
         }
         try {
-            val terms = query
+            var terms = query
                 .replace(Regex("[，。、；：！？,.!?;:（）()「」“”\\\"'《》]+"), " ")
                 .trim().split(Regex("\\s+")).filter { it.length >= 2 }.distinct().take(8)
                 .ifEmpty { listOf(query.trim()) }
+
+            // Relation-count questions ("how many children and their names") rarely say
+            // the literal word "子女": biographies narrate each birth as "取名/生下/出生/
+            // 千金/…". Keyword search on "子女" alone misses nearly every child passage.
+            // Generic fix: when the query asks about children/offspring, augment with a
+            // fixed set of birth-event words so those passages rank in. Language rule only,
+            // no person names or answers are baked in.
+            val asksChildren = listOf("子女", "孩子", "儿女", "儿子", "女儿", "几个孩", "几个子", "几个儿", "几个女")
+                .any { query.contains(it) }
+            if (asksChildren) {
+                terms = (terms + listOf("取名", "生下", "出生", "千金", "公子", "男孩", "女孩", "命名", "大名"))
+                    .distinct().take(12)
+            }
 
             data class Hit(val id: Long, val book: String, val section: String, val text: String, var matched: Int, var rank: Double)
             val hits = linkedMapOf<Long, Hit>()
