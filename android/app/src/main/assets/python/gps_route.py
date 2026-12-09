@@ -19,8 +19,9 @@
   1) 自动识别速度门（从速度分布断层推断，步行/车载/高铁自适应）
   2) 清洗跳变点
   3) 总路程（主指标）
-  4) 闭环检测：未闭合明确提示；有多个闭环时逐个估周长
-  5) 画清洗后轨迹 + 闭环高亮到画板，并存一份到 GPSRoute 目录
+  4) 闭环检测：累计转角分圈法，支持同一区域绕多圈（如操场 3 圈）；
+     未闭合明确提示，闭合圈逐个估周长，末段未走完标"未闭合段"
+  5) 画清洗后轨迹 + 各圈分色高亮到画板，并存一份到 GPSRoute 目录
 """
 import math
 import re
@@ -39,7 +40,8 @@ MIN_STEP_M = 0.5              # 小于此位移视为重复点
 LOOP_CLOSE_M = 60.0           # 闭环首尾空间容差（米）
 LOOP_MIN_LEN_M = 200.0        # 闭环最小周长（米），低于此为原地抖动不算环
 LOOP_MIN_GAP_S = 180.0        # 闭环首尾最小时间间隔（秒），排除短时回摆
-LOOP_MIN_ISOPERIMETRIC = 0.025 # 等周商下限 area/perimeter²：圆0.06~0.08，排除细长往返/掉头
+LOOP_MIN_ISOPERIMETRIC = 0.015 # 等周商参考下限（记录用）；闭合判定主用累计转角，等周商仅辅助
+LOOP_MIN_TURN = 0.7           # 判定一圈闭合的最小累计转角（圈），掉头往返≈0 被排除
 
 _POINT_RE = re.compile(
     r'<trkpt\s+lat="([-\d.]+)"\s+lon="([-\d.]+)">\s*'
@@ -161,52 +163,116 @@ def total_distance(points):
     return sum(haversine(points[i], points[i + 1]) for i in range(len(points) - 1))
 
 
+def winding_turns(points):
+    """相对轨迹中心的累计转角（圈数，正=逆时针，负=顺时针）。
+
+    绕同一区域走圈时累计转角 ≈ 圈数；来回直线往返 ≈ 0。用来判断
+    轨迹是否绕圈、以及大致圈数（含未闭合的半圈）。
+    """
+    n = len(points)
+    if n < 3:
+        return 0.0
+    lat0 = sum(p["lat"] for p in points) / n
+    lon0 = sum(p["lon"] for p in points) / n
+    mlat = MLAT
+    mlon = MLAT * math.cos(math.radians(lat0))
+    cx, cy = lon0 * mlon, lat0 * mlat
+    total = 0.0
+    prev = None
+    for p in points:
+        x = p["lon"] * mlon - cx
+        y = p["lat"] * mlat - cy
+        a = math.atan2(y, x)
+        if prev is not None:
+            d = a - prev
+            while d > math.pi:
+                d -= 2 * math.pi
+            while d < -math.pi:
+                d += 2 * math.pi
+            total += d
+        prev = a
+    return total / (2 * math.pi)
+
+
 def detect_loops(points, close_m=LOOP_CLOSE_M, min_len=LOOP_MIN_LEN_M,
                  min_gap_s=LOOP_MIN_GAP_S):
-    """检测闭环：从点 i 出发后首次回到 i 附近（重访）且走过足够路程即成一个环。
+    """累计转角分圈法检测闭环（支持同一区域多圈，如绕操场走 3 圈）。
 
-    可识别多个环：找到一个环后从环尾继续扫描，"8 字形"/多圈都能拆出。
-    返回 list of dict：start_idx/end_idx/perimeter_m/start_time/end_time/points。
+    步骤：
+      1) 用累计转角判断轨迹是否绕圈（|winding|<0.5 圈视为无圈，直接返回空）
+      2) 找"回到起点附近"的过起点段，聚类取代表点作圈边界
+      3) 相邻边界之间切出一圈，按 周长/首尾距/等周商 判定闭合
+      4) 最后一段若未回到起点则标记闭合=False（走了半圈）
+
+    相比旧的重访配对法，能正确处理"绕同一圈走多次"（旧法配错对漏检）。
+    返回 list of dict，字段与旧版兼容并新增 closed/winding_turns/seq。
     """
     n = len(points)
     if n < 5:
         return []
+    wind = winding_turns(points)
+    # 累计转角不足半圈：不是绕圈轨迹（直线/往返/开放路线）
+    if abs(wind) < 0.5:
+        return []
     cum = [0.0]
     for i in range(1, n):
         cum.append(cum[-1] + haversine(points[i - 1], points[i]))
-    loops = []
-    i = 0
-    guard = 0
-    while i < n - 2 and guard < n * 2:
-        guard += 1
-        found = -1
-        for j in range(i + 3, n):
-            if (points[j]["t"] - points[i]["t"]).total_seconds() < min_gap_s:
-                continue
-            if haversine(points[i], points[j]) <= close_m:
-                if cum[j] - cum[i] >= min_len:
-                    found = j
-                    break
-        if found > 0:
-            seg_len = cum[found] - cum[i]
-            # 封闭质量判据：把段首尾相连成多边形，用等周商 area/perimeter² 区分。
-            # 圆≈0.08，规则多边形 0.05~0.08，细长往返/掉头≈0 → 排除假环。
-            dev = max(haversine(points[i], points[t]) for t in range(i, found + 1))
-            if dev >= max(20.0, seg_len * 0.15):
-                area = _polygon_area_m2(points[i:found + 1])
-                iso = area / (seg_len * seg_len) if seg_len > 0 else 0.0
-                if iso >= LOOP_MIN_ISOPERIMETRIC:
-                    loops.append({
-                        "start_idx": i, "end_idx": found,
-                        "perimeter_m": round(seg_len, 1),
-                        "area_m2": round(area, 1),
-                        "isoperimetric": round(iso, 4),
-                        "start_time": points[i]["t"], "end_time": points[found]["t"],
-                        "points": found - i + 1,
-                    })
-            i = found  # 从环尾继续，避免同一环重复计数
+    p0 = points[0]
+    # 过起点容差：至少 close_m，大轨迹按跨度放宽（避免小阈值漏掉偏移的圈）
+    span = max(cum[-1], 1.0)
+    tol = max(close_m, span * 0.02)
+    visits = [0]
+    for i in range(1, n):
+        if (points[i]["t"] - p0["t"]).total_seconds() < min_gap_s:
+            continue
+        if haversine(p0, points[i]) <= tol:
+            visits.append(i)
+    # 聚合成过起点段（连续的访问点算一次）
+    groups = []
+    for i in visits:
+        if not groups or i - groups[-1][-1] > 10:
+            groups.append([i])
         else:
-            i += 1
+            groups[-1].append(i)
+    reps = [g[len(g) // 2] for g in groups]
+    # 圈边界：起点代表 + 各次过起点 + 终点
+    bounds = [0] + reps[1:]
+    if bounds[-1] != n - 1:
+        bounds.append(n - 1)
+    loops = []
+    for k in range(len(bounds) - 1):
+        a, b = bounds[k], bounds[k + 1]
+        seg_len = cum[b] - cum[a]
+        if seg_len < min_len:
+            continue
+        # 只有一段且覆盖整条轨迹（无真实过起点切分）→ 不是圈，跳过
+        if len(bounds) == 2 and a == 0 and b == n - 1:
+            continue
+        seg = points[a:b + 1]
+        gap = haversine(seg[0], seg[-1])
+        dev = max(haversine(seg[0], p) for p in seg)
+        seg_wind = winding_turns(seg)
+        # 闭合判定主用累计转角：真圈≈1圈，掉头往返≈0。
+        # 细长圈等周商可低到 0.02，故等周商只记录不卡；辅以首尾接近+形状展开。
+        closed = False
+        area = 0.0
+        iso = 0.0
+        if gap <= tol and dev >= max(20.0, seg_len * 0.15):
+            area = _polygon_area_m2(seg)
+            iso = area / (seg_len * seg_len) if seg_len > 0 else 0.0
+            closed = abs(seg_wind) >= LOOP_MIN_TURN
+        loops.append({
+            "seq": k + 1,
+            "start_idx": a, "end_idx": b,
+            "perimeter_m": round(seg_len, 1),
+            "area_m2": round(area, 1),
+            "isoperimetric": round(iso, 4),
+            "closed": closed,
+            "gap_m": round(gap, 1),
+            "winding_turns": round(seg_wind, 2),
+            "start_time": points[a]["t"], "end_time": points[b]["t"],
+            "points": b - a + 1,
+        })
     return loops
 
 
@@ -248,9 +314,13 @@ def plot_track(points, loops, path):
     colors = ["#c0392b", "#8e44ad", "#e67e22", "#16a085", "#2980b9"]
     for k, lp in enumerate(loops or []):
         a, b = lp["start_idx"], lp["end_idx"]
-        ax.plot(lon[a:b + 1], lat[a:b + 1], "-", color=colors[k % len(colors)],
-                lw=2.2, label="闭环%d (%.0fm)" % (k + 1, lp["perimeter_m"]))
-        ax.scatter(lon[a], lat[a], c=colors[k % len(colors)], s=40, zorder=5)
+        closed = lp.get("closed", True)
+        col = colors[k % len(colors)] if closed else "#7f8c8d"
+        ax.plot(lon[a:b + 1], lat[a:b + 1], "-" if closed else "--", color=col,
+                lw=2.4 if closed else 1.8,
+                label=("第%d圈 %.0fm" % (k + 1, lp["perimeter_m"])) if closed
+                      else ("第%d段(未闭合) %.0fm" % (k + 1, lp["perimeter_m"])))
+        ax.scatter(lon[a], lat[a], c=col, s=40, zorder=5)
     ax.scatter(lon[0], lat[0], c="tab:green", s=70, zorder=6, label="起点")
     ax.scatter(lon[-1], lat[-1], c="tab:red", s=70, zorder=6, label="终点")
     ax.set_aspect("equal", adjustable="datalim")
@@ -299,6 +369,8 @@ def gps_route_report(path=None, max_speed=None):
         return {"ok": False, "error": "清洗后点数不足", "dropped": dropped}
     dist = total_distance(pts)
     loops = detect_loops(pts)
+    wind = winding_turns(pts)
+    closed_loops = [lp for lp in loops if lp.get("closed")]
     report = {
         "ok": True,
         "path": path,
@@ -308,12 +380,17 @@ def gps_route_report(path=None, max_speed=None):
         "clean_points": len(pts),
         "dropped": dropped,
         "total_distance_m": round(dist, 1),
-        "closed": bool(loops),
-        "loop_count": len(loops),
+        "winding_turns": round(wind, 2),
+        "closed": bool(closed_loops),
+        "loop_count": len(closed_loops),
         "loops": [{
+            "seq": lp["seq"],
             "perimeter_m": lp["perimeter_m"],
             "area_m2": lp["area_m2"],
             "isoperimetric": lp["isoperimetric"],
+            "closed": lp["closed"],
+            "gap_m": lp["gap_m"],
+            "winding_turns": lp["winding_turns"],
             "start_time": lp["start_time"].isoformat(),
             "end_time": lp["end_time"].isoformat(),
             "points": lp["points"],
@@ -325,15 +402,17 @@ def gps_route_report(path=None, max_speed=None):
     print("点数: 原始 %d → 清洗后 %d（分段 %d / 跳变 %d / 重复 %d / 倒序 %d）" % (
         len(raw), len(pts), dropped["split"], dropped["jump"], dropped["dup"], dropped["back"]))
     print("总路程: %.1f m（%.2f km）" % (dist, dist / 1000))
-    if loops:
-        print("闭环检测: 检测到 %d 个闭环" % len(loops))
-        for k, lp in enumerate(loops):
-            print("  闭环%d: 周长 %.1f m，%s → %s（%d 点）" % (
-                k + 1, lp["perimeter_m"],
+    print("累计转角: %.2f 圈（%s）" % (wind, "逆时针" if wind >= 0 else "顺时针"))
+    if closed_loops:
+        print("闭环检测: 检测到 %d 个闭合圈（累计 %d 段）" % (len(closed_loops), len(loops)))
+        for lp in loops:
+            tag = "闭合圈" if lp["closed"] else "未闭合段"
+            print("  第%d段[%s]: 周长 %.1f m，%s → %s（%d 点）" % (
+                lp["seq"], tag, lp["perimeter_m"],
                 lp["start_time"].strftime("%H:%M:%S"),
                 lp["end_time"].strftime("%H:%M:%S"), lp["points"]))
     else:
-        print("闭环检测: 未检测到闭环（轨迹未闭合，只统计总路程）")
+        print("闭环检测: 未检测到闭合圈（轨迹未闭合，只统计总路程）")
     plot_track(pts, loops, path)
     return report
 
