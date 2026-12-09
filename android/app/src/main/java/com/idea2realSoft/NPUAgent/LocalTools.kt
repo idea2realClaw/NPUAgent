@@ -191,6 +191,38 @@ internal class LocalTools(
         "[tool_error] ${e.message ?: e.javaClass.simpleName}"
     }
 
+    /**
+     * Headless GPSRoute analysis for the /gpsroute HTTP endpoint — no LLM and no model load.
+     * The script is read from the APK's bundled assets (authoritative version), so this works
+     * even if the user has not pushed gps_route.py into the SAF working directory. Runs on the
+     * same serialized Python executor as run_python, with the SAF workspace bridge injected,
+     * and returns the gps_route_report() dict as a JSON string (a marker line is stripped out
+     * of the captured stdout). `path` may be empty to auto-select the newest GPX.
+     */
+    fun gpsRoute(path: String): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        // exec with a non-"__main__" name so the script's bottom guard does not auto-run twice.
+        // Inject the report call ourselves and print a uniquely-marked JSON line to parse back.
+        // Embed both script and path as base64: JSONObject.quote() escapes '/' to '\/', which
+        // is legal JSON but an invalid Python string escape (breaks `dp / 2` or a GPX path).
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("r = g['gps_route_report']($pathExpr)\n")
+            append("print('__NL_GPSROUTE_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
+        return line.removePrefix("__NL_GPSROUTE_JSON__")
+    }
+
     // ---------- Location & public media ----------
     // These tools read runtime-granted permissions requested once at Activity startup, so they
     // work from the local HTTP thread without an Activity to host a permission dialog.

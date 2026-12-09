@@ -61,6 +61,9 @@ internal class LocalWebServer(
                 // cannot send headers), so the name is strictly validated to that one folder.
                 path == "/plot-file" && session.method == Method.GET ->
                     plotFile(session.parameters["name"]?.firstOrNull().orEmpty())
+                // Headless GPSRoute analysis: no LLM, no model load. Bound to 127.0.0.1 and
+                // path is restricted to GPSTrack/*.gpx to prevent directory traversal.
+                path == "/gpsroute" && session.method == Method.GET -> gpsRoute(session)
                 else -> text("Not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
             }
         } catch (e: Exception) {
@@ -163,6 +166,32 @@ internal class LocalWebServer(
         newChunkedResponse(Response.Status.OK, mime, stream).apply { addHeader("Cache-Control", "no-store") }
     } catch (_: Exception) {
         text("Asset not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+    }
+
+    /**
+     * GET /gpsroute[?path=GPSTrack/xxx.gpx] — headless GPSRoute, no model load.
+     * Not under /api/ so it needs no token (convenient for a one-line curl). The server is
+     * already bound to 127.0.0.1 only. The optional path is strictly validated: either empty
+     * (auto-select newest) or GPSTrack/<safe-name>.gpx — no slashes/dots beyond the basename.
+     */
+    private fun gpsRoute(session: IHTTPSession): Response {
+        val requested = session.parameters["path"]?.firstOrNull().orEmpty()
+        if (requested.isNotEmpty()) {
+            val ok = Regex("^GPSTrack/[A-Za-z0-9_\\-]+\\.gpx$").matches(requested)
+            if (!ok) {
+                return json(JSONObject()
+                    .put("ok", false)
+                    .put("error", "path must be empty (newest) or GPSTrack/<name>.gpx"),
+                    Response.Status.BAD_REQUEST)
+            }
+        }
+        val result = tools.gpsRoute(requested)
+        return try {
+            json(JSONObject(result))
+        } catch (_: Exception) {
+            json(JSONObject().put("ok", false).put("error", "bad GPSRoute result").put("raw", result.take(600)),
+                Response.Status.INTERNAL_ERROR)
+        }
     }
 
     private fun readBody(session: IHTTPSession): String {
