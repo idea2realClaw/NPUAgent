@@ -31,7 +31,7 @@ internal class EngineController(
     private val enginePort: Int,
     private val controlToken: String
 ) : NanoHTTPD("127.0.0.1", publicPort), AutoCloseable {
-    private data class LoadArgs(val modelPath: String, val mmprojPath: String, val contextSize: Int, val modelId: String)
+    private data class LoadArgs(val modelPath: String, val mmprojPath: String, val contextSize: Int, val modelId: String, val powerMode: String = "burst")
 
     // Shared with MainActivity (and readable by the :llm process, same package). Persisting the loaded
     // state lets a recreated main process reattach to a still-running engine instead of reloading the model.
@@ -71,7 +71,9 @@ internal class EngineController(
 
     fun loadModel(modelPath: String, mmprojPath: String, contextSize: Int, modelId: String, onProgress: (Int, String) -> Unit) {
         synchronized(lifecycle) {
-            val args = LoadArgs(modelPath, mmprojPath, contextSize, modelId)
+            // Python/email tools enabled -> use the cooler HTP corner; otherwise keep full burst.
+            val powerMode = if (prefs.getBoolean(PREF_PYTHON_ENABLED, false)) "balanced" else "burst"
+            val args = LoadArgs(modelPath, mmprojPath, contextSize, modelId, powerMode)
             loaded = false
             lastLoad = null
             backendLabel = ""
@@ -133,6 +135,7 @@ internal class EngineController(
             .putString(PREF_ENGINE_MMPROJ, args.mmprojPath)
             .putInt(PREF_ENGINE_CONTEXT, args.contextSize)
             .putString(PREF_ENGINE_MODEL_ID, args.modelId)
+            .putString(PREF_ENGINE_POWER_MODE, args.powerMode)
             .apply()
     }
 
@@ -144,7 +147,8 @@ internal class EngineController(
             model,
             prefs.getString(PREF_ENGINE_MMPROJ, "").orEmpty(),
             prefs.getInt(PREF_ENGINE_CONTEXT, 16_384),
-            prefs.getString(PREF_ENGINE_MODEL_ID, "local/qwen3.5-4b").orEmpty()
+            prefs.getString(PREF_ENGINE_MODEL_ID, "local/qwen3.5-4b").orEmpty(),
+            prefs.getString(PREF_ENGINE_POWER_MODE, "burst").orEmpty().ifEmpty { "burst" }
         )
     }
 
@@ -317,6 +321,7 @@ internal class EngineController(
             .putExtra(InferenceService.EXTRA_MMPROJ, args.mmprojPath)
             .putExtra(InferenceService.EXTRA_MODEL_ID, args.modelId)
             .putExtra(InferenceService.EXTRA_CONTEXT, args.contextSize)
+            .putExtra(InferenceService.EXTRA_POWER_MODE, args.powerMode)
         // O+ requires startForegroundService() for a foreground service; the service calls
         // startForeground() in onCreate() so the 5-second window is met synchronously.
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
@@ -490,5 +495,7 @@ internal class EngineController(
         const val PREF_ENGINE_MMPROJ = "engine_mmproj_path"
         const val PREF_ENGINE_CONTEXT = "engine_context"
         const val PREF_ENGINE_MODEL_ID = "engine_model_id"
+        const val PREF_ENGINE_POWER_MODE = "engine_power_mode"
+        const val PREF_PYTHON_ENABLED = "python_enabled"
     }
 }

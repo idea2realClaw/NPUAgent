@@ -26,6 +26,19 @@ std::thread server_thread;
 std::atomic<bool> server_running{false};
 std::atomic<int> server_exit_code{0};
 std::string g_last_error;
+std::string g_power_mode = "burst"; // HTP power mode applied at the last successful start
+
+// ggml-hexagon reads GGML_HEXAGON_POWER_MODE when the HTP session opens (session start).
+// Only allow the modes defined in ggml-hexagon.cpp's htp_power_mode_names; anything else
+// falls back to burst (which is also ggml-hexagon's own default).
+const char * sanitize_power_mode(const std::string & m) {
+    static const char * allowed[] = {
+        "low_power_saver", "power_saver", "high_power_saver", "low_balanced",
+        "balanced", "high_performance", "sustained_high_performance", "burst"
+    };
+    for (const char * a : allowed) if (m == a) return a;
+    return "burst";
+}
 
 std::string from_jstring(JNIEnv * env, jstring value) {
     if (value == nullptr) return {};
@@ -59,7 +72,7 @@ bool port_is_free(int port) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_idea2realSoft_NPUAgent_NativeBridge_startServer(
         JNIEnv * env, jobject, jstring model_path, jstring mmproj_path, jint context_size, jstring model_id,
-        jint port, jstring native_lib_dir) {
+        jint port, jstring native_lib_dir, jstring power_mode) {
     const std::string model = from_jstring(env, model_path);
     const std::string mmproj = from_jstring(env, mmproj_path);
     const std::string alias = from_jstring(env, model_id);
@@ -91,6 +104,12 @@ Java_com_idea2realSoft_NPUAgent_NativeBridge_startServer(
         setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
     }
     setenv("GGML_HEXAGON_DEVICES", "HTP0", 1);
+    // Python/email tools enabled -> lower HTP corner to cut heat; otherwise keep full burst.
+    // Must be set before llama-server opens the HTP session (ggml-hexagon reads it at init).
+    const char * mode = sanitize_power_mode(from_jstring(env, power_mode));
+    setenv("GGML_HEXAGON_POWER_MODE", mode, 1);
+    g_power_mode = mode;
+    __android_log_print(ANDROID_LOG_INFO, "lmtest", "HTP power mode: %s", mode);
 
     std::vector<std::string> args = {
         "llama-server",
@@ -125,6 +144,11 @@ Java_com_idea2realSoft_NPUAgent_NativeBridge_startServer(
         server_running.store(false);
     });
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_idea2realSoft_NPUAgent_NativeBridge_currentPowerMode(JNIEnv * env, jobject) {
+    return env->NewStringUTF(g_power_mode.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL

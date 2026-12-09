@@ -10,8 +10,12 @@ object NativeBridge {
         contextSize: Int,
         modelId: String,
         port: Int,
-        nativeLibDir: String
+        nativeLibDir: String,
+        powerMode: String
     ): Boolean
+
+    /** HTP power mode actually applied to the running server ("balanced"/"burst"). */
+    external fun currentPowerMode(): String
 
     external fun stopServer()
     external fun isRunning(): Boolean

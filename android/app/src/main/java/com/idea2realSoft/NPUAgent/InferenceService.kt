@@ -38,6 +38,7 @@ class InferenceService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     @Volatile private var currentGeneration = ""
+    @Volatile private var currentPowerMode = "burst"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val model = intent?.getStringExtra(EXTRA_MODEL).orEmpty()
@@ -67,7 +68,9 @@ class InferenceService : Service() {
         val mmproj = intent?.getStringExtra(EXTRA_MMPROJ).orEmpty()
         val modelId = intent?.getStringExtra(EXTRA_MODEL_ID).orEmpty()
         val context = intent?.getIntExtra(EXTRA_CONTEXT, 16_384) ?: 16_384
+        val powerMode = intent?.getStringExtra(EXTRA_POWER_MODE) ?: "burst"
         currentGeneration = generation
+        currentPowerMode = powerMode
         Thread({
             // Stop any old native server in this process before binding the new one; without this a
             // surviving thread can keep the port and cause "couldn't bind HTTP server socket".
@@ -76,7 +79,7 @@ class InferenceService : Service() {
             writeStatus(generation, "starting", 0)
             try {
                 val ok = NativeBridge.startServer(
-                    model, mmproj, context, modelId, port, applicationInfo.nativeLibraryDir
+                    model, mmproj, context, modelId, port, applicationInfo.nativeLibraryDir, powerMode
                 )
                 if (!ok) {
                     val detail = runCatching { NativeBridge.lastStartError() }.getOrNull().orEmpty()
@@ -153,7 +156,8 @@ class InferenceService : Service() {
     private fun writeStatus(generation: String, state: String, code: Int, error: String = "") {
         runCatching {
             File(filesDir, STATUS_FILE).writeText(
-                JSONObject().put("token", generation).put("state", state).put("code", code).put("error", error).toString()
+                JSONObject().put("token", generation).put("state", state).put("code", code)
+                    .put("error", error).put("power_mode", currentPowerMode).toString()
             )
         }
     }
@@ -172,5 +176,6 @@ class InferenceService : Service() {
         const val EXTRA_MMPROJ = "mmproj"
         const val EXTRA_MODEL_ID = "model_id"
         const val EXTRA_CONTEXT = "context"
+        const val EXTRA_POWER_MODE = "power_mode"
     }
 }

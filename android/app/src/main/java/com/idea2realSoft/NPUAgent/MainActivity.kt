@@ -256,6 +256,14 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun getApiToken(): String = apiToken
 
+                /** HTP power mode the running engine actually started with (from its status file). */
+                @JavascriptInterface
+                fun getNpuPowerMode(): String = runCatching {
+                    val f = java.io.File(filesDir, InferenceService.STATUS_FILE)
+                    if (!f.exists()) return@runCatching ""
+                    org.json.JSONObject(f.readText()).optString("power_mode", "")
+                }.getOrDefault("")
+
                 @JavascriptInterface
                 fun setFocusMode(collapsed: Boolean) {
                     runOnUiThread {

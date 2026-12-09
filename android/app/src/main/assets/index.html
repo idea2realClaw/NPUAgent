@@ -55,6 +55,9 @@
   #status.ok { color:var(--success); border-color:rgba(76,175,80,.45); background:rgba(76,175,80,.10); } #status.ok::before { background:var(--success); }
   #status.warn { color:var(--warning); border-color:rgba(255,152,0,.45); background:rgba(255,152,0,.10); } #status.warn::before { background:var(--warning); animation:pulse 1s infinite; }
   #status.bad { color:var(--error); border-color:rgba(244,67,54,.45); background:rgba(244,67,54,.10); } #status.bad::before { background:var(--error); }
+  #powerMode { display:inline-flex; align-items:center; margin-left:8px; padding:3px 8px; border-radius:999px; font-size:11px; font-weight:650; letter-spacing:.02em; border:1px solid var(--border); background:var(--bg-input); color:var(--text-muted); }
+  #powerMode.balanced { color:#2e9bd6; border-color:rgba(46,155,214,.45); background:rgba(46,155,214,.12); }
+  #powerMode.burst { color:#e0912f; border-color:rgba(224,145,47,.45); background:rgba(224,145,47,.12); }
   @keyframes pulse { 50% { opacity:.35; } }
   .thinking { display:inline-flex; align-items:baseline; color:var(--text-secondary); font-weight:600; }
   .thinking-dots { margin-left:2px; }
@@ -130,7 +133,7 @@
       <div class="sidebar-logo">⚡</div>
       <div>
         <div class="sidebar-title">LMTest <span id="appVersion" style="font-size:.6em;font-weight:400;opacity:.7"></span></div>
-        <div class="sidebar-subtitle"><span id="status" class="warn" title="LocalLLM 连接状态">检测中…</span></div>
+        <div class="sidebar-subtitle"><span id="status" class="warn" title="LocalLLM 连接状态">检测中…</span><span id="powerMode" title="HTP 功耗模式（需重载模型后生效）"></span></div>
       </div>
     </div>
     <div class="sidebar-content">
@@ -286,7 +289,19 @@ window.addEventListener('nlvisibility', onVisibilityChange);
 let stallTimer = null, stalled = false;
 let cachedIds = [];
 let online = false, modelReady = false, failCount = 0, firstProbeDone = false, modelChecked = false;
-function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; }
+let lastPowerMode = null;
+function refreshPowerMode() {
+  const el = $('powerMode'); if (!el || !nativeAndroid) return;
+  let mode = '';
+  try { mode = (window.LocalLLMNative.getNpuPowerMode() || '').trim().toLowerCase(); } catch (e) { /* ignore */ }
+  if (mode !== lastPowerMode) {
+    lastPowerMode = mode;
+    el.className = mode === 'balanced' || mode === 'burst' ? mode : '';
+    el.textContent = mode === 'balanced' ? '⚡ balanced' : mode === 'burst' ? '⚡ burst' : '';
+    el.title = mode ? 'HTP 功耗模式：' + mode + '（在加载/重载模型时生效）' : 'HTP 功耗模式';
+  }
+}
+function setStatus(cls, text) { const st = $('status'); st.className = cls; st.textContent = text; refreshPowerMode(); }
 function showBanner(html) { const b = $('banner'); b.innerHTML = html || ''; b.classList.toggle('show', !!html); }
 function updateSendEnabled() {
   const busy = controller !== null || recoveryInProgress;
@@ -364,6 +379,7 @@ function renderStatus(nModels) {
 }
 async function loadModels() {
   if (controller !== null) return;      // 正在生成: 服务忙, 不探测, 也不会误判
+  refreshPowerMode();
   let ok = false;
   try { ok = (await probe('/health', PROBE_TIMEOUT_MS)).ok; } catch { ok = false; }
   firstProbeDone = true;
