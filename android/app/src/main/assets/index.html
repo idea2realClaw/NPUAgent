@@ -67,7 +67,7 @@
   @keyframes thinking-dot { 0%,80%,100% { opacity:.25; transform:translateY(0); } 40% { opacity:1; transform:translateY(-3px); } }
   @media (prefers-reduced-motion: reduce) { .thinking-dots span { animation:none; opacity:1; } }
   .main-pane { position:relative; flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; background:radial-gradient(circle at top left, rgba(108,99,255,.10), transparent 32%), var(--bg-primary); }
-  .top-strip { min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
+  .top-strip { position:relative; min-height:54px; padding:8px 20px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px; background:var(--bg-secondary); }
   .top-title { min-width:0; font-size:15px; font-weight:700; color:var(--text-primary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   #newChat { flex-shrink:0; }
   #collapseToggle { flex-shrink:0; min-width:40px; min-height:40px; padding:0; font-size:18px; }
@@ -124,6 +124,51 @@
   #input { flex:1; resize:none; max-height:180px; min-height:44px; border-radius:14px; }
   .hint { color:var(--text-muted); font-size:11.5px; margin-top:6px; }
   @media (max-width:820px) { .app-layout{flex-direction:column;} .sidebar{width:100%; min-width:0; max-height:44vh; border-right:0; border-bottom:1px solid var(--border);} .msg-content{max-width:92%;} }
+  .gps-route-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; }
+  .gps-route-btn svg { width:20px; height:20px; display:block; }
+  .gps-route-btn.busy svg { opacity:.5; }
+  /* fixed + transform keeps the card truly centered in the viewport regardless of focus mode.
+     A translucent backdrop gives a modal feel and provides a tap-outside-to-close target. */
+  .gps-route-card { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60; width:min(340px, calc(100vw - 40px)); max-height:76vh; overflow:auto; padding:14px; border:1px solid var(--border-light); border-radius:var(--radius); background:var(--bg-input); box-shadow:0 18px 48px rgba(0,0,0,.5); }
+  .gps-route-backdrop { position:fixed; inset:0; z-index:55; background:rgba(0,0,0,.42); }
+  .gps-route-backdrop[hidden] { display:none; }
+  .gps-route-card[hidden] { display:none; }
+  .grc-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .grc-head .grc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .grc-map-btn { flex-shrink:0; width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--accent); cursor:pointer; }
+  .grc-map-btn svg { width:18px; height:18px; display:block; }
+  .grc-map-btn:disabled { opacity:.5; cursor:default; }
+  .grc-title { font-size:12px; font-weight:700; color:var(--text-secondary); }
+  .grc-badge { font-size:11px; font-weight:650; padding:2px 8px; border-radius:999px; white-space:nowrap; }
+  .grc-badge.closed { color:var(--success); border:1px solid rgba(76,175,80,.45); background:rgba(76,175,80,.12); }
+  .grc-badge.open { color:var(--warning); border:1px solid rgba(255,152,0,.45); background:rgba(255,152,0,.12); }
+  .grc-metrics { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  .grc-metric { background:var(--bg-tertiary); border-radius:var(--radius-sm); padding:7px 8px; }
+  .grc-metric .k { font-size:10.5px; color:var(--text-muted); }
+  .grc-metric .v { font-size:16px; font-weight:750; color:var(--text-primary); line-height:1.3; }
+  .grc-metric .v small { font-size:11px; font-weight:500; color:var(--text-secondary); }
+  .grc-sub { margin-top:8px; font-size:11px; color:var(--text-muted); line-height:1.55; }
+  .grc-loops { margin-top:8px; display:flex; flex-direction:column; gap:4px; }
+  .grc-loop { display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11px; padding:5px 7px; border-radius:6px; background:var(--bg-tertiary); }
+  .grc-loop .dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .grc-loop .dot.on { background:var(--success); }
+  .grc-loop .dot.off { background:var(--text-muted); }
+  .grc-loop .name { color:var(--text-secondary); }
+  .grc-loop .len { color:var(--text-primary); font-weight:650; font-variant-numeric:tabular-nums; }
+  .grc-err { color:#ff8a80; font-size:12px; }
+  /* Full-screen track image viewer, opened by the map icon in the card header. */
+  .track-viewer { position:fixed; inset:0; z-index:90; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:16px; background:rgba(0,0,0,.88); }
+  .track-viewer[hidden] { display:none; }
+  .track-viewer .tv-stage { position:relative; flex:1 1 auto; width:100%; min-height:0; display:flex; align-items:center; justify-content:center; overflow:hidden; touch-action:none; }
+  .track-viewer .tv-stage img { max-width:100%; max-height:100%; object-fit:contain; border-radius:10px; background:#fff; box-shadow:0 12px 40px rgba(0,0,0,.6); transform-origin:center center; will-change:transform; touch-action:none; -webkit-user-select:none; user-select:none; }
+  .track-viewer .tv-hint { position:absolute; top:8px; left:50%; transform:translateX(-50%); color:#cfe0ff; font-size:11px; background:rgba(0,0,0,.5); padding:3px 10px; border-radius:999px; pointer-events:none; white-space:nowrap; z-index:2; }
+  .track-viewer .tv-bar { display:flex; align-items:center; gap:8px; width:100%; max-width:min(880px, 100%); color:#e8e8e8; font-size:12px; }
+  .track-viewer .tv-bar span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .track-viewer .tv-close, .track-viewer .tv-toggle, .track-viewer .tv-reset { flex-shrink:0; white-space:nowrap; padding:6px 10px; border:1px solid rgba(255,255,255,.35); border-radius:8px; background:rgba(255,255,255,.08); color:#fff; cursor:pointer; font-size:12px; }
+  .track-viewer .tv-toggle { border-color:rgba(120,180,255,.55); background:rgba(70,130,220,.22); }
+  .track-viewer .tv-reset { border-color:rgba(255,200,120,.55); background:rgba(200,140,50,.22); }
+  .track-viewer .tv-err { color:#ff9a8a; font-size:13px; text-align:center; max-width:90%; }
+  .track-viewer .tv-loading { color:#cfe0ff; font-size:13px; text-align:center; }
 </style>
 </head>
 <body>
@@ -154,7 +199,19 @@
     <header class="top-strip">
       <div class="top-title" id="topTitle">新对话</div>
       <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+      <button id="gpsRouteBtn" class="gps-route-btn" type="button" aria-label="轨迹分析" title="分析工作目录最新的 GPX 轨迹，无需加载模型">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="4,18 10,12 15,15 20,6"></polyline>
+          <circle cx="4" cy="18" r="2" fill="currentColor" stroke="none"></circle>
+          <circle cx="10" cy="12" r="2" fill="currentColor" stroke="none"></circle>
+          <circle cx="15" cy="15" r="2" fill="currentColor" stroke="none"></circle>
+          <circle cx="20" cy="6" r="2" fill="currentColor" stroke="none"></circle>
+        </svg>
+      </button>
       <button id="collapseToggle" type="button" aria-label="收起 LMTest 和设置" aria-expanded="true" title="收起 LMTest 和设置">⌃</button>
+      <div id="gpsRouteBackdrop" class="gps-route-backdrop" hidden></div>
+      <div id="gpsRouteCard" class="gps-route-card" hidden></div>
+      <div id="trackViewer" class="track-viewer" hidden></div>
     </header>
     <div id="banner"></div>
     <main id="main"><div class="wrap" id="chat"><div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div></div></main>
@@ -254,6 +311,238 @@ $('gpsTrack').addEventListener('change', async () => {
     alert('GPS 跟踪设置失败：' + (e && e.message ? e.message : e));
   }
 });
+
+// 轨迹分析：headless 打 /gpsroute，不经过 LLM、不加载模型。渲染距离/圈数/闭合情况为可读卡片。
+const LOOP_COLORS = ['#4caf50','#6c63ff','#ff9800','#00bcd4','#e91e63','#8bc34a'];
+const fmtDist = m => (m >= 1000 ? (m/1000).toFixed(2)+' km' : Math.round(m)+' m');
+const fmtArea = a => (a >= 1e6 ? (a/1e6).toFixed(2)+' km²' : Math.round(a)+' m²');
+function renderGpsRoute(r) {
+  const card = $('gpsRouteCard');
+  card.hidden = false;
+  if (!r || !r.ok) {
+    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span></div>' +
+      '<div class="grc-err">' + esc(r && r.error ? r.error : '分析失败') + '</div>';
+    return;
+  }
+  const loops = r.loops || [];
+  const badge = r.closed
+    ? '<span class="grc-badge closed">✓ 闭合 ' + r.loop_count + ' 圈</span>'
+    : '<span class="grc-badge open">○ 未闭合</span>';
+  const heading = Number(r.winding_turns) >= 0 ? '逆时针 ↺' : '顺时针 ↻';
+  let loopsHtml = '';
+  if (loops.length) {
+    loopsHtml = '<div class="grc-loops">' + loops.map((lp, i) => {
+      const c = LOOP_COLORS[i % LOOP_COLORS.length];
+      const name = '第 ' + (lp.seq != null ? lp.seq : (i+1)) + ' 段' + (lp.closed ? ' · 闭合' : ' · 未闭合');
+      const len = '周长 ' + fmtDist(lp.perimeter_m) + ' · ' + fmtArea(lp.area_m2);
+      return '<div class="grc-loop"><span class="dot ' + (lp.closed ? 'on' : 'off') + '" style="background:' + (lp.closed ? c : 'var(--text-muted)') + '"></span>' +
+        '<span class="name">' + esc(name) + '</span><span class="len">' + esc(len) + '</span></div>';
+    }).join('') + '</div>';
+  }
+  const mapBtn = '<button class="grc-map-btn" type="button" title="查看轨迹图" aria-label="查看轨迹图">' +
+    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+    '<polygon points="3,6 9,3.5 15,6.5 21,4 21,18 15,20.5 9,17.5 3,20 3,6"></polygon>' +
+    '<line x1="9" y1="3.5" x2="9" y2="17.5"></line><line x1="15" y1="6.5" x2="15" y2="20.5"></line>' +
+    '</svg></button>';
+  card.innerHTML =
+    '<div class="grc-head"><span class="grc-title">📍 ' + esc(r.path || '最新轨迹') + '</span>' + mapBtn + badge + '</div>' +
+    '<div class="grc-metrics">' +
+      '<div class="grc-metric"><div class="k">总路程</div><div class="v">' + fmtDist(r.total_distance_m) + '</div></div>' +
+      '<div class="grc-metric"><div class="k">闭合圈数</div><div class="v">' + r.loop_count + ' <small>圈</small></div></div>' +
+      '<div class="grc-metric"><div class="k">累计转角</div><div class="v">' + Number(r.winding_turns).toFixed(2) + ' <small>圈 ' + heading + '</small></div></div>' +
+      '<div class="grc-metric"><div class="k">清洗点数</div><div class="v">' + r.clean_points + ' <small>/ ' + r.raw_points + '</small></div></div>' +
+    '</div>' +
+    '<div class="grc-sub">自动速度门 ' + r.auto_speed_limit_mps + ' m/s（' + esc(r.speed_reason || '') + '）</div>' +
+    loopsHtml;
+}
+function showGpsCard() {
+  $('gpsRouteCard').hidden = false;
+  $('gpsRouteBackdrop').hidden = false;
+}
+function hideGpsCard() {
+  $('gpsRouteCard').hidden = true;
+  $('gpsRouteBackdrop').hidden = true;
+  hideTrackViewer();
+}
+// Pinch-to-zoom / pan for the track image. Zero dependencies, Pointer Events only.
+// Attaches to the freshly-created <img>; state lives on the element via a small closure.
+function attachTrackZoom(img) {
+  let scale = 1, tx = 0, ty = 0;
+  const pointers = new Map();
+  let pinchDist = 0, pinchScale = 1, pinchMid = null;
+  const MIN = 1, MAX = 8;
+  const apply = () => { img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')'; };
+  const clampPan = () => {
+    // Keep at least ~20% of the image overlapping the stage so it can't be lost off-screen.
+    const stage = img.parentElement;
+    const w = img.clientWidth * scale, h = img.clientHeight * scale;
+    const sw = stage.clientWidth, sh = stage.clientHeight;
+    const maxX = Math.max(0, (w - sw) / 2) + sw * 0.2;
+    const maxY = Math.max(0, (h - sh) / 2) + sh * 0.2;
+    tx = Math.max(-maxX, Math.min(maxX, tx));
+    ty = Math.max(-maxY, Math.min(maxY, ty));
+  };
+  const twoPointers = () => {
+    const p = [...pointers.values()];
+    return p.length >= 2 ? [p[0], p[1]] : null;
+  };
+  img.addEventListener('pointerdown', (e) => {
+    try { img.setPointerCapture(e.pointerId); } catch (_) {}  // WebView may reject capture; pointer tracking still works.
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pair = twoPointers();
+    if (!pair) img._lastPan = { x: e.clientX, y: e.clientY };  // single-finger pan start
+    if (pair) {
+      pinchDist = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
+      pinchScale = scale;
+      pinchMid = { x: (pair[0].x + pair[1].x) / 2, y: (pair[0].y + pair[1].y) / 2 };
+    }
+    e.preventDefault();
+  });
+  img.addEventListener('pointermove', (e) => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pair = twoPointers();
+    if (pair) {
+      // Pinch: scale by finger-distance ratio, keep the midpoint anchored.
+      const d = Math.hypot(pair[0].x - pair[1].x, pair[0].y - pair[1].y);
+      const mid = { x: (pair[0].x + pair[1].x) / 2, y: (pair[0].y + pair[1].y) / 2 };
+      if (pinchDist > 0) {
+        const next = Math.max(MIN, Math.min(MAX, pinchScale * d / pinchDist));
+        // Keep the content under the finger midpoint fixed. With transform-origin:center,
+        // a content offset u maps to screen (center + t + s*u); cx below is s*u.
+        // Requiring the same screen point after scaling gives t' = t + cx*(1 - s'/s).
+        const r = img.getBoundingClientRect();
+        const cx = mid.x - (r.left + r.width / 2);
+        const cy = mid.y - (r.top + r.height / 2);
+        const ratio = next / scale;
+        tx += cx * (1 - ratio);
+        ty += cy * (1 - ratio);
+        scale = next;
+      }
+      pinchMid = mid;
+    } else if (pointers.size === 1) {
+      // Single-finger pan.
+      const prev = img._lastPan || { x: e.clientX, y: e.clientY };
+      tx += e.clientX - prev.x;
+      ty += e.clientY - prev.y;
+      img._lastPan = { x: e.clientX, y: e.clientY };
+    }
+    clampPan();
+    apply();
+    e.preventDefault();
+  });
+  const end = (e) => {
+    pointers.delete(e.pointerId);
+    img._lastPan = null;
+    try { img.releasePointerCapture(e.pointerId); } catch (_) {}
+    if (pointers.size < 2) { pinchDist = 0; pinchMid = null; }
+  };
+  img.addEventListener('pointerup', end);
+  img.addEventListener('pointercancel', end);
+  // Double-tap / double-click to toggle 1x <-> 3x, centered on the tap.
+  img.addEventListener('dblclick', (e) => {
+    const next = scale > 1.2 ? MIN : 3;
+    const r = img.getBoundingClientRect();
+    const cx = e.clientX - (r.left + r.width / 2);
+    const cy = e.clientY - (r.top + r.height / 2);
+    const ratio = next / scale;
+    tx += cx * (1 - ratio);
+    ty += cy * (1 - ratio);
+    scale = next;
+    if (scale === MIN) { tx = 0; ty = 0; }
+    clampPan(); apply();
+    e.preventDefault();
+  });
+  // Attached controller exposes reset(); called when the viewer re-renders.
+  img._zoomReset = () => { scale = MIN; tx = 0; ty = 0; apply(); };
+  img._zoomGet = () => scale;
+  apply();
+}
+let trackViewerMode = 'basemap'; // 'basemap' | 'plain'
+function renderTrackViewer() {
+  const v = $('trackViewer');
+  const withBase = trackViewerMode === 'basemap';
+  // Base image is generated on demand; bust cache so a freshly regenerated image shows.
+  const src = (withBase ? '/gpsroute-map-image' : '/gpsroute-image') + '?t=' + Date.now();
+  const label = withBase
+    ? '轨迹底图 · 省/市/河 · 离线'
+    : '纯轨迹图 · track_clean.png';
+  const toggleLabel = withBase ? '看纯轨迹' : '看底图';
+  v.innerHTML = '<div class="tv-loading">正在生成' + (withBase ? '带底图轨迹' : '轨迹图') + '…</div>' +
+    '<div class="tv-stage"><div class="tv-hint">双指缩放 · 拖动查看 · 双击放大</div>' +
+    '<img alt="轨迹图" src="' + src + '"></div>' +
+    '<div class="tv-bar"><span>' + label + '</span>' +
+    '<button class="tv-reset" type="button">复位</button>' +
+    '<button class="tv-toggle" type="button">' + toggleLabel + '</button>' +
+    '<button class="tv-close" type="button">关闭</button></div>';
+  v.hidden = false;
+  const img = v.querySelector('img');
+  const loading = v.querySelector('.tv-loading');
+  attachTrackZoom(img);
+  img.onload = () => { if (loading) loading.remove(); };
+  img.onerror = () => {
+    img.remove();
+    if (loading) loading.remove();
+    if (withBase) {
+      // Basemap not available (e.g. old workspace bridge) -> fall back to plain track.
+      trackViewerMode = 'plain';
+      renderTrackViewer();
+    } else {
+      v.insertAdjacentHTML('afterbegin',
+        '<div class="tv-err">轨迹图不可用：请先点轨迹分析按钮生成，或检查工作目录授权。</div>');
+    }
+  };
+}
+function showTrackViewer() {
+  trackViewerMode = 'basemap';
+  renderTrackViewer();
+}
+function hideTrackViewer() {
+  const v = $('trackViewer');
+  if (!v.hidden) { v.hidden = true; v.innerHTML = ''; }
+}
+$('gpsRouteBtn').addEventListener('click', async () => {
+  const btn = $('gpsRouteBtn'), card = $('gpsRouteCard');
+  if (!card.hidden && !btn.disabled) { hideGpsCard(); return; } // 再点收起浮层
+  btn.disabled = true; btn.classList.add('busy');
+  showGpsCard();
+  card.innerHTML = '<div class="grc-sub">正在读取最新 GPX 轨迹…</div>';
+  try {
+    const resp = await fetch('/gpsroute', { cache:'no-store' });
+    let data;
+    try { data = await resp.json(); }
+    catch (_) { throw new Error('HTTP ' + resp.status + '：返回不是 JSON'); }
+    renderGpsRoute(data);
+  } catch (e) {
+    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span></div>' +
+      '<div class="grc-err">调用失败：' + esc(e && e.message ? e.message : e) + '</div>';
+  } finally {
+    btn.disabled = false; btn.classList.remove('busy');
+  }
+});
+// 地图图标：弹出轨迹图（委托，因卡片内容动态重建）
+$('gpsRouteCard').addEventListener('click', (e) => {
+  if (e.target.closest('.grc-map-btn')) { e.stopPropagation(); showTrackViewer(); }
+});
+// 关闭：关闭按钮 / 图片浮层空白处 / 背景遮罩
+$('trackViewer').addEventListener('click', (e) => {
+  if (e.target.closest('.tv-toggle')) {
+    e.stopPropagation();
+    trackViewerMode = trackViewerMode === 'basemap' ? 'plain' : 'basemap';
+    renderTrackViewer();
+    return;
+  }
+  if (e.target.closest('.tv-reset')) {
+    e.stopPropagation();
+    const img = $('trackViewer').querySelector('img');
+    if (img && img._zoomReset) img._zoomReset();
+    return;
+  }
+  // The image is now pannable/zoomable, so clicking it must NOT close the viewer.
+  // Close only via the button, the dark backdrop, or empty stage area.
+  if (e.target.closest('.tv-close') || e.target.id === 'trackViewer' || e.target.classList.contains('tv-stage')) hideTrackViewer();
+});
+$('gpsRouteBackdrop').addEventListener('click', () => hideGpsCard());
 
 $('endpoint').readOnly = true;
 const base = () => 'http://127.0.0.1:18181';
@@ -733,6 +1022,7 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'history_search', description:'检索用户导入的《二十四史》SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。仅用于古代中国历史问题或明确要求《二十四史》原文；近现代人物优先 biography_search。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词；可用空格分隔多个词，如 "赤壁 周瑜 黄盖 火攻"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'biography_search', description:'检索用户导入的本地人物传记 SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。用于近现代人物问题。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'人物姓名及相关关键词。'}, k:{type:'number', description:'返回段数 1-10，默认 5。'}, book:{type:'string', description:'可选，限定传记书名。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'person_graph', description:'自底向上构建人物关系图谱：给定核心人物姓名，从本地传记正文用称呼锚点（取名X/X夫人/二姐X等）自动枚举可能相关的人名候选，每个候选附锚点证据句与篇章，并标注是否在核心人物附近出现。候选只是线索，必须用 biography_search 逐个把候选名放进 query 坐实与核心人物的关系后才入图。用于“列出某人的所有亲属/关系网/关系图谱”类问题。', parameters:{type:'object', required:['center'], properties:{center:{type:'string', description:'核心人物姓名，如“竺可桢”。'}, k:{type:'number', description:'每类候选最多显示几条 3-20，默认 8。'}, corpus:{type:'string', description:'可选，biography（默认）或 history。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'create_skill', description:'创建或更新 Android 端用户自定义 Skill。写入 App 私有 files/skills 目录，重启后仍在；后续对话按 match/tags 触发词自动注入。用户要求创建/新建/自定义/编写技能或 Skill 时必须调用本工具，不要只把 Markdown 写在回答里。', parameters:{type:'object', required:['name','description','body'], properties:{name:{type:'string', description:'小写英文/数字/-/_，1-64 字符，以字母或数字开头。'}, description:{type:'string', description:'一句话说明何时使用、依赖什么工具、产出什么。'}, body:{type:'string', description:'Skill 的 Markdown 正文：触发条件→工具/接口→步骤→验证→回答格式。'}, tags:{type:'string', description:'可选，逗号分隔标签。'}, match:{type:'string', description:'可选但建议，竖线分隔的触发词，如 天气|forecast。'}, overwrite:{type:'boolean', description:'同名用户技能已存在时，设为 true 才覆盖。'}}, additionalProperties:false}, strict:false}}
 ];
 const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);

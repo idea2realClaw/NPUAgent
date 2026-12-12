@@ -417,5 +417,280 @@ def gps_route_report(path=None, max_speed=None):
     return report
 
 
+def gps_route_points(path=None, max_speed=None):
+    """供 /gpsroute-points 使用：返回清洗后的 GPS 点（WGS-84 原始坐标，不加偏）。
+
+    与 gps_route_report 共用 parse_gpx / auto_speed_limit / clean 同一套逻辑，
+    但不调用 plot_track，避免每次取点都重跑 matplotlib。前端拿到点后可直接在
+    CGCS2000/WGS84 底图（如天地图）上画折线；换成 GCJ-02 底图需自行纠偏。
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用；请在 run_python 工具里调用"}
+    if not path:
+        path = globals().get("GPX_PATH") or latest_gpx()
+    if not path:
+        return {"ok": False, "error": "GPSTrack/ 下没有 .gpx 文件"}
+    text = ws.read(path, max_chars=2000000)
+    raw = parse_gpx(text)
+    if not raw:
+        return {"ok": False, "error": "未解析到 trkpt：%s" % path}
+    if max_speed is None:
+        max_speed, speed_reason = auto_speed_limit(raw)
+    else:
+        speed_reason = "手动指定"
+    pts, dropped = clean(raw, max_speed)
+    if len(pts) < 2:
+        return {"ok": False, "error": "清洗后点数不足", "dropped": dropped}
+    return {
+        "ok": True,
+        "path": path,
+        "auto_speed_limit_mps": round(max_speed, 2),
+        "speed_reason": speed_reason,
+        "raw_points": len(raw),
+        "clean_points": len(pts),
+        "points": [{"lat": round(p["lat"], 6), "lon": round(p["lon"], 6)} for p in pts],
+    }
+
+
+def _basemap_geojson(varname):
+    """Kotlin 把精简后的 GeoJSON base64 注入到指定全局变量，按需解码。"""
+    b64 = globals().get(varname)
+    if not b64:
+        return None
+    try:
+        import base64
+        return json.loads(base64.b64decode(b64).decode("utf-8"))
+    except Exception:
+        return None
+
+
+def _geom_bbox(geom):
+    """返回几何的 (minlon,minlat,maxlon,maxlat)。"""
+    xs, ys = [], []
+
+    def walk(c):
+        if c and isinstance(c[0], (int, float)):
+            xs.append(c[0]); ys.append(c[1])
+        else:
+            for x in c:
+                walk(x)
+    walk(geom["coordinates"])
+    if not xs:
+        return None
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _draw_geom(ax, geom, color, lw, alpha=1.0, **kw):
+    """把一个 GeoJSON 几何的所有 ring/line 画到 ax。kw 透传给 ax.plot（如 ls/zorder）。"""
+    t = geom["type"]
+    c = geom["coordinates"]
+    style = dict(color=color, lw=lw, alpha=alpha, zorder=1)
+    style.update(kw)
+    if t == "Polygon":
+        polys = [c]
+    elif t == "MultiPolygon":
+        polys = c
+    else:
+        polys = None
+    if polys is not None:
+        for poly in polys:
+            for ring in poly:
+                if len(ring) >= 2:
+                    ax.plot([p[0] for p in ring], [p[1] for p in ring], **style)
+        return
+    lines = [c] if t == "LineString" else c if t == "MultiLineString" else []
+    for ln in lines:
+        if len(ln) >= 2:
+            ax.plot([p[0] for p in ln], [p[1] for p in ln], **style)
+
+
+_LABEL_JUNK = {"境界线", "九段线", "南海诸岛", "省界"}
+
+def _label_positions(gj, bx0, by0, bx1, by1, label_key="name", limit=14):
+    """挑出与视野相交的要素，用「要素 bbox 与视野的交集中心」当标注点。
+    （不能用整要素中心：广州中心在从化，轨迹在珠三角，整中心在视野外会被漏标。）
+    按交集中心到视野中心距离排序取前 limit 个，避免满屏文字。
+    """
+    cx, cy = (bx0 + bx1) / 2.0, (by0 + by1) / 2.0
+    pos = []
+    seen = set()
+    for ft in gj.get("features", []):
+        nm = ft.get("properties", {}).get(label_key, "") or ""
+        nm = str(nm).strip()
+        if not nm or nm in seen or nm in _LABEL_JUNK:
+            continue
+        bb = _geom_bbox(ft["geometry"])
+        if not bb:
+            continue
+        gx0, gy0, gx1, gy1 = bb
+        if gx1 < bx0 or gx0 > bx1 or gy1 < by0 or gy0 > by1:
+            continue
+        # 交集中心：保证标注点必落在视野内、且尽量贴近该市/河在视野里的那部分
+        ix0, iy0 = max(gx0, bx0), max(gy0, by0)
+        ix1, iy1 = min(gx1, bx1), min(gy1, by1)
+        mx, my = (ix0 + ix1) / 2.0, (iy0 + iy1) / 2.0
+        seen.add(nm)
+        pos.append(((mx - cx) ** 2 + (my - cy) ** 2, nm, mx, my))
+    pos.sort(key=lambda t: t[0])
+    return [(p[1], p[2], p[3]) for p in pos[:limit]]
+
+
+def _fill_land(ax, gj, bx0, by0, bx1, by1, color="#f5f2e9"):
+    """给与视野相交的陆地（市/省多边形）填极浅暖色，海域留背景蓝，海陆一眼可分。"""
+    if not gj:
+        return
+    for ft in gj.get("features", []):
+        nm = ft.get("properties", {}).get("name", "") or ""
+        if nm in _LABEL_JUNK:
+            continue
+        bb = _geom_bbox(ft["geometry"])
+        if not bb:
+            continue
+        gx0, gy0, gx1, gy1 = bb
+        if gx1 < bx0 or gx0 > bx1 or gy1 < by0 or gy0 > by1:
+            continue
+        g = ft["geometry"]
+        polys = ([g["coordinates"]] if g["type"] == "Polygon"
+                 else g["coordinates"] if g["type"] == "MultiPolygon" else [])
+        for poly in polys:
+            ring = poly[0] if poly else []
+            if len(ring) >= 3:
+                ax.fill([p[0] for p in ring], [p[1] for p in ring],
+                        color=color, zorder=0, linewidth=0)
+
+
+def gps_route_map(path=None, max_speed=None):
+    """带行政底图的轨迹图：省界 + 地级市界 + 一级河流 + 九段线 + 地名 + 清洗轨迹。
+    坐标同为 CGCS2000/WGS84，轨迹与各图层可直接叠加，无需纠偏。零 Key 离线。
+    输出写到工作目录 Python/GPSRoute/track_map.png，返回报告 dict。
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用"}
+    if not path:
+        path = globals().get("GPX_PATH") or latest_gpx()
+    if not path:
+        return {"ok": False, "error": "GPSTrack/ 下没有 .gpx 文件"}
+    text = ws.read(path, max_chars=2000000)
+    raw = parse_gpx(text)
+    if not raw:
+        return {"ok": False, "error": "未解析到 trkpt：%s" % path}
+    if max_speed is None:
+        max_speed, _ = auto_speed_limit(raw)
+    pts, _ = clean(raw, max_speed)
+    if len(pts) < 2:
+        return {"ok": False, "error": "清洗后点数不足"}
+
+    lons = [p["lon"] for p in pts]
+    lats = [p["lat"] for p in pts]
+    minx, maxx, minl, maxh = min(lons), max(lons), min(lats), max(lats)
+    spanx = max(maxx - minx, 0.02)
+    spany = max(maxh - minl, 0.02)
+    # 视野稍放宽一点，能看到轨迹周边的地级市与河流
+    pad = 0.45
+    bx0, bx1 = minx - spanx * pad, maxx + spanx * pad
+    by0, by1 = minl - spany * pad, maxh + spany * pad
+
+    prov = _basemap_geojson("CHINA_GEOJSON_B64")
+    city = _basemap_geojson("CHINA_CITY_GEOJSON_B64")
+    river = _basemap_geojson("CHINA_RIVER_GEOJSON_B64")
+
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots(figsize=(9, 8))
+    # 背景浅蓝代表海；陆地填浅暖色，珠江口/海域一眼可辨
+    ax.set_facecolor("#dcecf5")
+    fig.patch.set_facecolor("white")
+    if city:
+        _fill_land(ax, city, bx0, by0, bx1, by1)
+    elif prov:
+        _fill_land(ax, prov, bx0, by0, bx1, by1)
+
+    def draw_layer(gj, color, lw, alpha, dash=None, boundary_kw=None, name_filter=None):
+        if not gj:
+            return 0
+        n = 0
+        for ft in gj.get("features", []):
+            nm = ft.get("properties", {}).get("name", "") or ""
+            if name_filter and not name_filter(nm):
+                continue
+            bb = _geom_bbox(ft["geometry"])
+            if not bb:
+                continue
+            gx0, gy0, gx1, gy1 = bb
+            if gx1 < bx0 or gx0 > bx1 or gy1 < by0 or gy0 > by1:
+                continue
+            kw = dict(color=color, lw=lw, alpha=alpha, zorder=1)
+            if dash:
+                kw["ls"] = dash
+            if boundary_kw and boundary_kw(nm):
+                kw["color"] = "#404040"
+                kw["lw"] = lw + 0.3
+                kw["alpha"] = 0.9
+            _draw_geom(ax, ft["geometry"], **kw)
+            n += 1
+        return n
+
+    # 1) 省界（浅灰）
+    n_prov = draw_layer(prov, "#b0b0b0", 0.8, 0.8,
+                        boundary_kw=lambda nm: nm == "境界线")
+    # 2) 地级市界（更浅、更细，虚线，压在省界下层视觉不抢）
+    n_city = draw_layer(city, "#9aa7b0", 0.55, 0.7, dash=":")
+    # 3) 一级河流（深蓝加粗，压轨迹下层；要能在暖色陆地和蓝色海域上都看清）
+    n_river = draw_layer(river, "#1b5e8c", 1.8, 0.9)
+
+    # 4) 轨迹
+    ax.plot(lons, lats, "-", color="#c0392b", lw=2.4, zorder=5, label="清洗后轨迹")
+    ax.scatter([lons[0]], [lats[0]], c="tab:green", s=75, zorder=6, label="起点")
+    ax.scatter([lons[-1]], [lats[-1]], c="tab:blue", s=75, zorder=6, label="终点")
+
+    # 5) 地名标注：地级市名（灰蓝）+ 河名（蓝），只标视野中心附近的，防满屏
+    if city:
+        for nm, mx, my in _label_positions(city, bx0, by0, bx1, by1, "name", limit=14):
+            ax.text(mx, my, nm, fontsize=8.5, color="#2c4657", zorder=7,
+                    ha="center", va="center", fontweight="bold",
+                    bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="#9aa7b0", lw=0.4, alpha=0.85))
+    if river:
+        for nm, mx, my in _label_positions(river, bx0, by0, bx1, by1, "name", limit=8):
+            ax.text(mx, my, nm, fontsize=7.5, color="#1f5f9e", zorder=7,
+                    ha="center", va="center",
+                    bbox=dict(boxstyle="round,pad=0.12", fc="#eaf3fb", ec="none", alpha=0.8))
+
+    ax.set_xlim(bx0, bx1)
+    ax.set_ylim(by0, by1)
+    ax.set_aspect("equal", adjustable="box")
+    try:
+        ax.ticklabel_format(style="plain", useOffset=False)
+    except Exception:
+        pass
+    ax.set_xlabel("经度")
+    ax.set_ylabel("纬度")
+    fname = path.split("/")[-1] if path else "最新轨迹"
+    ax.set_title("GPS 轨迹底图 · %s" % fname, fontsize=11)
+    ax.legend(loc="best", fontsize=8)
+    # 审图号声明（合规要求：标注底图来源与审图号）
+    fig.text(0.01, 0.01,
+             "底图：省界 GS(2024)0650 · 市界/河流(开源WGS84) · 蓝底=海域 · 仅供可视化",
+             fontsize=7.2, color="#555555")
+    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    rel = "Python/GPSRoute/track_map.png"
+    import io as _io
+    buf = _io.BytesIO()
+    fig.savefig(buf, format="png", dpi=110)
+    plt.close(fig)
+    try:
+        w = _ws()
+        if w is not None and hasattr(w, "write_bytes"):
+            w.write_bytes(rel, buf.getvalue())
+    except Exception:
+        pass
+    return {"ok": True, "path": path, "prov_drawn": n_prov, "city_drawn": n_city,
+            "river_drawn": n_river, "clean_points": len(pts),
+            "image": rel, "image_bytes": len(buf.getvalue())}
+
+
 if __name__ == "__main__":
     gps_route_report()

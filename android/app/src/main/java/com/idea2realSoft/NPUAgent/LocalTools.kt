@@ -123,6 +123,7 @@ internal class LocalTools(
             "calculator" -> Expression(args.optString("expression")).evaluate()
             "history_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "history")
             "biography_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "biography")
+            "person_graph" -> rag.graphResult(args.optString("center"), args.optInt("k", 8), args.optString("corpus", "biography"))
             "create_skill" -> skills.create(
                 name = args.optString("name"),
                 description = args.optString("description"),
@@ -221,6 +222,70 @@ internal class LocalTools(
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
         return line.removePrefix("__NL_GPSROUTE_JSON__")
+    }
+
+    /**
+     * Cleaned GPS points for the /gpsroute-points HTTP endpoint — no LLM, no plotting.
+     * Uses the same bundled script and SAF bridge as gpsRoute(), but calls
+     * gps_route_points() so the map overlay can draw the track without regenerating
+     * the matplotlib PNG. Coordinates stay WGS-84 (no GCJ-02 offset).
+     */
+    fun gpsRoutePoints(path: String): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute_points__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("r = g['gps_route_points']($pathExpr)\n")
+            append("print('__NL_GPSROUTE_POINTS_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_POINTS_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
+        return line.removePrefix("__NL_GPSROUTE_POINTS_JSON__")
+    }
+
+    /**
+     * Offline basemap track image for /gpsroute-map-image — no map key, no network.
+     * Injects both the bundled gps_route.py and the simplified Tianditu GS(2024)0650
+     * province GeoJSON (base64, since JSON string literals via JSONObject.quote would
+     * break Python escapes), then calls gps_route_map() to draw province outlines plus
+     * the cleaned GPS track. Coordinates stay WGS-84/CGCS2000 (no offset needed).
+     */
+    fun gpsRouteMap(path: String): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        fun readAsset(name: String) = appContext.assets.open("python/$name")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val geo = readAsset("china_province_lite.json")
+        val cityGeo = readAsset("china_city_lite.json")
+        val riverGeo = readAsset("china_river_lite.json")
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val geoB64 = b64(geo)
+        val cityB64 = b64(cityGeo)
+        val riverB64 = b64(riverGeo)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("CHINA_GEOJSON_B64 = '$geoB64'\n")
+            append("CHINA_CITY_GEOJSON_B64 = '$cityB64'\n")
+            append("CHINA_RIVER_GEOJSON_B64 = '$riverB64'\n")
+            append("g = {'__name__':'__gpsroute_map__', 'workspace':workspace, 'CHINA_GEOJSON_B64':CHINA_GEOJSON_B64, 'CHINA_CITY_GEOJSON_B64':CHINA_CITY_GEOJSON_B64, 'CHINA_RIVER_GEOJSON_B64':CHINA_RIVER_GEOJSON_B64}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("r = g['gps_route_map']($pathExpr)\n")
+            append("print('__NL_GPSROUTE_MAP_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(90, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_MAP_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
+        return line.removePrefix("__NL_GPSROUTE_MAP_JSON__")
     }
 
     // ---------- Location & public media ----------
