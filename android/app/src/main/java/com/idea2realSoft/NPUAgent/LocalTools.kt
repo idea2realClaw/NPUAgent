@@ -69,6 +69,13 @@ internal class LocalTools(
 
     fun openWorkspaceDocument(document: DocumentFile): java.io.InputStream? = workspace.openDocument(document)
 
+    /** Fast metadata read (no Python interpreter, no GPX re-parse) for cached sidecar files. */
+    fun readWorkspaceText(path: String, maxChars: Int = 8000): String = workspace.openText(path, maxChars)
+
+    /** One-shot directory listing for cache heuristics; returns path -> lastModified. */
+    fun listWorkspace(path: String): List<Pair<String, Long>> =
+        workspace.files(path).map { it.first to it.second.lastModified() }.toList()
+
     private fun memoryRelative(path: String): String? {
         val clean = path.replace('\\', '/').trim().removePrefix("./")
         return when {
@@ -215,7 +222,7 @@ internal class LocalTools(
             append("g = {'__name__':'__gpsroute__', 'workspace':workspace}\n")
             append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
             append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
-            append("r = g['gps_route_report']($pathExpr)\n")
+            append("r = g['gps_route_report']($pathExpr, None, False)\n")  // analysis card needs numbers only, skip matplotlib
             append("print('__NL_GPSROUTE_JSON__' + json.dumps(r, ensure_ascii=False))\n")
         }
         val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
@@ -286,6 +293,83 @@ internal class LocalTools(
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_MAP_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
         return line.removePrefix("__NL_GPSROUTE_MAP_JSON__")
+    }
+
+    /**
+     * HD basemap track image: injects gps_route.py + the decrypted Tianditu Tk (base64) and calls
+     * gps_route_hd_image() to mosaic vec_w/cva_w tiles over the track bbox with the cleaned track.
+     * The plaintext key is passed only in-process to Python and is never logged or persisted here.
+     */
+    fun gpsRouteHdImage(path: String, apiKey: String, zoom: Int, bbox: String = "", offlineOnly: Boolean = false): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val keyB64 = b64(apiKey)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        // bbox is "west,south,east,north" (numbers only, server-validated) -> a Python list literal.
+        val bboxExpr = if (bbox.isBlank()) "None"
+            else "[" + bbox.split(",").joinToString(",") { it.trim().toDoubleOrNull()?.toString() ?: "0.0" } + "]"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute_hd__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("_key = base64.b64decode('$keyB64').decode('utf-8')\n")
+            val offlineLiteral = if (offlineOnly) "True" else "False"  // Python bool literals, not Kotlin true/false
+            append("r = g['gps_route_hd_image']($pathExpr, _key, $zoom, $bboxExpr, None, $offlineLiteral)\n")
+            append("print('__NL_GPSROUTE_HD_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(300, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_HD_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(4000)).toString()
+        return line.removePrefix("__NL_GPSROUTE_HD_JSON__")
+    }
+
+    /** Whether a whole-track z13 HD composite is already cached (for use as the base map). No key needed. */
+    fun gpsRouteHdBase(path: String): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute_hdbase__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("r = g['gps_route_hd_base']($pathExpr)\n")
+            append("print('__NL_GPSROUTE_HDBASE_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(90, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_HDBASE_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
+        return line.removePrefix("__NL_GPSROUTE_HDBASE_JSON__")
+    }
+
+    /** One-time bulk download: whole-track z8-z15 + z16 tiles near the track polyline. */
+    fun gpsRouteHdFull(path: String, apiKey: String, zmax: Int = 16): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val keyB64 = b64(apiKey)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute_hdfull__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("_key = base64.b64decode('$keyB64').decode('utf-8')\n")
+            append("r = g['gps_route_hd_full']($pathExpr, _key, $zmax)\n")
+            append("print('__NL_GPSROUTE_HDFULL_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+        }
+        // Bulk download can take several minutes; generous timeout. It must not hold
+        // pythonLock or the viewer's GPX/map calls would block until the download ends.
+        val raw = runPythonNoLock(1800, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_HDFULL_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(4000)).toString()
+        return line.removePrefix("__NL_GPSROUTE_HDFULL_JSON__")
     }
 
     // ---------- Location & public media ----------
@@ -562,16 +646,23 @@ internal class LocalTools(
      * on timeout we return an error and discard this executor (a fresh one is created
      * next call) to avoid reusing a potentially stuck thread.
      */
-    private fun runPythonWithTimeout(timeoutSeconds: Int, module: String, function: String, vararg arguments: Any): String {
+    private fun runPythonImpl(
+        timeoutSeconds: Int, module: String, function: String,
+        useLock: Boolean, arguments: Array<out Any>
+    ): String {
         val executor = Executors.newSingleThreadExecutor()
-        // Serialize the actual Python call: concurrent callers queue on pythonLock so the
-        // create-figure -> export -> close("all") sequence cannot interleave across calls.
         val future = executor.submit(Callable {
-            synchronized(pythonLock) { python.getModule(module).callAttr(function, *arguments).toString() }
+            if (useLock) {
+                // Serialize plotting calls: create-figure -> export -> close("all") must be atomic.
+                synchronized(pythonLock) { python.getModule(module).callAttr(function, *arguments).toString() }
+            } else {
+                // Tile-only bulk work never touches matplotlib; must not block the viewer's
+                // quick Python calls for the duration of a multi-minute download.
+                python.getModule(module).callAttr(function, *arguments).toString()
+            }
         })
         return try {
-            val result = future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS)
-            result
+            future.get(timeoutSeconds.toLong(), TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
             future.cancel(true)
             "[tool_error] Python call timed out after ${timeoutSeconds}s (mail server may be unreachable)"
@@ -581,6 +672,13 @@ internal class LocalTools(
             executor.shutdownNow()
         }
     }
+
+    private fun runPythonWithTimeout(timeoutSeconds: Int, module: String, function: String, vararg arguments: Any): String =
+        runPythonImpl(timeoutSeconds, module, function, true, arguments)
+
+    /** For long tile-download jobs that don't use matplotlib; skips the figure lock. */
+    private fun runPythonNoLock(timeoutSeconds: Int, module: String, function: String, vararg arguments: Any): String =
+        runPythonImpl(timeoutSeconds, module, function, false, arguments)
 
     private fun glob(pattern: String, cwd: String): String {
         require(pattern.isNotBlank()) { "pattern is required" }

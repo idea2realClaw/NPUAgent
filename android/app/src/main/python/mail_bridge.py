@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -44,6 +45,47 @@ class _Capture:
 
     def getvalue(self):
         return self._buf.getvalue()
+
+
+# GPSRoute HD tile downloads run on a separate Python thread (LocalTools.runPythonNoLock)
+# while the viewer may still call /gpsroute. The old "swap sys.stdout per call" pattern
+# raced between threads and could leave stdout pointing at a stale capture, silently
+# dropping the __NL_GPSROUTE_JSON__ marker -> "调用失败 / 轨迹图不可用" on reopen.
+# A single dispatcher installed once routes each thread's print() to its own capture.
+_capture_local = threading.local()
+_orig_stdout, _orig_stderr = sys.stdout, sys.stderr
+
+
+class _ThreadOutput:
+    def __init__(self, stderr=False):
+        self._stderr = stderr
+
+    def write(self, s):
+        cap = getattr(_capture_local, "err" if self._stderr else "out", None)
+        if cap is not None:
+            cap.write(s)
+        else:
+            (self._stderr and _orig_stderr or _orig_stdout).write(s)
+
+    def flush(self):
+        pass
+
+    def reconfigure(self, *args, **kwargs):
+        pass
+
+    def isatty(self):
+        return False
+
+
+_thread_out, _thread_err = _ThreadOutput(False), _ThreadOutput(True)
+
+
+def _install_thread_output():
+    """Reinstall the shared dispatcher if another tool replaced sys.stdout."""
+    if sys.stdout is not _thread_out:
+        sys.stdout = _thread_out
+    if sys.stderr is not _thread_err:
+        sys.stderr = _thread_err
 
 
 def probe() -> str:
@@ -115,13 +157,14 @@ def run(provider: str, argv: list, home: str, email: str = "", secret: str = "")
     else:
         raise ValueError("unknown provider: " + provider)
 
+    # Thread-local capture (see run_code) so concurrent GPS/tool calls cannot race.
+    _install_thread_output()
     old_argv = sys.argv
-    old_out, old_err = sys.stdout, sys.stderr
     out, err = _Capture(), _Capture()
+    _capture_local.out, _capture_local.err = out, err
     code = 0
     try:
         sys.argv = [module_name] + [str(a) for a in argv]
-        sys.stdout, sys.stderr = out, err
         module = __import__(module_name)
         try:
             module.main()
@@ -132,7 +175,7 @@ def run(provider: str, argv: list, home: str, email: str = "", secret: str = "")
         code = 1
     finally:
         sys.argv = old_argv
-        sys.stdout, sys.stderr = old_out, old_err
+        _capture_local.out, _capture_local.err = None, None
 
     text = out.getvalue()
     error = err.getvalue()
@@ -152,11 +195,13 @@ def run_code(code: str, home: str, bridge=None) -> str:
     read/write/glob/list/exists over the working directory (.gpx/.md/.txt included).
     """
     _ensure_home(home)
-    old_out, old_err = sys.stdout, sys.stderr
     out, err = _Capture(), _Capture()
     exit_code = 0
+    # Route this thread's prints to its own capture. Never swap the global streams:
+    # a concurrent bulk tile download would otherwise steal/restore them mid-call.
+    _install_thread_output()
+    _capture_local.out, _capture_local.err = out, err
     try:
-        sys.stdout, sys.stderr = out, err
         # Register the CJK font before any user code imports pyplot, so matplotlib
         # charts drawn via run_python also render Chinese labels correctly.
         try:
@@ -178,7 +223,7 @@ def run_code(code: str, home: str, bridge=None) -> str:
         err.write(traceback.format_exc())
         exit_code = 1
     finally:
-        sys.stdout, sys.stderr = old_out, old_err
+        _capture_local.out, _capture_local.err = None, None
     parts = ["exit=" + str(exit_code)]
     text = out.getvalue().rstrip()
     error = err.getvalue().rstrip()

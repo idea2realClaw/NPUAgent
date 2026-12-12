@@ -152,6 +152,9 @@ internal class WorkspaceFiles(private val context: Context, private val preferen
         }
     }
 
+    /** Public directory lookup for batched tile reads (files() needs a directory root). */
+    fun resolveDir(path: String): DocumentFile? = resolveAny(path)
+
     private fun resolveAny(path: String): DocumentFile? {
         val segments = safeSegments(path) ?: return null
         var current = root() ?: return null

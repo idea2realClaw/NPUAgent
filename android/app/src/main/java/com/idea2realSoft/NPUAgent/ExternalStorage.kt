@@ -41,6 +41,11 @@ internal object ExternalStorage {
         val tree = DocumentFile.fromTreeUri(context, treeUri(context) ?: return null) ?: return null
         ensureChild(tree, "GPSTrack")
         ensureChild(tree, "Memory")
+        // Thousands of cached map tiles are PNGs; without this the gallery/media scanner
+        // indexes them continuously and slows every SAF file operation.
+        if (tree.findFile(".nomedia") == null) {
+            tree.createFile("application/octet-stream", ".nomedia")
+        }
         return tree
     }
 

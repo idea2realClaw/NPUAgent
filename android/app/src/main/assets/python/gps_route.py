@@ -294,11 +294,19 @@ def _polygon_area_m2(pts):
 
 
 def latest_gpx():
-    """工作目录 GPSTrack/ 下文件名最大的 .gpx（命名含日期序号，字典序即时间序）。"""
+    """工作目录 GPSTrack/ 下文件名最大的 .gpx（命名含日期序号，字典序即时间序）。
+
+    只读 GPSTrack/ 这一层目录：workspace.files("") 会递归枚举整棵工作目录，
+    缓存了几千张瓦片后 SAF 逐项跨进程调用会让这里慢到十几秒。GPSTrack/ 下
+    只有 .gpx 文件，用 files("GPSTrack") 的非递归列举即可。
+    """
     ws = _ws()
     if ws is None:
         return ""
-    names = [p for p in ws.glob("GPSTrack/*.gpx") if p.endswith(".gpx")]
+    try:
+        names = [p for p in ws.list("GPSTrack") if p.endswith(".gpx")]
+    except Exception:
+        names = []
     return max(names) if names else ""
 
 
@@ -344,10 +352,11 @@ def plot_track(points, loops, path):
     return fig
 
 
-def gps_route_report(path=None, max_speed=None):
-    """完整分析：读 GPX → 自动速度门 → 清洗 → 总路程 → 闭环 → 绘图 → 报告 dict。
+def gps_route_report(path=None, max_speed=None, plot=True):
+    """完整分析：读 GPX → 自动速度门 → 清洗 → 总路程 → 闭环 → 报告 dict。
 
     总路程是主指标；只有检测到闭环时才估算每个闭环周长。
+    plot=False 时跳过 matplotlib 绘图（/gpsroute 分析按钮只要数字卡片）。
     """
     ws = _ws()
     if ws is None:
@@ -413,7 +422,8 @@ def gps_route_report(path=None, max_speed=None):
                 lp["end_time"].strftime("%H:%M:%S"), lp["points"]))
     else:
         print("闭环检测: 未检测到闭合圈（轨迹未闭合，只统计总路程）")
-    plot_track(pts, loops, path)
+    if plot:
+        plot_track(pts, loops, path)
     return report
 
 
@@ -685,11 +695,648 @@ def gps_route_map(path=None, max_speed=None):
         w = _ws()
         if w is not None and hasattr(w, "write_bytes"):
             w.write_bytes(rel, buf.getvalue())
+            # Sidecar lets the viewer stream this cached PNG without re-parsing the GPX
+            # and re-running matplotlib on every click.
+            w.write("Python/GPSRoute/track_map.meta.json", json.dumps(
+                {"ok": True, "path": path, "image": rel, "bounds": [bx0, by0, bx1, by1]},
+                ensure_ascii=False))
     except Exception:
         pass
     return {"ok": True, "path": path, "prov_drawn": n_prov, "city_drawn": n_city,
             "river_drawn": n_river, "clean_points": len(pts),
-            "image": rel, "image_bytes": len(buf.getvalue())}
+            "image": rel, "image_bytes": len(buf.getvalue()),
+            "bounds": [bx0, by0, bx1, by1]}
+
+
+# ---------------------------------------------------------------------------
+# Online HD basemap from Tianditu tiles (user-supplied key, decrypted in-app).
+# Tiles are cached under the working directory so repeated zoom-ins don't
+# re-download. Coordinates use Web Mercator (EPSG:3857) for both tiles and track.
+# ---------------------------------------------------------------------------
+
+_TILE_SIZE = 256
+_HD_TILE_LIMIT = 144  # max tiles per layer per render (keeps personal-key quota sane)
+_HD_MAX_Z = 16        # hard ceiling: z16 is the finest offline level we support
+_HD_CORRIDOR_M = 1000  # z16 offline cache: tiles within 1km of the cleaned track
+_FULL_MARKER = "Python/GPSRoute/hdtiles/z16_full.ready"       # legacy whole-bbox marker
+_FULL_NEAR_MARKER = "Python/GPSRoute/hdtiles/z16_near.ready"  # new near-track marker
+
+
+def _lonlat_to_tile(lon, lat, z):
+    """WGS84 lon/lat -> Web Mercator fractional tile x/y at zoom z."""
+    import math
+    n = float(2 ** z)
+    xt = (lon + 180.0) / 360.0 * n
+    lat_r = math.radians(max(-85.05112878, min(85.05112878, lat)))
+    yt = (1.0 - math.asinh(math.tan(lat_r)) / math.pi) / 2.0 * n
+    return xt, yt
+
+
+def _tile_to_lonlat(xt, yt, z):
+    """Web Mercator tile x/y (float) -> WGS84 lon/lat at zoom z."""
+    import math
+    n = float(2 ** z)
+    lon = xt / n * 360.0 - 180.0
+    lat = math.degrees(math.atan(math.sinh(math.pi * (1.0 - 2.0 * yt / n))))
+    return lon, lat
+
+
+def _to_rgba_u8(img):
+    """Normalize a matplotlib-decoded tile to uint8 RGBA.
+
+    Tianditu vec/cva tiles are paletted PNGs; cva carries a tRNS chunk, so matplotlib
+    yields float RGBA where *transparent* pixels have black RGB. Dropping alpha would
+    paint the whole label tile black. We keep alpha and composite onto the base canvas.
+    """
+    import numpy as np
+    if getattr(img, "ndim", 0) == 4:  # defensive: stacked frames
+        img = img[0]
+    arr = (np.clip(img, 0, 1) * 255).astype(np.uint8) if img.dtype.kind == "f" else img.astype(np.uint8)
+    if arr.ndim == 2:
+        arr = np.repeat(arr[:, :, None], 3, axis=2)
+    h, w = arr.shape[:2]
+    if arr.shape[2] == 3:
+        arr = np.concatenate([arr, np.full((h, w, 1), 255, dtype=np.uint8)], axis=2)
+    return arr[:, :, :4]
+
+
+def _hd_tile_rel(layer, z, x, y):
+    return "Python/GPSRoute/tiles/%s/%d/%d_%d.png" % (layer, z, x, y)
+
+
+def _hd_fetch_tile(layer, z, x, y, key):
+    """Network-only fetch of one Tianditu tile. Returns PNG bytes or b''. No cache I/O."""
+    import urllib.request
+    sub = (x + y) % 8
+    url = ("http://t%d.tianditu.gov.cn/%s_w/wmts?SERVICE=WMTS&REQUEST=GetTile"
+           "&VERSION=1.0.0&LAYER=%s&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles"
+           "&TILEMATRIX=%d&TILEROW=%d&TILECOL=%d&tk=%s") % (sub, layer, layer, z, y, x, key)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NPUAgent-GPSRoute"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = resp.read()
+        return data if data[:8] == b"\x89PNG\r\n\x1a\n" else b""
+    except Exception:
+        return b""
+
+
+def _hd_tile(layer, z, x, y, key, offline_only=False, have=None):
+    """Fetch one Tianditu tile (with on-disk cache). Returns bytes or b''.
+
+    offline_only=True never touches the network — used once the z16 full region cache
+    is complete, so zoom/pan inside it can never trigger another download.
+    `have` is the one-shot directory listing of cached tile filenames: when present,
+    a missing tile is rejected without a per-file SAF resolve (5 findFile calls).
+    """
+    ws = _ws()
+    if ws is None:
+        return b""
+    if have is not None and ("%d_%d.png" % (x, y)) not in have:
+        return b""
+    rel = _hd_tile_rel(layer, z, x, y)
+    try:
+        cached = ws.read_bytes(rel) if hasattr(ws, "read_bytes") else b""
+        if cached[:8] == b"\x89PNG\r\n\x1a\n":
+            return cached
+    except Exception:
+        pass
+    if offline_only:
+        return b""
+    data = _hd_fetch_tile(layer, z, x, y, key)
+    if data:
+        try:
+            ws.write_bytes(rel, data)
+        except Exception:
+            pass
+    return data
+
+
+def _hd_progress(ws, done, total, phase):
+    """Best-effort progress push; safe no-op on older workspace bridges."""
+    try:
+        ws.report_progress(done, total, phase)
+    except Exception:
+        pass
+
+
+def _hd_track_bbox(pts, pad=0.25):
+    """(west, south, east, north) of the cleaned track with fractional padding."""
+    lons = [p["lon"] for p in pts]
+    lats = [p["lat"] for p in pts]
+    minx, maxx, minl, maxh = min(lons), max(lons), min(lats), max(lats)
+    spanx = max(maxx - minx, 0.02)
+    spany = max(maxh - minl, 0.02)
+    return (minx - spanx * pad, minl - spany * pad,
+            maxx + spanx * pad, maxh + spany * pad)
+
+
+def _hd_grid(bbox, z):
+    """Tile range covering a (w,s,e,n) bbox at zoom z -> tx0,ty0,tx1,ty1."""
+    west, south, east, north = bbox
+    fx0, fy1 = _lonlat_to_tile(west, north, z)   # top-left
+    fx1, fy0 = _lonlat_to_tile(east, south, z)   # bottom-right
+    tx0, tx1 = min(int(fx0), int(fx1)), max(int(fx0), int(fx1))
+    ty0, ty1 = min(int(fy1), int(fy0)), max(int(fy1), int(fy0))
+    return tx0, ty0, tx1, ty1
+
+
+def _hd_cache_rel(z, tx0, ty0, nx, ny):
+    return "Python/GPSRoute/hdtiles/z%d_x%d_y%d_n%d_%d.png" % (z, tx0, ty0, nx, ny)
+
+
+def _hd_write_base_marker(ws, path, image, bounds, z, image_bytes):
+    """Cache z13 whole-track HD metadata so opening the viewer never needs Python."""
+    if int(z) != 13:
+        return
+    try:
+        ws.write("Python/GPSRoute/hdtiles/z13_base.json", json.dumps(
+            {"ok": True, "path": path or "", "image": image, "zoom": 13,
+             "bounds": bounds, "image_bytes": int(image_bytes)}, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def _hd_load_points(ws, path):
+    """Parse + clean the newest GPX; returns cleaned points or None."""
+    if not path:
+        path = globals().get("GPX_PATH") or latest_gpx()
+    if not path:
+        return None
+    try:
+        text = ws.read(path, max_chars=2000000)
+    except Exception:
+        return None
+    raw = parse_gpx(text)
+    if not raw:
+        return None
+    max_speed, _ = auto_speed_limit(raw)
+    pts, _ = clean(raw, max_speed)
+    return pts if len(pts) >= 2 else None
+
+
+def gps_route_hd_base(path=None):
+    """Check whether the whole-track z13 HD composite already exists in cache.
+
+    Lets the viewer use the z13 HD image directly as its base map (instead of the
+    coarse offline province-outline image) once it has been generated. No network,
+    no key required — just a cache lookup. Returns bounds for view anchoring.
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用"}
+    pts = _hd_load_points(ws, path)
+    if not pts:
+        return {"ok": True, "available": False}
+    bbox = _hd_track_bbox(pts)
+    tx0, ty0, tx1, ty1 = _hd_grid(bbox, 13)
+    nx, ny = tx1 - tx0 + 1, ty1 - ty0 + 1
+    rel = _hd_cache_rel(13, tx0, ty0, nx, ny)
+    try:
+        data = ws.read_bytes(rel) if hasattr(ws, "read_bytes") else b""
+    except Exception:
+        data = b""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        return {"ok": True, "available": False}
+    west, north = _tile_to_lonlat(tx0, ty0, 13)
+    east, south = _tile_to_lonlat(tx1 + 1, ty1 + 1, 13)
+    return {"ok": True, "available": True, "image": rel, "zoom": 13,
+            "bounds": [west, south, east, north], "image_bytes": len(data)}
+
+
+def _hd_point_seg_dist_m(px, py, ax, ay, bx, by):
+    """Shortest distance from a point to a segment, in local metres."""
+    import math
+    dx, dy = bx - ax, by - ay
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return math.hypot(px - ax, py - ay)
+    t = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)
+    t = max(0.0, min(1.0, t))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _hd_seg_rect_dist_m(ax, ay, bx, by, rect):
+    """Minimum distance between a segment and an axis-aligned rectangle (local metres).
+
+    rect is (x0, y0, x1, y1) with x0<=x1, y0<=y1. Uses Liang-Barsky for the
+    intersecting case; otherwise the closest feature is an endpoint or a corner.
+    """
+    import math
+    x0, y0, x1, y1 = rect
+    dx, dy = bx - ax, by - ay
+    p = (-dx, dx, -dy, dy)
+    q = (ax - x0, x1 - ax, ay - y0, y1 - ay)
+    u0, u1 = 0.0, 1.0
+    intersects = True
+    for pi, qi in zip(p, q):
+        if abs(pi) < 1e-12:
+            if qi < 0:
+                intersects = False
+                break
+            continue
+        t = qi / pi
+        if pi < 0:
+            if t > u1:
+                intersects = False
+                break
+            u0 = max(u0, t)
+        else:
+            if t < u0:
+                intersects = False
+                break
+            u1 = min(u1, t)
+    if intersects:
+        return 0.0
+
+    def point_rect(px, py):
+        ex = max(x0 - px, 0.0, px - x1)
+        ey = max(y0 - py, 0.0, py - y1)
+        return math.hypot(ex, ey)
+
+    best = min(point_rect(ax, ay), point_rect(bx, by))
+    for cx, cy in ((x0, y0), (x0, y1), (x1, y0), (x1, y1)):
+        best = min(best, _hd_point_seg_dist_m(cx, cy, ax, ay, bx, by))
+    return best
+
+
+def _hd_corridor_tiles(pts, z, buffer_m):
+    """z-level tile indices intersecting a buffer around the cleaned track polyline.
+
+    Equirectangular metres around the track's mean latitude are accurate enough for
+    a one-kilometre cache corridor and keep the arithmetic dependency-free.
+    """
+    import math
+    if not pts:
+        return set()
+    lon0 = float(pts[0]["lon"])
+    lat0 = sum(float(p["lat"]) for p in pts) / float(len(pts))
+    mlon = 111320.0 * math.cos(math.radians(lat0))
+    mlat = 110540.0
+    pad_lon = buffer_m / mlon
+    pad_lat = buffer_m / mlat
+    out = set()
+    for p1, p2 in zip(pts, pts[1:]):
+        lon_a, lat_a = float(p1["lon"]), float(p1["lat"])
+        lon_b, lat_b = float(p2["lon"]), float(p2["lat"])
+        fx0, fy1 = _lonlat_to_tile(max(lon_a, lon_b) + pad_lon, max(lat_a, lat_b) + pad_lat, z)
+        fx1, fy0 = _lonlat_to_tile(min(lon_a, lon_b) - pad_lon, min(lat_a, lat_b) - pad_lat, z)
+        tx0, tx1 = int(math.floor(min(fx0, fx1))), int(math.floor(max(fx0, fx1)))
+        ty0, ty1 = int(math.floor(min(fy0, fy1))), int(math.floor(max(fy0, fy1)))
+        ay = (lat_a - lat0) * mlat
+        by = (lat_b - lat0) * mlat
+        ax = (lon_a - lon0) * mlon
+        bx = (lon_b - lon0) * mlon
+        for tx in range(tx0, tx1 + 1):
+            for ty in range(ty0, ty1 + 1):
+                west, north = _tile_to_lonlat(tx, ty, z)
+                east, south = _tile_to_lonlat(tx + 1, ty + 1, z)
+                rect = ((west - lon0) * mlon, (south - lat0) * mlat,
+                        (east - lon0) * mlon, (north - lat0) * mlat)
+                if _hd_seg_rect_dist_m(ax, ay, bx, by, rect) <= buffer_m:
+                    out.add((tx, ty))
+    return out
+
+
+def gps_route_hd_full(path=None, api_key=None, zmax=16):
+    """One-time offline download of z16 tiles near the cleaned track.
+
+    The viewer only renders two HD stages: the z13 whole-track image (already cached
+    when the user first zooms in) and z16 for the current viewport. So the bulk step
+    only needs the z16 tiles within _HD_CORRIDOR_M of the track polyline — downloading
+    the whole z8-z16 pyramid was wasted quota and storage.
+
+    Already-cached tiles are skipped; revisits short-circuit on the ready marker.
+    Progress is pushed tile-by-tile.
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用"}
+    if not api_key:
+        return {"ok": False, "error": "天地图 Key 为空"}
+    import json as _json
+    # A completed legacy whole-bbox run is a superset of the near-track cache, so it
+    # also counts as ready — no need to download anything again after an app upgrade.
+    for marker in (_FULL_NEAR_MARKER, _FULL_MARKER):
+        try:
+            if ws.exists(marker):
+                meta = _json.loads(ws.read(marker, max_chars=2000))
+                if meta.get("ok"):
+                    meta["cached"] = True
+                    return meta
+        except Exception:
+            pass
+    pts = _hd_load_points(ws, path)
+    if not pts:
+        return {"ok": False, "error": "未解析到有效的清洗轨迹点"}
+    bbox = _hd_track_bbox(pts)
+    zmax = max(8, min(_HD_MAX_Z, int(zmax)))
+
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    z = max(8, min(_HD_MAX_Z, int(zmax)))
+    phase = "下载 z%d 轨迹附近离线瓦片（±%dm）" % (z, _HD_CORRIDOR_M)
+    near = _hd_corridor_tiles(pts, 16, _HD_CORRIDOR_M) if z == 16 else None
+    tx0, ty0, tx1, ty1 = _hd_grid(bbox, z)
+    if near is not None:
+        selected = sorted(t for t in near if tx0 <= t[0] <= tx1 and ty0 <= t[1] <= ty1)
+    else:
+        selected = [(tx, ty) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]
+
+    tasks = []          # (layer, z, x, y, rel)
+    cached_n = 0
+    # One directory listing per layer instead of thousands of per-file SAF exists() calls.
+    for layer in ("vec", "cva"):
+        d = "Python/GPSRoute/tiles/%s/%d" % (layer, z)
+        try:
+            names = ws.list(d) if hasattr(ws, "list") else []
+        except Exception:
+            names = []
+        have = set(n.rsplit("/", 1)[-1] for n in names if n.endswith(".png"))
+        for tx, ty in selected:
+            rel = _hd_tile_rel(layer, z, tx, ty)
+            if ("%d_%d.png" % (tx, ty)) in have:
+                cached_n += 1
+            else:
+                tasks.append((layer, z, tx, ty, rel))
+    total = len(tasks)
+    _hd_progress(ws, 0, total, phase)
+    done = [0]
+    saved = [0]
+    lock = threading.Lock()
+
+    def worker(task):
+        layer, z, x, y, rel = task
+        data = _hd_fetch_tile(layer, z, x, y, api_key)
+        with lock:
+            done[0] += 1
+            if data:
+                try:
+                    ws.write_bytes(rel, data)
+                    saved[0] += 1
+                except Exception:
+                    pass
+            if done[0] % 12 == 0 or done[0] == total:
+                _hd_progress(ws, done[0], total, phase)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, tasks))
+    _hd_progress(ws, total, total, "轨迹附近离线瓦片完成")
+
+    west, south, east, north = bbox
+    report = {"ok": True, "cached": False, "zoom": z, "mode": "near-track",
+              "corridor_m": _HD_CORRIDOR_M, "bounds": [west, south, east, north],
+              "tiles_total": total + cached_n, "tiles_downloaded": saved[0],
+              "tiles_already": cached_n,
+              "selected_tiles_per_layer": len(selected), "path": path or ""}
+    try:
+        ws.write(_FULL_NEAR_MARKER, _json.dumps(report, ensure_ascii=False))
+    except Exception:
+        pass
+    return report
+
+
+def _hd_figure(plt, cw, ch):
+    """Edge-to-edge figure: the PNG's pixels map exactly to the tile window, with no
+    title/legend/whitespace. The front-end shows zoom/badge text outside the image and
+    needs pixel<->geography to be exact when re-anchoring on a zoom-level change.
+    """
+    dpi = 100
+    fig = plt.figure(figsize=(cw / float(dpi), ch / float(dpi)), dpi=dpi)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, cw)
+    ax.set_ylim(ch, 0)
+    ax.set_xticks([])
+    ax.set_yticks([])
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    return fig, ax
+
+
+def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, offline_only=False):
+    """High-resolution track image mosaicked from Tianditu online tiles + cleaned track.
+
+    Tiles: vec_w (base) + cva_w (Chinese labels); both are CGCS2000/WGS84, Web Mercator.
+    The track (WGS84) is projected to the same Mercator pixel space so it aligns exactly.
+    api_key is the decrypted Tk supplied by Kotlin from private prefs — never persisted here.
+
+    bbox: optional [west, south, east, north] WGS84 window. When supplied (a zoomed-in
+    viewport), only that region's tiles are fetched, so higher zoom stays within quota.
+    view: optional [west, south, east, north, z] of the image currently on screen; used
+    together with bbox to return the exact geographic window the new PNG covers, so the
+    front-end can keep pan/zoom anchored across level changes.
+
+    Returns a report dict; PNG written to Python/GPSRoute/track_map_hd.png.
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用"}
+    if not api_key:
+        return {"ok": False, "error": "天地图 Key 为空"}
+    if not path:
+        path = globals().get("GPX_PATH") or latest_gpx()
+    if not path:
+        return {"ok": False, "error": "GPSTrack/ 下没有 .gpx 文件"}
+    text = ws.read(path, max_chars=2000000)
+    raw = parse_gpx(text)
+    if not raw:
+        return {"ok": False, "error": "未解析到 trkpt：%s" % path}
+    max_speed, _ = auto_speed_limit(raw)
+    pts, _ = clean(raw, max_speed)
+    if len(pts) < 2:
+        return {"ok": False, "error": "清洗后点数不足"}
+
+    lons = [p["lon"] for p in pts]
+    lats = [p["lat"] for p in pts]
+    minx, maxx, minl, maxh = min(lons), max(lons), min(lats), max(lats)
+    if bbox and len(bbox) == 4:
+        bx0, by0, bx1, by1 = [float(v) for v in bbox]
+    else:
+        spanx = max(maxx - minx, 0.02)
+        spany = max(maxh - minl, 0.02)
+        pad = 0.25
+        bx0, bx1 = minx - spanx * pad, maxx + spanx * pad
+        by0, by1 = minl - spany * pad, maxh + spany * pad
+
+    z = max(8, min(_HD_MAX_Z, int(zoom)))  # z16 is the hard ceiling
+    # Auto-reduce zoom until the tile grid fits the cap (protects personal-key quota).
+    for _ in range(12):
+        fx0, fy1 = _lonlat_to_tile(bx0, by1, z)  # top-left
+        fx1, fy0 = _lonlat_to_tile(bx1, by0, z)  # bottom-right
+        tx0, tx1 = min(int(fx0), int(fx1)), max(int(fx0), int(fx1))
+        ty0, ty1 = min(int(fy1), int(fy0)), max(int(fy1), int(fy0))
+        nx, ny = tx1 - tx0 + 1, ty1 - ty0 + 1
+        if nx * ny <= _HD_TILE_LIMIT:
+            break
+        z -= 1
+        if z < 8:
+            return {"ok": False, "error": "视野过大，无法在限额内生成高清图"}
+    z = max(8, z)
+    fx0, fy1 = _lonlat_to_tile(bx0, by1, z)
+    fx1, fy0 = _lonlat_to_tile(bx1, by0, z)
+    tx0, tx1 = min(int(fx0), int(fx1)), max(int(fx0), int(fx1))
+    ty0, ty1 = min(int(fy1), int(fy0)), max(int(fy1), int(fy0))
+    nx, ny = tx1 - tx0 + 1, ty1 - ty0 + 1
+    total_tiles = nx * ny * 2  # vec base + cva labels
+
+    # Progressive offline cache: a rendered region is keyed by (z, tile window). Once built,
+    # revisiting the same nearby area returns instantly — no tiles re-downloaded, no re-render.
+    # The tile files themselves are also cached in Python/GPSRoute/tiles/, so neighbouring
+    # windows reuse whatever was already fetched.
+    cache_rel = "Python/GPSRoute/hdtiles/z%d_x%d_y%d_n%d_%d.png" % (z, tx0, ty0, nx, ny)
+    west, north = _tile_to_lonlat(tx0, ty0, z)
+    east, south = _tile_to_lonlat(tx1 + 1, ty1 + 1, z)
+    bounds = [west, south, east, north]
+    cached = b""
+    try:
+        cached = ws.read_bytes(cache_rel) if hasattr(ws, "read_bytes") else b""
+    except Exception:
+        cached = b""
+    if cached[:8] == b"\x89PNG\r\n\x1a\n":
+        _hd_write_base_marker(ws, path, cache_rel, bounds, z, len(cached))
+        return {"ok": True, "cached": True, "path": path, "zoom": z,
+                "tiles_x": nx, "tiles_y": ny, "bounds": bounds,
+                "image": cache_rel, "image_bytes": len(cached)}
+
+    # Coverage match: a previously rendered window at this zoom that fully contains the
+    # requested tile window can be reused verbatim. Panning within an already-viewed area
+    # then returns instantly instead of re-mosaicking 24s; the front-end re-anchors using
+    # the larger image's real bounds (X-HD-Bounds), so this is transparent to the viewer.
+    try:
+        import re as _re
+        pix0, piy0 = tx0, ty0
+        best = None  # (rel, x0, y0, nx0, ny0, data)
+        for _p in (ws.list("Python/GPSRoute/hdtiles") if hasattr(ws, "list") else []):
+            _m = _re.match(
+                r"z(\d+)_x(\d+)_y(\d+)_n(\d+)_(\d+)\.png$", _p.rsplit("/", 1)[-1])
+            if not _m or int(_m.group(1)) != z:
+                continue
+            _x, _y, _nx, _ny = (int(_m.group(i)) for i in (2, 3, 4, 5))
+            if not (_x <= pix0 and _y <= piy0 and
+                    _x + _nx >= pix0 + nx and _y + _ny >= piy0 + ny):
+                continue
+            # Prefer the smallest covering image (closest fit, least upscale).
+            _area = _nx * _ny
+            if best is not None and best[5] <= _area:
+                continue
+            _data = ws.read_bytes(_p)
+            if _data[:8] == b"\x89PNG\r\n\x1a\n":
+                best = (_p, _x, _y, _nx, _ny, _area, _data)
+        if best is not None:
+            _rel, _x, _y, _nx, _ny, _, _data = best
+            _w, _n = _tile_to_lonlat(_x, _y, z)
+            _e, _s = _tile_to_lonlat(_x + _nx, _y + _ny, z)
+            _bounds = [_w, _s, _e, _n]
+            return {"ok": True, "cached": True, "path": path, "zoom": z,
+                    "tiles_x": _nx, "tiles_y": _ny, "bounds": _bounds,
+                    "image": _rel, "image_bytes": len(_data)}
+    except Exception:
+        pass
+
+    tile_done = [0]
+    # First HD render after app start imports Pillow and parses the GPX before any
+    # tile I/O, so the bar legitimately sits at 0 for a moment. Say so explicitly.
+    _hd_progress(ws, 0, total_tiles, "初始化高清渲染（首次稍慢）")
+
+    # Pure Pillow mosaic: no matplotlib figure/axes, no float32 numpy per tile.
+    # This removed several seconds from a z16 viewport render on the phone.
+    from PIL import Image, ImageDraw
+    import io as _io
+    from concurrent.futures import ThreadPoolExecutor
+
+    coords = [(tx, ty) for tx in range(tx0, tx1 + 1) for ty in range(ty0, ty1 + 1)]
+    names = ["%d_%d.png" % coord for coord in coords]
+
+    cw, ch = nx * _TILE_SIZE, ny * _TILE_SIZE
+    # Same light paper background as the offline basemap (no black holes if a tile fails).
+    canvas = Image.new("RGBA", (cw, ch), (248, 248, 248, 255))
+
+    def mosaic(layer):
+        got = 0
+        if offline_only:
+            phase = "从离线缓存读取底图瓦片" if layer == "vec" else "从离线缓存读取注记瓦片"
+        else:
+            phase = "下载底图瓦片" if layer == "vec" else "下载注记瓦片"
+
+        # One SAF directory listing returns every tile as base64. The old path did
+        # resolveFile() (5 findFile calls) per tile: ~200ms x 270 = almost a minute.
+        batch = None
+        try:
+            if hasattr(ws, "read_tile_batch"):
+                batch = ws.read_tile_batch(
+                    "Python/GPSRoute/tiles/%s/%d" % (layer, z), names)
+        except Exception:
+            batch = None
+
+        tiles = {}
+        if batch is not None:
+            have = set(batch.keys())
+            for coord, name in zip(coords, names):
+                data = batch.get(name, b"")
+                if not data and not offline_only:
+                    data = _hd_tile(layer, z, coord[0], coord[1], api_key,
+                                    offline_only=False, have=have)
+                tiles[coord] = data
+                tile_done[0] += 1
+                _hd_progress(ws, tile_done[0], total_tiles, phase)
+        else:
+            # Fallback for an older bridge without the batch method.
+            def load(coord):
+                tx, ty = coord
+                return coord, _hd_tile(layer, z, tx, ty, api_key,
+                                       offline_only=offline_only)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                for coord, data in pool.map(load, coords):
+                    tiles[coord] = data
+                    tile_done[0] += 1
+                    _hd_progress(ws, tile_done[0], total_tiles, phase)
+        for tx, ty in coords:
+            data = tiles.get((tx, ty))
+            if not data:
+                continue
+            try:
+                tile = Image.open(_io.BytesIO(data)).convert("RGBA")
+            except Exception:
+                continue
+            px, py = (tx - tx0) * _TILE_SIZE, (ty - ty0) * _TILE_SIZE
+            # Alpha mask keeps transparent cva pixels from painting black over vec.
+            canvas.paste(tile, (px, py), tile)
+            got += 1
+        return got
+
+    n_base = mosaic("vec")
+    n_label = mosaic("cva")
+    _hd_progress(ws, total_tiles, total_tiles, "合成轨迹图像")
+    if n_base == 0:
+        return {"ok": False, "error": "天地图瓦片下载失败（Key 无效或网络不可用）",
+                "tiles_base": 0, "zoom": z}
+
+    # Project track points into the same Mercator pixel space and draw directly on
+    # the mosaic — no axes, no figure, no autoscale surprises.
+    px, py = [], []
+    for lon, lat in zip(lons, lats):
+        fx, fy = _lonlat_to_tile(lon, lat, z)
+        px.append(fx * _TILE_SIZE - tx0 * _TILE_SIZE)
+        py.append(fy * _TILE_SIZE - ty0 * _TILE_SIZE)
+    draw = ImageDraw.Draw(canvas)
+    if len(px) >= 2:
+        draw.line(list(zip(px, py)), fill=(214, 39, 40, 255), width=3, joint="curve")
+    for idx, color in ((0, (46, 139, 87, 255)), (-1, (30, 90, 210, 255))):
+        cx, cy = px[idx], py[idx]
+        draw.ellipse((cx - 7, cy - 7, cx + 7, cy + 7),
+                     fill=color, outline=(255, 255, 255, 255), width=2)
+    buf = _io.BytesIO()
+    canvas.convert("RGB").save(buf, format="PNG")
+    try:
+        ws.write_bytes(cache_rel, buf.getvalue())
+        _hd_write_base_marker(ws, path, cache_rel, bounds, z, len(buf.getvalue()))
+    except Exception:
+        pass
+    return {"ok": True, "cached": False, "path": path, "zoom": z,
+            "tiles_x": nx, "tiles_y": ny,
+            "tiles_base": n_base, "tiles_label": n_label, "clean_points": len(pts),
+            "image": cache_rel, "image_bytes": len(buf.getvalue()),
+            "bounds": bounds}
 
 
 if __name__ == "__main__":

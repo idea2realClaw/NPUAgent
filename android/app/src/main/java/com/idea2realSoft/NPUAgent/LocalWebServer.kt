@@ -15,6 +15,12 @@ internal class LocalWebServer(
     private val skillStore = SkillStore(appContext)
     private val memoryStore = MemoryStore(appContext)
     private val tools = LocalTools(appContext, preferences, skillStore, memoryStore)
+    @Volatile private var fullDownloadRunning = false
+
+    companion object {
+        // Private, app-scoped storage of the decrypted Tianditu API key (never leaves the app).
+        private const val PREF_TIANDITU_KEY = "tianditu_api_key"
+    }
 
     override fun serve(session: IHTTPSession): Response {
         return try {
@@ -74,6 +80,17 @@ internal class LocalWebServer(
                 // track), rendered on demand. No token (an <img> cannot send headers), no key,
                 // loopback only. Regenerates the PNG then streams it.
                 path == "/gpsroute-map-image" && session.method == Method.GET -> gpsRouteMapImage(session)
+                // Tianditu HD basemap: key unlock (decrypt with user passphrase, store in private prefs)
+                // and status probe. Both under /api/ so they require the local token.
+                path == "/api/tianditu/status" && session.method == Method.GET -> tiandituStatus()
+                path == "/api/tianditu/unlock" && session.method == Method.POST -> tiandituUnlock(session)
+                // High-resolution track image backed by Tianditu online tiles (uses the unlocked key).
+                path == "/gpsroute-hd-image" && session.method == Method.GET -> gpsRouteHdImage(session)
+                // Live tile-download progress for the HD render, polled by the viewer. No token needed.
+                path == "/gpsroute-hd-progress" && session.method == Method.GET -> json(HdProgress.json())
+                // One-time near-track z16 offline cache (z8-z15 whole track); status probe.
+                path == "/gpsroute-hd-full" && session.method == Method.GET -> gpsRouteHdFull(session)
+                path == "/gpsroute-hd-full-status" && session.method == Method.GET -> gpsRouteHdFullStatus()
                 else -> text("Not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
             }
         } catch (e: Exception) {
@@ -230,6 +247,64 @@ internal class LocalWebServer(
         }
     }
 
+    private fun streamMapPng(rel: String, source: String, bounds: String): Response? {
+        val doc = tools.resolveWorkspaceFile(rel) ?: return null
+        val input = tools.openWorkspaceDocument(doc) ?: return null
+        return newChunkedResponse(Response.Status.OK, "image/png", input).apply {
+            addHeader("Cache-Control", "no-store")
+            addHeader("Content-Disposition", "inline")
+            addHeader("X-Map-Source", source)
+            if (bounds.isNotEmpty()) addHeader("X-Map-Bounds", bounds)
+        }
+    }
+
+    /**
+     * Zero-Python lookup of an already-rendered z13 whole-track HD composite.
+     * Prefers the sidecar written by gps_route_hd_image(); for older caches it falls
+     * back to the newest z13_* tile window filename and derives its geographic bounds.
+     */
+    private fun fastHdBase(path: String): Pair<String, String>? {
+        try {
+            val markerRel = "Python/GPSRoute/hdtiles/z13_base.json"
+            if (tools.resolveWorkspaceFile(markerRel) != null) {
+                val o = JSONObject(tools.readWorkspaceText(markerRel, 4000))
+                val image = o.optString("image", "")
+                val markerPath = o.optString("path", "")
+                if (o.optBoolean("ok", false) && image.startsWith("Python/GPSRoute/hdtiles/z") &&
+                    image.endsWith(".png") &&
+                    (path.isBlank() || markerPath.isBlank() || markerPath == path)) {
+                    val ba = o.optJSONArray("bounds")
+                    val bounds = if (ba != null && ba.length() == 4)
+                        (0 until 4).joinToString(",") { ba.getDouble(it).toString() } else ""
+                    return image to bounds
+                }
+            }
+        } catch (_: Exception) { }
+        try {
+            val best = tools.listWorkspace("Python/GPSRoute/hdtiles")
+                .filter { (rel, _) ->
+                    val name = rel.substringAfterLast('/')
+                    name.startsWith("z13_") && name.endsWith(".png")
+                }
+                .maxByOrNull { it.second } ?: return null
+            val name = best.first.substringAfterLast('/')
+            val m = Regex("z(\\d+)_x(\\d+)_y(\\d+)_n(\\d+)_(\\d+)\\.png").find(name) ?: return null
+            val z = m.groupValues[1].toInt()
+            val tx0 = m.groupValues[2].toInt()
+            val ty0 = m.groupValues[3].toInt()
+            val nx = m.groupValues[4].toInt()
+            val ny = m.groupValues[5].toInt()
+            val n = Math.pow(2.0, z.toDouble())
+            val west = tx0 / n * 360.0 - 180.0
+            val east = (tx0 + nx) / n * 360.0 - 180.0
+            val north = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * ty0 / n))))
+            val south = Math.toDegrees(Math.atan(Math.sinh(Math.PI * (1.0 - 2.0 * (ty0 + ny) / n))))
+            val bounds = listOf(west, south, east, north).joinToString(",")
+            return best.first to bounds
+        } catch (_: Exception) { }
+        return null
+    }
+
     /**
      * GET /gpsroute-map-image[?path=GPSTrack/xxx.gpx] — render (on demand) and stream the
      * offline-basemap track image (Python/GPSRoute/track_map.png). Uses bundled Tianditu
@@ -247,23 +322,45 @@ internal class LocalWebServer(
                     Response.Status.BAD_REQUEST)
             }
         }
-        // Render first so the PNG reflects the latest cleaned track.
-        val gen = tools.gpsRouteMap(requested)
+        // Fast path 1: z13 whole-track HD composite (marker written by gps_route_hd_image,
+        // or inferred from an existing z13_* cache filename). No Python call, no GPX parse.
+        fastHdBase(requested)?.let { (rel, bounds) ->
+            streamMapPng(rel, "hd13", bounds)?.let { return it }
+        }
+
+        // Fast path 2: already-rendered offline basemap. Stream the PNG directly; read
+        // only the tiny sidecar for bounds. Never re-run matplotlib on every click.
+        val mapRel = "Python/GPSRoute/track_map.png"
+        val metaRel = "Python/GPSRoute/track_map.meta.json"
+        var mapBounds = ""
         try {
-            val status = JSONObject(gen).optBoolean("ok", false)
-            if (!status) {
-                android.util.Log.w("LocalLLM-Web", "gpsRouteMap failed: ${gen.take(300)}")
+            val meta = JSONObject(tools.readWorkspaceText(metaRel, 4000))
+            val metaPath = meta.optString("path", "")
+            if (requested.isBlank() || metaPath.isBlank() || metaPath == requested) {
+                val ba = meta.optJSONArray("bounds")
+                if (ba != null && ba.length() == 4) {
+                    mapBounds = (0 until 4).joinToString(",") { ba.getDouble(it).toString() }
+                }
             }
         } catch (_: Exception) { }
-        val rel = "Python/GPSRoute/track_map.png"
-        val doc = tools.resolveWorkspaceFile(rel)
-            ?: return text("Basemap image not found (map render failed)", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
-        val input = tools.openWorkspaceDocument(doc)
-            ?: return text("Cannot read basemap image", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
-        return newChunkedResponse(Response.Status.OK, "image/png", input).apply {
-            addHeader("Cache-Control", "no-store")
-            addHeader("Content-Disposition", "inline")
+        if (tools.resolveWorkspaceFile(mapRel) != null) {
+            streamMapPng(mapRel, "offline", mapBounds)?.let { return it }
         }
+
+        // Slow path: first run only — generate the offline basemap with Python, then stream it.
+        val gen = tools.gpsRouteMap(requested)
+        try {
+            val obj = JSONObject(gen)
+            if (!obj.optBoolean("ok", false)) {
+                android.util.Log.w("LocalLLM-Web", "gpsRouteMap failed: ${gen.take(300)}")
+            }
+            val ba = obj.optJSONArray("bounds")
+            if (ba != null && ba.length() == 4) {
+                mapBounds = (0 until 4).joinToString(",") { ba.getDouble(it).toString() }
+            }
+        } catch (_: Exception) { }
+        return streamMapPng(mapRel, "offline", mapBounds)
+            ?: text("Basemap image not found (map render failed)", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
     }
 
     /** Stream the headless GPSRoute track image (Python/GPSRoute/track_clean.png) to an <img>. */
@@ -277,6 +374,202 @@ internal class LocalWebServer(
             addHeader("Cache-Control", "no-store")
             addHeader("Content-Disposition", "inline")
         }
+    }
+
+    // ---- Tianditu online HD basemap: encrypted key unlock + high-res track image -------------
+    // The bundled cipher text is a CryptoJS/OpenSSL "Salted__" AES passphrase ciphertext. The
+    // user supplies the passphrase once in the UI; CryptoBridge (byte-compatible with the
+    // desktop shared-secret-crypto skill) decrypts it. Only the *plaintext* key is kept, in
+    // this app's private SharedPreferences — never returned to the page, never logged.
+
+    private fun tiandituApiKey(): String =
+        preferences.getString(PREF_TIANDITU_KEY, "")?.trim().orEmpty()
+
+    /**
+     * Auto-unlock: the shared 163-mail passphrase was already used offline to decrypt the
+     * bundled cipher, leaving only the Tianditu-specific key in a local (gitignored) asset.
+     * The shared passphrase itself is NEVER bundled on the device. On first use we copy that
+     * key into private prefs; it is never logged or returned to the page.
+     */
+    private fun ensureTiandituKey(): String {
+        val saved = tiandituApiKey()
+        if (saved.isNotEmpty()) return saved
+        val plain = try {
+            appContext.assets.open("config/tianditu_key.txt")
+                .bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+        } catch (e: Exception) { "" }
+        if (plain.length < 16 || plain.any { it.isWhitespace() }) return ""
+        preferences.edit().putString(PREF_TIANDITU_KEY, plain).apply()
+        return plain
+    }
+
+    private fun tiandituStatus(): Response {
+        ensureTiandituKey()
+        return json(JSONObject()
+            .put("ok", true)
+            .put("configured", tiandituApiKey().isNotEmpty()))
+    }
+
+    private fun tiandituUnlock(session: IHTTPSession): Response {
+        val body = JSONObject(readBody(session))
+        val passphrase = body.optString("passphrase", "")
+        if (passphrase.isEmpty()) {
+            return json(JSONObject().put("ok", false).put("error", "passphrase 不能为空"), Response.Status.BAD_REQUEST)
+        }
+        val cipher = try {
+            appContext.assets.open("config/tianditu_cipher.txt")
+                .bufferedReader(Charsets.UTF_8).use { it.readText().trim() }
+        } catch (e: Exception) {
+            return json(JSONObject().put("ok", false).put("error", "内置密文读取失败：${e.message}"),
+                Response.Status.INTERNAL_ERROR)
+        }
+        val plain = try {
+            CryptoBridge.decrypt(cipher, passphrase).trim()
+        } catch (e: Exception) {
+            return json(JSONObject().put("ok", false).put("error", "解密失败：${e.message ?: e.javaClass.simpleName}"),
+                Response.Status.BAD_REQUEST)
+        }
+        // Basic sanity: a Tianditu browser-side tk is a non-trivial token with no whitespace.
+        if (plain.length < 16 || plain.any { it.isWhitespace() }) {
+            return json(JSONObject().put("ok", false).put("error", "解密结果不像有效的天地图 Key，请检查 passphrase"),
+                Response.Status.BAD_REQUEST)
+        }
+        preferences.edit().putString(PREF_TIANDITU_KEY, plain).apply()
+        // Do NOT echo the plaintext key back to the page or into logs.
+        return json(JSONObject().put("ok", true).put("configured", true))
+    }
+
+    /**
+     * GET /gpsroute-hd-image[?path=GPSTrack/xxx.gpx] — online high-resolution track image.
+     * Downloads Tianditu tiles around the track bbox (key from private prefs), mosaics them,
+     * overlays the cleaned track, and streams the resulting PNG. No token needed (an <img>
+     * cannot send headers), loopback only; strict path validation as with other gpsroute endpoints.
+     */
+    private fun gpsRouteHdImage(session: IHTTPSession): Response {
+        val requested = session.parameters["path"]?.firstOrNull().orEmpty()
+        if (requested.isNotEmpty() &&
+            !Regex("^GPSTrack/[A-Za-z0-9_\\-]+\\.gpx$").matches(requested)) {
+            return json(JSONObject().put("ok", false)
+                .put("error", "path must be empty (newest) or GPSTrack/<name>.gpx"),
+                Response.Status.BAD_REQUEST)
+        }
+        val key = ensureTiandituKey()
+        if (key.isEmpty()) {
+            return json(JSONObject().put("ok", false)
+                .put("error", "天地图 Key 未解锁"),
+                Response.Status.PRECONDITION_FAILED)
+        }
+        val zoom = (session.parameters["zoom"]?.firstOrNull()?.toIntOrNull() ?: 15).coerceIn(8, 16) // z16 hard ceiling
+        // Optional WGS84 window "west,south,east,north" for zoom-aware re-render of a viewport.
+        val bbox = session.parameters["bbox"]?.firstOrNull().orEmpty()
+        val safeBbox = if (bbox.isNotBlank()) {
+            val nums = bbox.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+            if (nums.size == 4 && nums[0] >= -180 && nums[2] <= 180 && nums[0] < nums[2] &&
+                nums[1] >= -85 && nums[3] <= 85 && nums[1] < nums[3]) {
+                nums.joinToString(",")
+            } else ""
+        } else ""
+        // Once the near-track offline cache is ready, never hit the network again.
+        val offlineOnly = session.parameters["offline"]?.firstOrNull() == "1" || fullRegionReady()
+        HdProgress.start()
+        val gen = try {
+            tools.gpsRouteHdImage(requested, key, zoom, safeBbox, offlineOnly)
+        } finally {
+            HdProgress.finish()
+        }
+        var bounds = ""
+        var actualZoom = zoom
+        var cached = false
+        var rel = "Python/GPSRoute/track_map_hd.png"
+        try {
+            val obj = JSONObject(gen)
+            if (!obj.optBoolean("ok", false)) {
+                android.util.Log.w("LocalLLM-Web", "gpsRouteHdImage failed: ${gen.take(300)}")
+                return json(obj, Response.Status.INTERNAL_ERROR)
+            }
+            actualZoom = obj.optInt("zoom", zoom)
+            cached = obj.optBoolean("cached", false)
+            val reported = obj.optString("image", "")
+            // Serve only renderer-owned files under the known HD cache directory.
+            if (reported.startsWith("Python/GPSRoute/hdtiles/z") && reported.endsWith(".png")) {
+                rel = reported
+            }
+            val ba = obj.optJSONArray("bounds")
+            if (ba != null && ba.length() == 4) {
+                bounds = (0 until 4).joinToString(",") { ba.getDouble(it).toString() }
+            }
+        } catch (_: Exception) { }
+        val doc = tools.resolveWorkspaceFile(rel)
+            ?: return text("HD image not found (render failed)", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+        val input = tools.openWorkspaceDocument(doc)
+            ?: return text("Cannot read HD image", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+        return newChunkedResponse(Response.Status.OK, "image/png", input).apply {
+            addHeader("Cache-Control", "no-store")
+            addHeader("Content-Disposition", "inline")
+            // Let the viewer keep pan/zoom anchored when the tile level changes.
+            addHeader("X-HD-Zoom", actualZoom.toString())
+            addHeader("X-HD-Cached", cached.toString())
+            if (bounds.isNotEmpty()) addHeader("X-HD-Bounds", bounds)
+        }
+    }
+
+    private fun fullRegionReady(): Boolean =
+        tools.resolveWorkspaceFile("Python/GPSRoute/hdtiles/z16_near.ready") != null ||
+        tools.resolveWorkspaceFile("Python/GPSRoute/hdtiles/z16_full.ready") != null
+
+    /** GET /gpsroute-hd-full-status — whether the one-time near-track z16 offline download is done. */
+    private fun gpsRouteHdFullStatus(): Response {
+        val p = HdProgress.json()
+        return json(JSONObject()
+            .put("ok", true)
+            .put("ready", fullRegionReady())
+            .put("running", fullDownloadRunning)
+            .put("active", p.optBoolean("active", false))
+            .put("done", p.optInt("done", 0))
+            .put("total", p.optInt("total", 0))
+            .put("percent", p.optInt("percent", 0))
+            .put("phase", p.optString("phase", "")))
+    }
+
+    /**
+     * GET /gpsroute-hd-full — one-time bulk download of z8-z15 for the whole track bbox
+     * plus z16 tiles within 1km of the track polyline. Idempotent: a ready marker
+     * short-circuits subsequent calls. Token-free, loopback only.
+     */
+    private fun gpsRouteHdFull(session: IHTTPSession): Response {
+        val requested = session.parameters["path"]?.firstOrNull().orEmpty()
+        if (requested.isNotEmpty() &&
+            !Regex("^GPSTrack/[A-Za-z0-9_\\-]+\\.gpx$").matches(requested)) {
+            return json(JSONObject().put("ok", false)
+                .put("error", "path must be empty (newest) or GPSTrack/<name>.gpx"),
+                Response.Status.BAD_REQUEST)
+        }
+        if (fullRegionReady()) {
+            return json(JSONObject().put("ok", true).put("cached", true).put("ready", true))
+        }
+        val key = ensureTiandituKey()
+        if (key.isEmpty()) {
+            return json(JSONObject().put("ok", false).put("error", "天地图 Key 未解锁"),
+                Response.Status.PRECONDITION_FAILED)
+        }
+        if (fullDownloadRunning) {
+            return json(JSONObject().put("ok", true).put("started", false).put("running", true))
+        }
+        // Run the long bulk download on a background thread so the HTTP request returns
+        // immediately; the viewer polls /gpsroute-hd-full-status for completion + progress.
+        fullDownloadRunning = true
+        Thread {
+            HdProgress.start()
+            try {
+                tools.gpsRouteHdFull(requested, key, 16)
+            } catch (e: Exception) {
+                android.util.Log.w("LocalLLM-Web", "full HD download failed: ${e.message}")
+            } finally {
+                HdProgress.finish()
+                fullDownloadRunning = false
+            }
+        }.apply { isDaemon = true; name = "gpsroute-hd-full" }.start()
+        return json(JSONObject().put("ok", true).put("started", true).put("running", true))
     }
 
     private fun readBody(session: IHTTPSession): String {

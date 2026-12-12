@@ -8,6 +8,7 @@ by Android's media-extension gate on raw /sdcard paths.
 For large files (GPX tracks, logs) prefer read_range() / iter_lines() over read():
 the latter pulls the whole file into the model context.
 """
+import base64 as _b64
 import json as _json
 
 
@@ -57,6 +58,29 @@ class Workspace:
         else:
             b64 = _b64.b64encode(bytes(data)).decode('ascii')
         return self._b.writeBytes(str(path), b64)
+
+    def read_bytes(self, path):
+        """Read a workspace file as raw bytes (via base64 bridge). Returns b'' if missing."""
+        import base64 as _b64
+        b64 = self._b.readBytes(str(path))
+        return _b64.b64decode(b64) if b64 else b''
+
+    def read_tile_batch(self, path, names):
+        """Read many files from one directory in a single SAF listing.
+
+        Returns {filename: bytes}; missing names are simply absent. Used by the
+        z16 viewport mosaic — avoids a resolveFile() traversal for every tile.
+        """
+        raw = self._b.readTileBatch(str(path), "\n".join(names))
+        data = _json.loads(raw) if raw else {}
+        return {k: _b64.b64decode(v) for k, v in data.items()}
+
+    def report_progress(self, done, total, phase=""):
+        """Push HD tile download progress to Kotlin for the WebView progress bar."""
+        try:
+            self._b.reportHdProgress(int(done), int(total), str(phase))
+        except Exception:
+            pass
 
     def glob(self, pattern, cwd=""):
         """Return a list of workspace-relative paths matching a glob pattern."""

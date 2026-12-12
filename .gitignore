@@ -213,10 +213,14 @@ __marimo__/
 # Local chat history (SQLite)
 data/
 
+# Local-only pre-decrypted Tianditu key bundled into the APK (never commit)
+android/app/src/main/assets/config/tianditu_key.txt
+
 # Personal long-term memory and work logs (local only)
 Memory/Soul.md
 Memory/memory.md
 Memory/worklog/
+Memory/Servicekeys/
 
 # iOS build artifacts and Xcode user data
 ios/build/
