@@ -520,6 +520,19 @@ internal class LocalWebServer(
     /** GET /gpsroute-hd-full-status — whether the one-time near-track z16 offline download is done. */
     private fun gpsRouteHdFullStatus(): Response {
         val p = HdProgress.json()
+        var fullError = ""
+        for (marker in listOf("Python/GPSRoute/hdtiles/z16_near.ready",
+                              "Python/GPSRoute/hdtiles/z16_full.ready")) {
+            try {
+                val text = tools.readWorkspaceText(marker, 2000)
+                if (text.isBlank()) continue
+                val meta = JSONObject(text)
+                if (!meta.optBoolean("ok", false)) {
+                    fullError = meta.optString("error", "")
+                    if (fullError.isNotBlank()) break
+                }
+            } catch (_: Exception) { }
+        }
         return json(JSONObject()
             .put("ok", true)
             .put("ready", fullRegionReady())
@@ -528,7 +541,8 @@ internal class LocalWebServer(
             .put("done", p.optInt("done", 0))
             .put("total", p.optInt("total", 0))
             .put("percent", p.optInt("percent", 0))
-            .put("phase", p.optString("phase", "")))
+            .put("phase", p.optString("phase", ""))
+            .put("error", fullError))
     }
 
     /**

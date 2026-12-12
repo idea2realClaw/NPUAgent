@@ -652,13 +652,37 @@ function hdProgressCard(v) {
     el: dl,
     label: dl.querySelector('.tv-dl-label'),
     show(text) {
+      if (dl._errTimer) { clearTimeout(dl._errTimer); dl._errTimer = null; }
+      const spin = dl.querySelector('.tv-hd-progress-spinner');
+      if (spin) spin.style.display = '';
+      fill.style.background = '';
       dl.hidden = false;
       this.label.textContent = text || '正在下载在线高清底图…';
       fill.style.width = '0%'; pct.textContent = '0%'; phase.textContent = '准备中';
       poll(); timer = setInterval(poll, 600);
     },
-    hide() { if (timer) { clearInterval(timer); timer = null; } dl.hidden = true; }
+    hide() { if (timer) { clearInterval(timer); timer = null; } dl.hidden = true; },
+    fail(text) {
+      if (timer) { clearInterval(timer); timer = null; }
+      const spin = dl.querySelector('.tv-hd-progress-spinner');
+      if (spin) spin.style.display = 'none';
+      dl.hidden = false;
+      this.label.textContent = '高清底图下载失败';
+      fill.style.width = '100%'; fill.style.background = '#e5484d';
+      pct.textContent = '!';
+      const msg = String(text || '未知错误').replace(/\s+/g, ' ').slice(0, 220);
+      phase.textContent = msg + '（再次双击可重试）';
+      if (dl._errTimer) clearTimeout(dl._errTimer);
+      dl._errTimer = setTimeout(() => { dl.hidden = true; }, 12000);
+    }
   };
+}
+async function hdErrorText(resp) {
+  try {
+    const j = await resp.clone().json();
+    if (j && j.error) return String(j.error);
+  } catch (_) { }
+  return 'HTTP ' + resp.status;
 }
 // HD stages: 'offline' (coarse basemap) -> 'z13' (whole-track HD) -> 'z16' (near-track offline cache).
 // Only the two base levels are retained: stepping down from z16 always lands on the z13 image.
@@ -737,13 +761,14 @@ async function startHdFull(img) {
         try {
           card.show('正在下载轨迹附近 z16 离线地图（仅此一次）…');
           const resp = await fetch('/gpsroute-hd-full?t=' + Date.now(), { cache:'no-store' });
-          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          if (!resp.ok) throw new Error(await hdErrorText(resp));
           const j = await resp.json();
           if (!j || !j.ok) throw new Error((j && j.error) || 'full download failed');
           // Bulk download runs on a server thread; poll until the ready marker appears.
           for (let i = 0; i < 900; i++) { // up to ~30 min at 2s
             await new Promise(r => setTimeout(r, 2000));
             status = await fetch('/gpsroute-hd-full-status?t=' + Date.now(), { cache:'no-store' }).then(r => r.json());
+            if (status && status.error) throw new Error(status.error);
             if (status && status.ready) break;
           }
           if (!status || !status.ready) throw new Error('full download did not finish in time');
@@ -761,7 +786,7 @@ async function startHdFull(img) {
     catch (_) {}
     finally { img._hdBusy = false; if (img._zoomRetryStepDown) img._zoomRetryStepDown(); }
   } catch (e) {
-    card.hide();  // keep the current z13 image on failure; user can zoom again to retry
+    card.fail(e && e.message ? e.message : e);  // keep z13, show the real reason, allow retry
     if (img._zoomRetryStepDown) img._zoomRetryStepDown();
   }
 }
@@ -824,7 +849,7 @@ async function upgradeToHd(img, targetZoom, opts) {
     card.show((offlineMode ? '正在从离线缓存拼接高清底图' : '正在下载在线高清底图') + ' · z' + z + '（' + areaLabel + '）…');
     const src = '/gpsroute-hd-image?zoom=' + z + bbox + '&t=' + Date.now();
     const resp = await fetch(src, { cache:'no-store' });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    if (!resp.ok) throw new Error(await hdErrorText(resp));
     const blob = await resp.blob();
     if (!blob || blob.size < 100) throw new Error('empty image');
     card.hide();
@@ -875,7 +900,7 @@ async function upgradeToHd(img, targetZoom, opts) {
     const bar = v.querySelector('.tv-bar span');
     if (bar) bar.textContent = '在线高清轨迹 · 天地图 vec/cva · z' + actualZ + ' · ' + areaLabel + (cached ? ' · 已缓存' : '');
   } catch (e) {
-    card.hide();
+    card.fail(e && e.message ? e.message : e);
     // Keep the previously loaded image; a failed higher zoom must not blank the viewer.
   } finally {
     img._hdBusy = false;

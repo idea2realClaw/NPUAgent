@@ -720,6 +720,15 @@ _HD_MAX_Z = 16        # hard ceiling: z16 is the finest offline level we support
 _HD_CORRIDOR_M = 1000  # z16 offline cache: tiles within 1km of the cleaned track
 _FULL_MARKER = "Python/GPSRoute/hdtiles/z16_full.ready"       # legacy whole-bbox marker
 _FULL_NEAR_MARKER = "Python/GPSRoute/hdtiles/z16_near.ready"  # new near-track marker
+_HD_LAST_TILE_ERROR = ""  # last sanitised tile-fetch failure, for actionable UI errors
+
+
+def _hd_scrub(text, key=None):
+    """Never let the Tianditu tk leak into an error string shown in the UI."""
+    s = str(text or "")
+    if key:
+        s = s.replace(str(key), "[REDACTED]")
+    return s[:240]
 
 
 def _lonlat_to_tile(lon, lat, z):
@@ -765,19 +774,35 @@ def _hd_tile_rel(layer, z, x, y):
 
 
 def _hd_fetch_tile(layer, z, x, y, key):
-    """Network-only fetch of one Tianditu tile. Returns PNG bytes or b''. No cache I/O."""
+    """Network-only fetch of one Tianditu tile. Returns PNG bytes or b''. No cache I/O.
+
+    HTTP first: this is the path that works reliably from Chaquopy on Android with the
+    browser-end Tianditu key. Some desktop networks block plain HTTP, so HTTPS remains
+    as a fallback. Trying HTTPS first cost ~15s per tile on the phone and made the
+    viewer appear stuck at "downloading z13".
+    """
     import urllib.request
+    global _HD_LAST_TILE_ERROR
     sub = (x + y) % 8
-    url = ("http://t%d.tianditu.gov.cn/%s_w/wmts?SERVICE=WMTS&REQUEST=GetTile"
-           "&VERSION=1.0.0&LAYER=%s&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles"
-           "&TILEMATRIX=%d&TILEROW=%d&TILECOL=%d&tk=%s") % (sub, layer, layer, z, y, x, key)
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NPUAgent-GPSRoute"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = resp.read()
-        return data if data[:8] == b"\x89PNG\r\n\x1a\n" else b""
-    except Exception:
-        return b""
+    last = ""
+    for scheme in ("http", "https"):
+        url = ("%s://t%d.tianditu.gov.cn/%s_w/wmts?SERVICE=WMTS&REQUEST=GetTile"
+               "&VERSION=1.0.0&LAYER=%s&STYLE=default&TILEMATRIXSET=w&FORMAT=tiles"
+               "&TILEMATRIX=%d&TILEROW=%d&TILECOL=%d&tk=%s") % (
+                   scheme, sub, layer, layer, z, y, x, key)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 NPUAgent-GPSRoute"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = resp.read()
+                status = getattr(resp, "status", 0)
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                _HD_LAST_TILE_ERROR = ""
+                return data
+            last = "%s %s: returned non-PNG (%d bytes)" % (scheme, status, len(data))
+        except Exception as e:
+            last = "%s %s: %s" % (scheme, type(e).__name__, _hd_scrub(e, key))
+    _HD_LAST_TILE_ERROR = _hd_scrub(last, key)
+    return b""
 
 
 def _hd_tile(layer, z, x, y, key, offline_only=False, have=None):
@@ -791,7 +816,11 @@ def _hd_tile(layer, z, x, y, key, offline_only=False, have=None):
     ws = _ws()
     if ws is None:
         return b""
-    if have is not None and ("%d_%d.png" % (x, y)) not in have:
+    # `have` is the one-shot directory listing. A name missing from it means
+    # "not cached on disk" — only offline mode can reject it. In online mode we
+    # must still fetch it; the old early return here starved fresh installs of
+    # every tile and left the viewer stuck at "download z13".
+    if offline_only and have is not None and ("%d_%d.png" % (x, y)) not in have:
         return b""
     rel = _hd_tile_rel(layer, z, x, y)
     try:
@@ -1062,6 +1091,7 @@ def gps_route_hd_full(path=None, api_key=None, zmax=16):
     _hd_progress(ws, 0, total, phase)
     done = [0]
     saved = [0]
+    failed = [0]
     lock = threading.Lock()
 
     def worker(task):
@@ -1074,20 +1104,40 @@ def gps_route_hd_full(path=None, api_key=None, zmax=16):
                     ws.write_bytes(rel, data)
                     saved[0] += 1
                 except Exception:
-                    pass
+                    failed[0] += 1
+            else:
+                failed[0] += 1
             if done[0] % 12 == 0 or done[0] == total:
                 _hd_progress(ws, done[0], total, phase)
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(worker, tasks))
-    _hd_progress(ws, total, total, "轨迹附近离线瓦片完成")
 
     west, south, east, north = bbox
-    report = {"ok": True, "cached": False, "zoom": z, "mode": "near-track",
-              "corridor_m": _HD_CORRIDOR_M, "bounds": [west, south, east, north],
-              "tiles_total": total + cached_n, "tiles_downloaded": saved[0],
-              "tiles_already": cached_n,
-              "selected_tiles_per_layer": len(selected), "path": path or ""}
+    base_report = {"cached": False, "zoom": z, "mode": "near-track",
+                   "corridor_m": _HD_CORRIDOR_M, "bounds": [west, south, east, north],
+                   "tiles_total": total + cached_n, "tiles_downloaded": saved[0],
+                   "tiles_already": cached_n, "tiles_failed": failed[0],
+                   "selected_tiles_per_layer": len(selected), "path": path or ""}
+    if total and failed[0]:
+        if saved[0] == 0:
+            err = "天地图瓦片下载失败（Key 无效或网络不可用）"
+        else:
+            err = "部分瓦片下载失败（%d/%d 成功），请重试补下" % (saved[0], total)
+        if _HD_LAST_TILE_ERROR:
+            err += "：" + _HD_LAST_TILE_ERROR
+        _hd_progress(ws, total, total, "下载失败：" + err[:80])
+        report = dict(base_report, ok=False, error=err)
+        # Write a failure marker so the browser can show the real reason instead of
+        # polling forever; fullRegionReady() ignores it because ok != true.
+        try:
+            ws.write(_FULL_NEAR_MARKER, _json.dumps(report, ensure_ascii=False))
+        except Exception:
+            pass
+        return report
+
+    _hd_progress(ws, total, total, "轨迹附近离线瓦片完成")
+    report = dict(base_report, ok=True)
     try:
         ws.write(_FULL_NEAR_MARKER, _json.dumps(report, ensure_ascii=False))
     except Exception:
@@ -1269,15 +1319,34 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
 
         tiles = {}
         if batch is not None:
-            have = set(batch.keys())
+            have = set(batch.keys()) if batch else None
+            missing = []
             for coord, name in zip(coords, names):
                 data = batch.get(name, b"")
-                if not data and not offline_only:
-                    data = _hd_tile(layer, z, coord[0], coord[1], api_key,
-                                    offline_only=False, have=have)
-                tiles[coord] = data
-                tile_done[0] += 1
-                _hd_progress(ws, tile_done[0], total_tiles, phase)
+                if data:
+                    tiles[coord] = data
+                elif not offline_only:
+                    missing.append(coord)
+                else:
+                    tiles[coord] = b""
+            # SAF reads were batched above; the remaining network fetches must be
+            # parallel too. Doing them sequentially made a fresh z13 download take
+            # ~77s even though each tile answered in ~0.2s.
+            if missing:
+                def fetch(coord):
+                    return coord, _hd_tile(layer, z, coord[0], coord[1], api_key,
+                                           offline_only=False, have=have)
+
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    for coord, data in pool.map(fetch, missing):
+                        tiles[coord] = data
+                        tile_done[0] += 1
+                        _hd_progress(ws, tile_done[0], total_tiles, phase)
+            for coord in coords:
+                if coord not in tiles:
+                    tile_done[0] += 1
+                    _hd_progress(ws, tile_done[0], total_tiles, phase)
+                    tiles[coord] = b""
         else:
             # Fallback for an older bridge without the batch method.
             def load(coord):
@@ -1308,7 +1377,11 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
     n_label = mosaic("cva")
     _hd_progress(ws, total_tiles, total_tiles, "合成轨迹图像")
     if n_base == 0:
-        return {"ok": False, "error": "天地图瓦片下载失败（Key 无效或网络不可用）",
+        err = "天地图瓦片下载失败（Key 无效或网络不可用）"
+        if _HD_LAST_TILE_ERROR:
+            err += "：" + _HD_LAST_TILE_ERROR
+        _hd_progress(ws, total_tiles, total_tiles, "下载失败：" + err[:80])
+        return {"ok": False, "error": err,
                 "tiles_base": 0, "zoom": z}
 
     # Project track points into the same Mercator pixel space and draw directly on
