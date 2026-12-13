@@ -76,6 +76,19 @@ internal class LocalTools(
     fun listWorkspace(path: String): List<Pair<String, Long>> =
         workspace.files(path).map { it.first to it.second.lastModified() }.toList()
 
+    /**
+     * Newest GPX path under GPSTrack/, same lexicographic rule as Python latest_gpx().
+     * Used by /gpsroute-map-image to reject a cached basemap that belongs to an older
+     * track: the analysis endpoint always reads the newest GPX, so the viewer must too.
+     * Lists only the GPSTrack directory (no tile cache recursion).
+     */
+    fun latestGpxPath(): String = try {
+        workspace.files("GPSTrack")
+            .map { it.first }
+            .filter { it.startsWith("GPSTrack/") && it.endsWith(".gpx") }
+            .maxOrNull() ?: ""
+    } catch (_: Exception) { "" }
+
     private fun memoryRelative(path: String): String? {
         val clean = path.replace('\\', '/').trim().removePrefix("./")
         return when {

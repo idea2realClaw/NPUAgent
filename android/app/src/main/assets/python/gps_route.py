@@ -885,6 +885,33 @@ def _hd_write_base_marker(ws, path, image, bounds, z, image_bytes):
         pass
 
 
+def _hd_write_track_tag(ws, image_rel, path):
+    """Record which GPX a composite PNG was drawn from.
+
+    The composite bakes in the cleaned track line, so a cache hit keyed only by the
+    tile window can reuse another track's image when two GPX tracks overlap. This tiny
+    sidecar lets every cache-hit path reject a composite drawn from a different track.
+    Failures are non-fatal (older caches without a tag are treated as unknown and, when
+    a specific track is known, are not reused).
+    """
+    try:
+        ws.write(image_rel + ".track.json",
+                 json.dumps({"path": path or ""}, ensure_ascii=False))
+    except Exception:
+        pass
+
+
+def _hd_track_tag_ok(ws, image_rel, path):
+    """True only if the composite's sidecar confirms it belongs to `path`."""
+    if not path:
+        return False
+    try:
+        tag = json.loads(ws.read(image_rel + ".track.json", max_chars=2000))
+        return tag.get("path", "") == path
+    except Exception:
+        return False
+
+
 def _hd_load_points(ws, path):
     """Parse + clean the newest GPX; returns cleaned points or None."""
     if not path:
@@ -1241,7 +1268,7 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
         cached = ws.read_bytes(cache_rel) if hasattr(ws, "read_bytes") else b""
     except Exception:
         cached = b""
-    if cached[:8] == b"\x89PNG\r\n\x1a\n":
+    if cached[:8] == b"\x89PNG\r\n\x1a\n" and _hd_track_tag_ok(ws, cache_rel, path):
         _hd_write_base_marker(ws, path, cache_rel, bounds, z, len(cached))
         return {"ok": True, "cached": True, "path": path, "zoom": z,
                 "tiles_x": nx, "tiles_y": ny, "bounds": bounds,
@@ -1268,6 +1295,10 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
             _area = _nx * _ny
             if best is not None and best[5] <= _area:
                 continue
+            # A composite drawn from another GPX bakes in that track's line. Reuse it
+            # only when its sidecar confirms the same track (a specific path is known here).
+            if not _hd_track_tag_ok(ws, _p, path):
+                continue
             _data = ws.read_bytes(_p)
             if _data[:8] == b"\x89PNG\r\n\x1a\n":
                 best = (_p, _x, _y, _nx, _ny, _area, _data)
@@ -1276,6 +1307,7 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
             _w, _n = _tile_to_lonlat(_x, _y, z)
             _e, _s = _tile_to_lonlat(_x + _nx, _y + _ny, z)
             _bounds = [_w, _s, _e, _n]
+            _hd_write_base_marker(ws, path, _rel, _bounds, z, len(_data))
             return {"ok": True, "cached": True, "path": path, "zoom": z,
                     "tiles_x": _nx, "tiles_y": _ny, "bounds": _bounds,
                     "image": _rel, "image_bytes": len(_data)}
@@ -1402,6 +1434,7 @@ def gps_route_hd_image(path=None, api_key=None, zoom=13, bbox=None, view=None, o
     canvas.convert("RGB").save(buf, format="PNG")
     try:
         ws.write_bytes(cache_rel, buf.getvalue())
+        _hd_write_track_tag(ws, cache_rel, path)
         _hd_write_base_marker(ws, path, cache_rel, bounds, z, len(buf.getvalue()))
     except Exception:
         pass

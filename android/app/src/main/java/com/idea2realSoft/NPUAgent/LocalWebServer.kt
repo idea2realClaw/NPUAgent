@@ -263,16 +263,19 @@ internal class LocalWebServer(
      * Prefers the sidecar written by gps_route_hd_image(); for older caches it falls
      * back to the newest z13_* tile window filename and derives its geographic bounds.
      */
-    private fun fastHdBase(path: String): Pair<String, String>? {
+    private fun fastHdBase(expectPath: String): Pair<String, String>? {
         try {
             val markerRel = "Python/GPSRoute/hdtiles/z13_base.json"
             if (tools.resolveWorkspaceFile(markerRel) != null) {
                 val o = JSONObject(tools.readWorkspaceText(markerRel, 4000))
                 val image = o.optString("image", "")
                 val markerPath = o.optString("path", "")
+                // The composite embeds the track line, so it must belong to the track we
+                // are about to show. An empty request resolves to the newest GPX upstream;
+                // here expectPath is that resolved path and must match the marker exactly.
+                val pathOk = expectPath.isBlank() || markerPath == expectPath
                 if (o.optBoolean("ok", false) && image.startsWith("Python/GPSRoute/hdtiles/z") &&
-                    image.endsWith(".png") &&
-                    (path.isBlank() || markerPath.isBlank() || markerPath == path)) {
+                    image.endsWith(".png") && pathOk) {
                     val ba = o.optJSONArray("bounds")
                     val bounds = if (ba != null && ba.length() == 4)
                         (0 until 4).joinToString(",") { ba.getDouble(it).toString() } else ""
@@ -280,6 +283,10 @@ internal class LocalWebServer(
                 }
             }
         } catch (_: Exception) { }
+        // Legacy fallback: no usable marker → derive bounds from the newest z13_* filename.
+        // That filename carries no GPX identity, so it is only safe when no specific track
+        // was requested. Never serve an unidentifiable stale composite for "newest track".
+        if (expectPath.isNotBlank()) return null
         try {
             val best = tools.listWorkspace("Python/GPSRoute/hdtiles")
                 .filter { (rel, _) ->
@@ -322,36 +329,48 @@ internal class LocalWebServer(
                     Response.Status.BAD_REQUEST)
             }
         }
-        // Fast path 1: z13 whole-track HD composite (marker written by gps_route_hd_image,
-        // or inferred from an existing z13_* cache filename). No Python call, no GPX parse.
-        fastHdBase(requested)?.let { (rel, bounds) ->
+        // Resolve which track the viewer must show. The analysis card always reads the
+        // newest GPX; an empty `path` (the normal "open track viewer" case) must mean the
+        // same newest GPX — not "whatever stale image happens to be cached".
+        val target = requested.ifBlank { tools.latestGpxPath() }
+
+        // Fast path 1: z13 whole-track HD composite — only when it belongs to `target`.
+        // A composite drawn for an older track shows the wrong line; reject it so we fall
+        // through and regenerate for the current track.
+        fastHdBase(target)?.let { (rel, bounds) ->
             streamMapPng(rel, "hd13", bounds)?.let { return it }
         }
 
         // Fast path 2: already-rendered offline basemap. Stream the PNG directly; read
-        // only the tiny sidecar for bounds. Never re-run matplotlib on every click.
+        // only the tiny sidecar for bounds. Cache is valid only if it was generated from
+        // `target`; otherwise regenerate below so a new GPX never shows the old track.
         val mapRel = "Python/GPSRoute/track_map.png"
         val metaRel = "Python/GPSRoute/track_map.meta.json"
         var mapBounds = ""
+        var cacheValid = false
         try {
             val meta = JSONObject(tools.readWorkspaceText(metaRel, 4000))
             val metaPath = meta.optString("path", "")
-            if (requested.isBlank() || metaPath.isBlank() || metaPath == requested) {
+            if (target.isNotBlank() && metaPath == target) {
                 val ba = meta.optJSONArray("bounds")
                 if (ba != null && ba.length() == 4) {
                     mapBounds = (0 until 4).joinToString(",") { ba.getDouble(it).toString() }
                 }
+                cacheValid = true
             }
         } catch (_: Exception) { }
-        if (tools.resolveWorkspaceFile(mapRel) != null) {
+        if (cacheValid && tools.resolveWorkspaceFile(mapRel) != null) {
             streamMapPng(mapRel, "offline", mapBounds)?.let { return it }
         }
 
-        // Slow path: first run only — generate the offline basemap with Python, then stream it.
-        val gen = tools.gpsRouteMap(requested)
+        // Slow path: generate the basemap from `target` with Python, then stream it.
+        // Pass the explicit path so the drawing and its sidecar are pinned to this GPX.
+        val gen = tools.gpsRouteMap(target)
+        var genOk = false
         try {
             val obj = JSONObject(gen)
-            if (!obj.optBoolean("ok", false)) {
+            genOk = obj.optBoolean("ok", false)
+            if (!genOk) {
                 android.util.Log.w("LocalLLM-Web", "gpsRouteMap failed: ${gen.take(300)}")
             }
             val ba = obj.optJSONArray("bounds")
@@ -359,6 +378,13 @@ internal class LocalWebServer(
                 mapBounds = (0 until 4).joinToString(",") { ba.getDouble(it).toString() }
             }
         } catch (_: Exception) { }
+        // Only stream after a successful render — otherwise a leftover PNG from an older
+        // track would be served as if it were the current one (the exact bug we are fixing).
+        if (!genOk) {
+            return json(JSONObject().put("ok", false)
+                .put("error", "轨迹底图生成失败：" + gen.take(240)),
+                Response.Status.INTERNAL_ERROR)
+        }
         return streamMapPng(mapRel, "offline", mapBounds)
             ?: text("Basemap image not found (map render failed)", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
     }
