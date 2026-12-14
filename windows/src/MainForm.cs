@@ -171,6 +171,7 @@ namespace NPUAgentWin
                 "OpenCL · Adreno（推荐 · 全卸载正常 ~15 t/s）",
                 "CPU（稳定 · ~2 t/s）",
                 "Vulkan（实验 · ≥4 层乱码）",
+                "HTP · 骁龙 NPU（签名运行时 · 需 HTP 驱动）",
             });
             _cmbBackend.SelectedIndex = 0;   // OpenCL 实测最优：全卸载正确且比 CPU 快 7 倍
             _cmbBackend.SelectedIndexChanged += (s, e) => ApplyBackendPreset();
@@ -235,6 +236,7 @@ namespace NPUAgentWin
         ///   OpenCL  : all 34 layers offload fine, correct output, ~15 t/s (with Qualcomm bin kernels).
         ///   Vulkan  : only -ngl 0..3 correct; >=4 garbled (QMM driver compute bug).
         ///   CPU     : layer count ignored.
+        ///   HTP     : signed runtime loads all layers on HTP0; layer count fixed.
         /// </summary>
         private void ApplyBackendPreset()
         {
@@ -255,6 +257,13 @@ namespace NPUAgentWin
                 _cmbGpuLayers.Items.Add("0（纯 CPU · 稳定）");
                 _backendHint.Text = "CPU 模式稳定但较慢（~2 t/s），层数设置会被忽略。";
                 _backendHint.ForeColor = Color.Gray;
+                _cmbGpuLayers.SelectedIndex = 0;
+            }
+            else if (idx == 3) // HTP (signed NPU runtime)
+            {
+                _cmbGpuLayers.Items.Add("-1（全部卸载 · HTP0 固定）");
+                _backendHint.Text = "✅ HTP 模式：使用签名运行时把模型全部加载到骁龙 NPU（HTP0），需 OEM HTP 驱动与固件。";
+                _backendHint.ForeColor = Color.SeaGreen;
                 _cmbGpuLayers.SelectedIndex = 0;
             }
             else // Vulkan
@@ -310,7 +319,8 @@ namespace NPUAgentWin
                 {
                     SafeStatus("对话界面已就绪");
                     _webView.CoreWebView2.ExecuteScriptAsync(
-                        "(function(){var e=document.getElementById('appVersion');if(e)e.textContent='Windows v0.2.0 (OpenCL)';return true;})()");
+                        "(function(){var e=document.getElementById('appVersion');if(e)e.textContent='Windows v0.2.0 (" +
+                        ParseBackend(_cmbBackend.SelectedIndex) + ")';return true;})()");
                 };
             }
             catch (Exception ex)
@@ -397,7 +407,9 @@ namespace NPUAgentWin
                 int ctx = int.Parse(_cmbCtx.SelectedItem.ToString());
 
                 _btnLoad.Enabled = false;
-                SafeStatus("正在启动 llama-server（" + backend + " · GPU 卸载 " + gpuLayers + " 层，上下文 " + ctx + "）…");
+                bool isHtp = backend == LlamaBackend.Htp;
+                string deviceDesc = isHtp ? "NPU HTP0 · 全部卸载" : "GPU 卸载 " + gpuLayers + " 层";
+                SafeStatus("正在启动 llama-server（" + backend + " · " + deviceDesc + "，上下文 " + ctx + "）…");
                 await Task.Run(() => _engine.Start(model, mmproj, gpuLayers, ctx, ApiPort, backend));
 
                 // Wait (up to 60s) for model load + API readiness.
@@ -418,12 +430,14 @@ namespace NPUAgentWin
                 }
 
                 // Tell the WebUI which model to use (model id = file path works with llama-server).
-                _web.WriteConfig(model, "http://127.0.0.1:" + ApiPort, ctx, "");
-                if (!_web.IsRunning) _web.Start(WebPort, ApiPort, ctx, "");
+                // HTP 模式下视觉编码器与文本模型共用 HTP0 会话，避免落到 HTP1 崩溃。
+                string vitCompute = isHtp ? "HTP0" : "";
+                _web.WriteConfig(model, "http://127.0.0.1:" + ApiPort, ctx, vitCompute);
+                if (!_web.IsRunning) _web.Start(WebPort, ApiPort, ctx, vitCompute);
                 await Task.Delay(600);
                 _webView.CoreWebView2?.Reload();
                 SaveSettings();
-                SafeStatus("已就绪 · 模型=" + Path.GetFileName(model) + " · GPU 卸载 " + gpuLayers + " 层");
+                SafeStatus("已就绪 · 模型=" + Path.GetFileName(model) + " · " + deviceDesc);
             }
             catch (Exception ex)
             {
@@ -443,6 +457,7 @@ namespace NPUAgentWin
                 case 0: return LlamaBackend.OpenCL;
                 case 1: return LlamaBackend.Cpu;
                 case 2: return LlamaBackend.Vulkan;
+                case 3: return LlamaBackend.Htp;
                 default: return LlamaBackend.OpenCL;
             }
         }
@@ -454,6 +469,7 @@ namespace NPUAgentWin
                 case "cpu": return 1;
                 case "vulkan": return 2;
                 case "opencl": return 0;
+                case "htp": return 3;
                 default: return 0;
             }
         }
@@ -465,6 +481,7 @@ namespace NPUAgentWin
                 return new[] { -1, 8, 16, 0 }[Math.Min(layerIdx, 3)];
             if (backendIdx == 2) // Vulkan: [0, 1, 2, 3, -1, 8]
                 return new[] { 0, 1, 2, 3, -1, 8 }[Math.Min(layerIdx, 5)];
+            if (backendIdx == 3) return -1; // HTP: all layers on NPU
             return 0; // CPU
         }
 
@@ -487,6 +504,7 @@ namespace NPUAgentWin
                 if (g == 8) return 5;
                 return 0;
             }
+            if (backendIdx == 3) return 0; // HTP: single fixed option
             return 0;
         }
 

@@ -1,0 +1,31 @@
+#include <windows.h>
+#define IDI_APP_ICON 101
+IDI_APP_ICON ICON "LocalLLMTest.ico"
+#define APP_VERSION 0,1,2,0
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION APP_VERSION
+ PRODUCTVERSION APP_VERSION
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "LocalLLMTest\0"
+            VALUE "FileDescription", "LocalLLMTest Windows ARM64 HTP Host\0"
+            VALUE "FileVersion", "0.1.2.0\0"
+            VALUE "InternalName", "LocalLLMTest-Windows\0"
+            VALUE "OriginalFilename", "LocalLLMTest-Windows.exe\0"
+            VALUE "ProductName", "LocalLLMTest\0"
+            VALUE "ProductVersion", "0.1.2.0\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

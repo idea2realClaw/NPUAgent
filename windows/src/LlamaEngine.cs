@@ -10,11 +10,11 @@ using System.Threading.Tasks;
 namespace NPUAgentWin
 {
     /// <summary>Inference backend / bundled llama-server build to use.</summary>
-    internal enum LlamaBackend { Cpu, Vulkan, OpenCL }
+    internal enum LlamaBackend { Cpu, Vulkan, OpenCL, Htp }
 
     /// <summary>
-    /// Manages the bundled llama-server.exe (ARM64 + Vulkan/Adreno OpenCL) as a child process.
-    /// The OpenAI-compatible API is exposed on :18181 for the WebUI to consume.
+    /// Manages the bundled llama-server.exe (ARM64 + Vulkan/Adreno OpenCL, or signed HTP NPU)
+    /// as a child process. The OpenAI-compatible API is exposed on :18181 for the WebUI to consume.
     /// </summary>
     internal sealed class LlamaEngine : IDisposable
     {
@@ -28,15 +28,24 @@ namespace NPUAgentWin
         public string RepoRoot { get; }
         private LlamaBackend _backend = LlamaBackend.Cpu;
 
-        /// <summary>Path to the llama-server.exe matching the active backend.</summary>
-        public string ServerExe
+        /// <summary>
+        /// Directory holding the runtime DLLs for the active backend. HTP uses the signed
+        /// prebuilt package (llama-server-impl.dll + ggml hexagon skels); other backends use
+        /// the locally built output directory.
+        /// </summary>
+        public string RuntimeDir
         {
             get
             {
+                if (_backend == LlamaBackend.Htp)
+                    return Path.Combine(RepoRoot, "windows", "Signed_llama_cpp_0707");
                 var dir = _backend == LlamaBackend.OpenCL ? "llama-opencl" : "llama-vulkan";
-                return Path.Combine(RepoRoot, "windows", "build", dir, "bin", "llama-server.exe");
+                return Path.Combine(RepoRoot, "windows", "build", dir, "bin");
             }
         }
+
+        /// <summary>Path to the llama-server.exe matching the active backend.</summary>
+        public string ServerExe => Path.Combine(RuntimeDir, "llama-server.exe");
 
         public bool IsRunning
         {
@@ -76,6 +85,8 @@ namespace NPUAgentWin
         /// OpenCL = Adreno build (verified 2026-12-04: all 34 layers offload, correct output, ~15 t/s).
         /// Vulkan = Vulkan build (verified: only -ngl 0..3 correct; >=4 garbled).
         /// Cpu forces gpuLayers=0 regardless of requested value.
+        /// Htp = signed prebuilt llama.cpp on Hexagon NPU HTP0 (GGML_HEXAGON_DEVICES=HTP0,
+        ///       --device HTP0 --n-gpu-layers all --fit off); gpuLayers is ignored.
         /// </summary>
         public void Start(string modelPath, string mmprojPath, int gpuLayers, int ctxSize, int apiPort, LlamaBackend backend = LlamaBackend.Cpu)
         {
@@ -83,9 +94,13 @@ namespace NPUAgentWin
             _apiPort = apiPort;
             _backend = backend;
             if (backend == LlamaBackend.Cpu) gpuLayers = 0;
+            bool isHtp = backend == LlamaBackend.Htp;
             if (!File.Exists(ServerExe))
                 throw new FileNotFoundException(
-                    "未找到 llama-server.exe（" + backend + "），请先编译对应后端。", ServerExe);
+                    isHtp
+                        ? "未找到签名 HTP 运行时的 llama-server.exe，请确认 windows\\Signed_llama_cpp_0707 完整。"
+                        : "未找到 llama-server.exe（" + backend + "），请先编译对应后端。",
+                    ServerExe);
             if (!File.Exists(modelPath))
                 throw new FileNotFoundException("模型文件不存在。", modelPath);
 
@@ -96,7 +111,8 @@ namespace NPUAgentWin
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
-                WorkingDirectory = Path.GetDirectoryName(ServerExe),
+                // HTP 需要从签名包目录启动，才能找到 llama-server-impl.dll 与 HTP skel 文件。
+                WorkingDirectory = RuntimeDir,
             };
 
             // OpenAI-compatible endpoint the WebUI talks to.
@@ -105,22 +121,45 @@ namespace NPUAgentWin
             psi.ArgumentList.Add("--model"); psi.ArgumentList.Add(modelPath);
             psi.ArgumentList.Add("--ctx-size"); psi.ArgumentList.Add(ctxSize.ToString());
             psi.ArgumentList.Add("--parallel"); psi.ArgumentList.Add("1");
-            psi.ArgumentList.Add("--n-gpu-layers"); psi.ArgumentList.Add(gpuLayers.ToString());
-            // 不显式指定 --device：每个 llama-server build 只编入了单一 GPU 后端
-            // （OpenCL build 只有 OpenCL，Vulkan build 只有 Vulkan），省略时自动选中唯一设备。
-            // 显式写 "OpenCL0"/"Vulkan0" 会报 invalid device（实测 2026-12-05）。
             bool hasMmproj = !string.IsNullOrWhiteSpace(mmprojPath) && File.Exists(mmprojPath);
-            if (hasMmproj)
+
+            if (isHtp)
             {
-                psi.ArgumentList.Add("--mmproj"); psi.ArgumentList.Add(mmprojPath);
-                // 实测 2026-12-05：Qwen3.5 F16 mmproj（642MB）offload 到 Adreno OpenCL
-                // 会在 load_model 阶段 0xC0000005 崩溃（Windows 多模态 projector offload 已知问题）。
-                // 主模型仍全卸载 GPU 保持 ~15 t/s；projector 留 CPU，视觉推理实测正常。
-                psi.ArgumentList.Add("--no-mmproj-offload");
-                // projector 在 CPU：一张 1024px 图默认编码 ~768 token，视觉编码耗时 131s（实测）。
-                // 限制到 256 token 后降到 50s（快 2.6x），仍能准确识别颜色/形状/位置；
-                // 128 token 虽更快（36s）但描述变笼统，故取 256 作为质量/速度平衡点。
-                psi.ArgumentList.Add("--image-max-tokens"); psi.ArgumentList.Add("256");
+                // 与 Android 端和 LocalLLMTestHost.cpp 保持一致的 HTP 启动参数。
+                // GGML_HEXAGON_DEVICES 必须在进程启动前设置，否则 HTP0 设备不会注册。
+                psi.EnvironmentVariables["GGML_HEXAGON_DEVICES"] = "HTP0";
+                psi.ArgumentList.Add("--device"); psi.ArgumentList.Add("HTP0");
+                psi.ArgumentList.Add("--n-gpu-layers"); psi.ArgumentList.Add("all");
+                psi.ArgumentList.Add("--fit"); psi.ArgumentList.Add("off");
+                psi.ArgumentList.Add("--threads"); psi.ArgumentList.Add("4");
+                psi.ArgumentList.Add("--jinja");
+                psi.ArgumentList.Add("--no-webui");
+                psi.ArgumentList.Add("--alias"); psi.ArgumentList.Add(Path.GetFileNameWithoutExtension(modelPath));
+                // HTP 下视觉编码器与文本模型共用 HTP0 会话（VIT_COMPUTE=HTP0），
+                // 不走 OpenCL 的 --no-mmproj-offload 规避路径。
+                if (hasMmproj)
+                {
+                    psi.ArgumentList.Add("--mmproj"); psi.ArgumentList.Add(mmprojPath);
+                }
+            }
+            else
+            {
+                psi.ArgumentList.Add("--n-gpu-layers"); psi.ArgumentList.Add(gpuLayers.ToString());
+                // 不显式指定 --device：每个本地 build 只编入了单一 GPU 后端
+                // （OpenCL build 只有 OpenCL，Vulkan build 只有 Vulkan），省略时自动选中唯一设备。
+                // 显式写 "OpenCL0"/"Vulkan0" 会报 invalid device（实测 2026-12-05）。
+                if (hasMmproj)
+                {
+                    psi.ArgumentList.Add("--mmproj"); psi.ArgumentList.Add(mmprojPath);
+                    // 实测 2026-12-05：Qwen3.5 F16 mmproj（642MB）offload 到 Adreno OpenCL
+                    // 会在 load_model 阶段 0xC0000005 崩溃（Windows 多模态 projector offload 已知问题）。
+                    // 主模型仍全卸载 GPU 保持 ~15 t/s；projector 留 CPU，视觉推理实测正常。
+                    psi.ArgumentList.Add("--no-mmproj-offload");
+                    // projector 在 CPU：一张 1024px 图默认编码 ~768 token，视觉编码耗时 131s（实测）。
+                    // 限制到 256 token 后降到 50s（快 2.6x），仍能准确识别颜色/形状/位置；
+                    // 128 token 虽更快（36s）但描述变笼统，故取 256 作为质量/速度平衡点。
+                    psi.ArgumentList.Add("--image-max-tokens"); psi.ArgumentList.Add("256");
+                }
             }
             // Keep logs readable (llama.cpp logs to stderr).
             psi.EnvironmentVariables["GGML_LOG_LEVEL"] = "info";

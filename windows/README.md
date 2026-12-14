@@ -42,6 +42,22 @@ Vulkan 在 ≥4 层会乱码（见下文），所以 GPU 推理一律走 OpenCL�
 | CPU | 0 | 2.15 t/s | ✅ 正常 |
 | Vulkan | 全卸载 | 12.44 t/s | ❌ 乱码 |
 
+## NPU 后端：HTP（签名运行时）
+
+界面「推理后端」第 4 项 **HTP · 骁龙 NPU** 使用设备上验证过的签名 llama.cpp 运行时，
+把模型层全部加载到 Hexagon HTP0，不需要本地编译：
+
+- 运行时：`windows/Signed_llama_cpp_0707/`（`llama-server.exe` + `llama-server-impl.dll`
+  + `ggml-hexagon.dll` + 5 个 `libggml-htp-v*.so` skel + `libggml-htp.cat`）
+- 启动参数：`GGML_HEXAGON_DEVICES=HTP0`，`--device HTP0 --n-gpu-layers all --fit off`
+- 视觉编码器与文本模型共用 HTP0 会话（WebUI 配置写入 `vit_compute=HTP0`），规避 HTP1 崩溃
+- `windows/Signed_llama_cpp/` 是另一套签名 DLL 集合（不含 server exe），供打包脚本选用
+- 需要 Windows 11 ARM64 + OEM Qualcomm HTP/FastRPC 驱动与固件；加载失败直接报错，不回退 CPU
+
+RAG 的 NPU 语义检索运行时在 `windows/RagRuntime/`（QNN HTP）。按 `BUILD.md` 从批准的内部
+制品投放，二进制不入库；`Stage-RagRuntime.py` 可在 ARM64 Python 环境重建轻量运行时。
+完整打包流程见 `BUILD.md` / `Build-WindowsArm64.ps1`。
+
 ## 从源码构建 llama.cpp（ARM64）
 
 本机是 Snapdragon X Elite（ARM64）+ Adreno X1-85 GPU。有两套后端构建，产物各自独立：
@@ -130,4 +146,9 @@ Vulkan 后端仅在界面上作为「实验」保留，供复现对比；**GPU �
 | `configure_llama.ps1` | CMake 配置（Vulkan SDK，实验） |
 | `build_llama.ps1` | 编译 Vulkan 版 llama-server |
 | `make_vulkan_arm64_lib.ps1` | 从系统 ARM64 DLL 生成 Vulkan import lib |
-| `app-config.json` | 用户设置（gitignore，不入库）；`backend=opencl\|cpu\|vulkan` |
+| `BUILD.md` | HTP 版完整打包说明（签名运行时 / RAG NPU / WebUI overlay） |
+| `Build-WindowsArm64.ps1` | 打包 HTP 版 Win32 GUI（含签名校验与冒烟测试） |
+| `Stage-RagRuntime.py` | 在 ARM64 Python 环境重建 RAG NPU 运行时 |
+| `Signed_llama_cpp_0707/` | 签名 HTP 运行时（gitignore，需单独投放） |
+| `RagRuntime/` | QNN HTP 检索运行时（gitignore，需单独投放） |
+| `app-config.json` | 用户设置（gitignore，不入库）；`backend=opencl\|cpu\|vulkan\|htp` |

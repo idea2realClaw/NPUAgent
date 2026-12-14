@@ -1,0 +1,11 @@
+# Provisioned runtime binaries and staged Python packages.
+# See BUILD.md: runtime binaries are excluded from Git and must be provisioned
+# from an approved artifact (or rebuilt with Stage-RagRuntime.py).
+Signed_llama_cpp/
+Signed_llama_cpp_0707/
+RagRuntime/
+PythonAnimationPackages/
+
+# Local HTP smoke-test files (hard-coded local model paths)
+qnn_test.py
+qnn-test-config.json
