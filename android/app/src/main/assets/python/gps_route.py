@@ -347,6 +347,10 @@ def plot_track(points, loops, path):
             buf = io.BytesIO()
             fig.savefig(buf, format="png", dpi=110)
             ws.write_bytes("Python/GPSRoute/track_clean.png", buf.getvalue())
+            # Ownership sidecar: /gpsroute-image streams this PNG only when it belongs
+            # to the GPX the viewer is showing, so switching tracks never shows stale.
+            ws.write("Python/GPSRoute/track_clean.meta.json", json.dumps(
+                {"ok": True, "path": path or ""}, ensure_ascii=False))
     except Exception:
         pass
     return fig
@@ -1069,14 +1073,21 @@ def gps_route_hd_full(path=None, api_key=None, zmax=16):
     if not api_key:
         return {"ok": False, "error": "天地图 Key 为空"}
     import json as _json
-    # A completed legacy whole-bbox run is a superset of the near-track cache, so it
-    # also counts as ready — no need to download anything again after an app upgrade.
+    # Resolve the track this download belongs to. The viewer passes the selected path;
+    # when empty, use the newest GPX — same rule as the rest of the pipeline.
+    want = path or globals().get("GPX_PATH") or latest_gpx()
+    # A completed run only counts as ready if it was built for THIS track. A corridor
+    # cached for a different GPX must not be reused (its ±1km tiles may miss the new
+    # polyline), so an ownership mismatch falls through to a fresh download.
+    # Legacy markers with no path field are accepted for backward compatibility.
     for marker in (_FULL_NEAR_MARKER, _FULL_MARKER):
         try:
             if ws.exists(marker):
                 meta = _json.loads(ws.read(marker, max_chars=2000))
-                if meta.get("ok"):
+                marker_path = meta.get("path", "")
+                if meta.get("ok") and (not marker_path or not want or marker_path == want):
                     meta["cached"] = True
+                    meta["path"] = marker_path or want
                     return meta
         except Exception:
             pass
@@ -1145,7 +1156,7 @@ def gps_route_hd_full(path=None, api_key=None, zmax=16):
                    "corridor_m": _HD_CORRIDOR_M, "bounds": [west, south, east, north],
                    "tiles_total": total + cached_n, "tiles_downloaded": saved[0],
                    "tiles_already": cached_n, "tiles_failed": failed[0],
-                   "selected_tiles_per_layer": len(selected), "path": path or ""}
+                   "selected_tiles_per_layer": len(selected), "path": want}
     if total and failed[0]:
         if saved[0] == 0:
             err = "天地图瓦片下载失败（Key 无效或网络不可用）"

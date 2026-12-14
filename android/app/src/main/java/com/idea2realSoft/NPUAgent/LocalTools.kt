@@ -89,6 +89,20 @@ internal class LocalTools(
             .maxOrNull() ?: ""
     } catch (_: Exception) { "" }
 
+    /**
+     * Up to 20 newest GPX paths under GPSTrack/, lexicographic descending (same rule as
+     * latestGpxPath()). Powers the track picker in the viewer so the user can analyse and
+     * draw any recent recording, not just the newest one.
+     */
+    fun listGpxPaths(limit: Int = 20): List<String> = try {
+        workspace.files("GPSTrack")
+            .map { it.first }
+            .filter { it.startsWith("GPSTrack/") && it.endsWith(".gpx") }
+            .toList()
+            .sortedDescending()
+            .take(limit)
+    } catch (_: Exception) { emptyList() }
+
     private fun memoryRelative(path: String): String? {
         val clean = path.replace('\\', '/').trim().removePrefix("./")
         return when {
@@ -242,6 +256,32 @@ internal class LocalTools(
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
         return line.removePrefix("__NL_GPSROUTE_JSON__")
+    }
+
+    /**
+     * Regenerate the plain track PNG (Python/GPSRoute/track_clean.png) for a specific GPX.
+     * Used by /gpsroute-image when the cached PNG belongs to a different track. plot=True
+     * makes gps_route_report() call plot_track(), which writes the PNG plus an ownership
+     * sidecar. `path` may be empty to auto-select the newest GPX.
+     */
+    fun gpsRouteCleanImage(path: String): String {
+        val script = appContext.assets.open("python/gps_route.py")
+            .bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+        val scriptB64 = b64(script)
+        val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+        val code = buildString {
+            append("import json, base64\n")
+            append("g = {'__name__':'__gpsroute_clean__', 'workspace':workspace}\n")
+            append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+            append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+            append("r = g['gps_route_report']($pathExpr, None, True)\n")  // plot=True -> writes track_clean.png + sidecar
+            append("print('__NL_GPSROUTE_CLEAN_JSON__' + json.dumps({'ok': True, 'path': r.get('path','')}, ensure_ascii=False))\n")
+        }
+        val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_CLEAN_JSON__") }
+            ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
+        return line.removePrefix("__NL_GPSROUTE_CLEAN_JSON__")
     }
 
     /**

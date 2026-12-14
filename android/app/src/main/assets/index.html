@@ -133,11 +133,36 @@
   .gps-route-backdrop { position:fixed; inset:0; z-index:55; background:rgba(0,0,0,.42); }
   .gps-route-backdrop[hidden] { display:none; }
   .gps-route-card[hidden] { display:none; }
+  /* Track picker modal: popped by the top-bar route-analysis icon. Higher layer than the
+     analysis card so it can open on top; reuses .gps-route-card visual + .gpk-* list styles. */
+  /* Fixed 400px tall regardless of track count. Flex column so only .gpk-list scrolls,
+     keeping the header and the description pinned while the user swipes the list. */
+  .gps-picker-card { z-index:70; height:400px; max-height:400px; overflow:hidden; display:flex; flex-direction:column; }
+  .gps-picker-backdrop { z-index:65; }
+  .gps-picker-card .grc-head { flex-shrink:0; }
+  .gps-picker-card .grc-picker { flex:1; min-height:0; margin:0; max-height:none; overflow:hidden; display:flex; flex-direction:column; }
+  .gps-picker-card .gpk-title { flex-shrink:0; }
+  .gps-picker-card .gpk-list { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; -webkit-overflow-scrolling:touch; touch-action:pan-y; overscroll-behavior:contain; }
+  .gps-picker-card .gpk-item { touch-action:pan-y; }
+  .grc-head .gpk-close { flex-shrink:0; width:26px; height:26px; padding:0; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--text-secondary); cursor:pointer; font-size:16px; line-height:1; }
+  .grc-head .gpk-close:hover { color:var(--accent); }
   .grc-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
   .grc-head .grc-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .grc-map-btn { flex-shrink:0; width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--accent); cursor:pointer; }
   .grc-map-btn svg { width:18px; height:18px; display:block; }
   .grc-map-btn:disabled { opacity:.5; cursor:default; }
+  /* Track picker list styles (used inside the standalone picker modal). */
+  .grc-picker { margin:0 0 8px; padding:6px; border:1px solid var(--border); border-radius:10px; background:var(--bg-tertiary); max-height:690px; overflow:auto; }
+  .grc-picker[hidden] { display:none; }
+  .grc-picker .gpk-title { font-size:10.5px; color:var(--text-muted); padding:2px 6px 6px; }
+  .grc-picker .gpk-item { display:flex; align-items:center; gap:7px; width:100%; padding:7px 8px; margin-bottom:3px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-primary); font-size:11.5px; text-align:left; cursor:pointer; }
+  .grc-picker .gpk-item:hover { background:var(--bg-input); }
+  .grc-picker .gpk-item.sel { border-color:var(--accent); background:rgba(120,140,255,.14); }
+  .grc-picker .gpk-item .gpk-dot { width:6px; height:6px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
+  .grc-picker .gpk-item.sel .gpk-dot { background:var(--accent); }
+  .grc-picker .gpk-item .gpk-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .grc-picker .gpk-item .gpk-cur { font-size:9.5px; color:var(--accent); flex-shrink:0; }
+  .grc-picker .gpk-empty { font-size:11px; color:var(--text-muted); padding:8px 6px; }
   .grc-title { font-size:12px; font-weight:700; color:var(--text-secondary); }
   .grc-badge { font-size:11px; font-weight:650; padding:2px 8px; border-radius:999px; white-space:nowrap; }
   .grc-badge.closed { color:var(--success); border:1px solid rgba(76,175,80,.45); background:rgba(76,175,80,.12); }
@@ -222,7 +247,7 @@
     <header class="top-strip">
       <div class="top-title" id="topTitle">新对话</div>
       <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
-      <button id="gpsRouteBtn" class="gps-route-btn" type="button" aria-label="轨迹分析" title="分析工作目录最新的 GPX 轨迹，无需加载模型">
+      <button id="gpsRouteBtn" class="gps-route-btn" type="button" aria-label="选择轨迹并分析" title="选择最近 20 条轨迹进行分析（无需加载模型）">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="4,18 10,12 15,15 20,6"></polyline>
           <circle cx="4" cy="18" r="2" fill="currentColor" stroke="none"></circle>
@@ -234,6 +259,8 @@
       <button id="collapseToggle" type="button" aria-label="收起 LMTest 和设置" aria-expanded="true" title="收起 LMTest 和设置">⌃</button>
       <div id="gpsRouteBackdrop" class="gps-route-backdrop" hidden></div>
       <div id="gpsRouteCard" class="gps-route-card" hidden></div>
+      <div id="gpsPickerBackdrop" class="gps-route-backdrop gps-picker-backdrop" hidden></div>
+      <div id="gpsPickerCard" class="gps-route-card gps-picker-card" hidden></div>
       <div id="trackViewer" class="track-viewer" hidden></div>
     </header>
     <div id="banner"></div>
@@ -336,6 +363,8 @@ $('gpsTrack').addEventListener('change', async () => {
 });
 
 // 轨迹分析：headless 打 /gpsroute，不经过 LLM、不加载模型。渲染距离/圈数/闭合情况为可读卡片。
+// currentGpx = 当前选中的 GPX（'' 表示最新）；所有分析/画图端点都带它，保证一致。
+let currentGpx = '';          // workspace-relative path, e.g. GPSTrack/GPSTrack_2026_12_09_1.gpx
 const LOOP_COLORS = ['#4caf50','#6c63ff','#ff9800','#00bcd4','#e91e63','#8bc34a'];
 const fmtDist = m => (m >= 1000 ? (m/1000).toFixed(2)+' km' : Math.round(m)+' m');
 const fmtArea = a => (a >= 1e6 ? (a/1e6).toFixed(2)+' km²' : Math.round(a)+' m²');
@@ -359,9 +388,11 @@ function renderGpsRoute(r) {
   card.hidden = false;
   if (!r || !r.ok) {
     card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span></div>' +
-      '<div class="grc-err">' + esc(r && r.error ? r.error : '分析失败') + '</div>';
+      '<div class="grc-err">' + esc(r && r.error ? r.error : '分析失败') +
+      ' <button class="grc-retry" type="button">重试</button></div>';
     return;
   }
+  currentGpx = r.path || '';
   const loops = r.loops || [];
   const badge = r.closed
     ? '<span class="grc-badge closed">✓ 闭合 ' + r.loop_count + ' 圈</span>'
@@ -410,7 +441,10 @@ function attachTrackZoom(img) {
   let pinchDist = 0, pinchScale = 1, pinchMid = null;
   const MIN = 1, MAX = 16;
   const HD_TRIGGER = 1.4; // first online upgrade as soon as the user pinch-zooms in
-  const HD_STEP = 4;      // only fetch a new HD level once the user passes 4x the last render
+  // Requirement: on the z13 whole-track image, zooming in 2x (pinch or double-tap)
+  // immediately upgrades to the native z16 HD render. 2x keeps it responsive without
+  // firing on tiny accidental pinches; the 2x double-tap target below matches this.
+  const HD_STEP = 2;      // fetch the next HD level once the user passes 2x the last render
   const apply = () => {
     img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
     // Progressive HD: pan and zoom within 4x of the current cached image never fetch.
@@ -514,9 +548,10 @@ function attachTrackZoom(img) {
   };
   img.addEventListener('pointerup', end);
   img.addEventListener('pointercancel', end);
-  // Double-tap / double-click to toggle 1x <-> 3x, centered on the tap.
+  // Double-tap / double-click to toggle 1x <-> 2x, centered on the tap.
+  // 2x is exactly the z13 -> z16 upgrade threshold, so one double-tap loads HD.
   img.addEventListener('dblclick', (e) => {
-    const next = scale > 1.2 ? MIN : 3;
+    const next = scale > 1.2 ? MIN : 2;
     const r = img.getBoundingClientRect();
     const cx = e.clientX - (r.left + r.width / 2);
     const cy = e.clientY - (r.top + r.height / 2);
@@ -749,10 +784,11 @@ async function startHdFull(img) {
   // Download-once guard. It must NOT block re-rendering once the cache is ready.
   if (img._hdFullBusy) return;
   const card = hdProgressCard(v);
+  const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
   try {
     if (!img._hdFullDone) {
       let status = null;
-      try { status = await fetch('/gpsroute-hd-full-status?t=' + Date.now(), { cache:'no-store' }).then(r => r.json()); }
+      try { status = await fetch('/gpsroute-hd-full-status?path=' + encodeURIComponent(currentGpx) + '&t=' + Date.now(), { cache:'no-store' }).then(r => r.json()); }
       catch (_) {}
       if (!status || !status.ready) {
         const ok = await ensureTiandituKey();
@@ -760,14 +796,14 @@ async function startHdFull(img) {
         img._hdFullBusy = true; // only shield the in-flight bulk download
         try {
           card.show('正在下载轨迹附近 z16 离线地图（仅此一次）…');
-          const resp = await fetch('/gpsroute-hd-full?t=' + Date.now(), { cache:'no-store' });
+          const resp = await fetch('/gpsroute-hd-full?' + (currentGpx ? 'path=' + encodeURIComponent(currentGpx) + '&' : '') + 't=' + Date.now(), { cache:'no-store' });
           if (!resp.ok) throw new Error(await hdErrorText(resp));
           const j = await resp.json();
           if (!j || !j.ok) throw new Error((j && j.error) || 'full download failed');
           // Bulk download runs on a server thread; poll until the ready marker appears.
           for (let i = 0; i < 900; i++) { // up to ~30 min at 2s
             await new Promise(r => setTimeout(r, 2000));
-            status = await fetch('/gpsroute-hd-full-status?t=' + Date.now(), { cache:'no-store' }).then(r => r.json());
+            status = await fetch('/gpsroute-hd-full-status?path=' + encodeURIComponent(currentGpx) + '&t=' + Date.now(), { cache:'no-store' }).then(r => r.json());
             if (status && status.error) throw new Error(status.error);
             if (status && status.ready) break;
           }
@@ -847,7 +883,8 @@ async function upgradeToHd(img, targetZoom, opts) {
     if (!ok) return; // user cancelled — keep current image
     const offlineMode = !!(img._hdFullDone); // tiles already cached offline; this is a local mosaic, not a download
     card.show((offlineMode ? '正在从离线缓存拼接高清底图' : '正在下载在线高清底图') + ' · z' + z + '（' + areaLabel + '）…');
-    const src = '/gpsroute-hd-image?zoom=' + z + bbox + '&t=' + Date.now();
+    const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
+    const src = '/gpsroute-hd-image?zoom=' + z + bbox + pathParam + '&t=' + Date.now();
     const resp = await fetch(src, { cache:'no-store' });
     if (!resp.ok) throw new Error(await hdErrorText(resp));
     const blob = await resp.blob();
@@ -923,7 +960,9 @@ function renderTrackViewer() {
   }
   const withBase = trackViewerMode === 'basemap';
   // Base image is generated on demand; bust cache so a freshly regenerated image shows.
-  const src = (withBase ? '/gpsroute-map-image' : '/gpsroute-image') + '?t=' + Date.now();
+  // Pin every image request to the selected GPX so analysis and all views agree.
+  const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
+  const src = (withBase ? '/gpsroute-map-image' : '/gpsroute-image') + '?t=' + Date.now() + pathParam;
   const label = withBase
     ? '轨迹底图 · 省/市/河 · 离线'
     : '纯轨迹图 · track_clean.png';
@@ -1011,13 +1050,15 @@ function hideTrackViewer() {
   const km = document.getElementById('tvKeyModal');
   if (km) km.hidden = true;
 }
-async function loadGpsRoute() {
+function gpxPathQuery(path) { return path ? '?path=' + encodeURIComponent(path) : ''; }
+async function loadGpsRoute(path) {
   const btn = $('gpsRouteBtn'), card = $('gpsRouteCard');
+  const want = (path === undefined) ? currentGpx : path; // undefined = reuse current selection
   btn.disabled = true; btn.classList.add('busy');
   showGpsCard();
-  card.innerHTML = '<div class="grc-sub">正在读取最新 GPX 轨迹…</div>';
+  card.innerHTML = '<div class="grc-sub">正在读取 GPX 轨迹…</div>';
   try {
-    const resp = await fetchLocal('/gpsroute', { cache:'no-store' }, 3);
+    const resp = await fetchLocal('/gpsroute' + gpxPathQuery(want), { cache:'no-store' }, 3);
     let data;
     try { data = await resp.json(); }
     catch (_) { throw new Error('HTTP ' + resp.status + '：返回不是 JSON'); }
@@ -1030,14 +1071,67 @@ async function loadGpsRoute() {
     btn.disabled = false; btn.classList.remove('busy');
   }
 }
-$('gpsRouteBtn').addEventListener('click', async () => {
-  const btn = $('gpsRouteBtn'), card = $('gpsRouteCard');
-  if (!card.hidden && !btn.disabled) { hideGpsCard(); return; } // 再点收起浮层
-  await loadGpsRoute();
+
+// ---- Track picker modal (popped by the top-bar route-analysis icon) ----------------------
+// Listing the newest 10 GPX files and choosing one is now the ENTRY POINT for track analysis:
+// click the icon -> picker opens -> pick a track -> it becomes currentGpx, gets analyzed, and
+// every downstream image (plain / basemap / z16 HD) uses it. The analysis card no longer has
+// its own list button.
+function showGpsPicker() {
+  hideGpsCard(); // clear any open analysis card / viewer so layers never stack
+  const m = $('gpsPickerCard');
+  m.hidden = false;
+  $('gpsPickerBackdrop').hidden = false;
+  m.innerHTML = '<div class="grc-head"><span class="grc-title">选择轨迹 · 最近 20 条</span>' +
+    '<button class="gpk-close" type="button" aria-label="关闭" title="关闭">×</button></div>' +
+    '<div class="grc-picker"><div class="gpk-title">工作目录 GPSTrack/ · 点一条开始分析</div>' +
+    '<div class="gpk-list"><div class="gpk-empty">正在读取…</div></div></div>';
+  loadGpxList();
+}
+function hideGpsPicker() {
+  $('gpsPickerCard').hidden = true;
+  $('gpsPickerBackdrop').hidden = true;
+}
+// Populate the modal with the 10 newest GPX paths from the local server.
+async function loadGpxList() {
+  const list = $('gpsPickerCard').querySelector('.gpk-list');
+  if (!list) return;
+  try {
+    const resp = await fetchLocal('/gpsroute-list', { cache:'no-store' }, 3);
+    const data = await resp.json();
+    const files = (data && data.files) || [];
+    if (!files.length) { list.innerHTML = '<div class="gpk-empty">GPSTrack/ 下没有 .gpx 文件</div>'; return; }
+    list.innerHTML = files.map(p => {
+      const name = p.split('/').pop();
+      const sel = p === currentGpx || (!currentGpx && p === data.latest);
+      return '<button class="gpk-item' + (sel ? ' sel' : '') + '" type="button" data-path="' + esc(p) + '">' +
+        '<span class="gpk-dot"></span><span class="gpk-name">' + esc(name) + '</span>' +
+        (sel ? '<span class="gpk-cur">当前</span>' : '') + '</button>';
+    }).join('');
+  } catch (e) {
+    list.innerHTML = '<div class="gpk-empty">读取失败：' + esc(e && e.message ? e.message : e) + '</div>';
+  }
+}
+// The route-analysis icon now opens the picker instead of analyzing the newest track directly.
+$('gpsRouteBtn').addEventListener('click', () => { showGpsPicker(); });
+// Picker: choose a track, or close via X / backdrop.
+$('gpsPickerCard').addEventListener('click', (e) => {
+  if (e.target.closest('.gpk-close')) { e.stopPropagation(); hideGpsPicker(); return; }
+  const item = e.target.closest('.gpk-item');
+  if (item) {
+    e.stopPropagation();
+    const path = item.getAttribute('data-path') || '';
+    hideGpsPicker();
+    $('trackViewer').hidden = true; // close any open viewer so it reopens on the new track
+    currentGpx = path;              // make this THE current track for analysis + all images
+    loadGpsRoute(path);
+    return;
+  }
 });
-// 地图图标：弹出轨迹图（委托，因卡片内容动态重建）
+$('gpsPickerBackdrop').addEventListener('click', () => hideGpsPicker());
+// Analysis card: map icon + retry (delegated because card content is rebuilt).
 $('gpsRouteCard').addEventListener('click', (e) => {
-  if (e.target.closest('.grc-map-btn')) { e.stopPropagation(); showTrackViewer(); }
+  if (e.target.closest('.grc-map-btn')) { e.stopPropagation(); showTrackViewer(); return; }
   if (e.target.closest('.grc-retry')) { e.stopPropagation(); loadGpsRoute(); }
 });
 // 关闭：关闭按钮 / 图片浮层空白处 / 背景遮罩
