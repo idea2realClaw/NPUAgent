@@ -31,6 +31,24 @@ While the default model is loading and after Stop, the embedded view shows a loc
 
 Runtime needs Windows 11 ARM64, the Evergreen WebView2 Runtime, a compatible Qualcomm HTP/FastRPC driver and runtime (`libcdsprpc.dll` plus matching HTP firmware), Windows PowerShell 5.1, and the ARM64 Visual C++ runtime required by the llama.cpp DLLs if it is not already installed. The HTP skels in `Signed_llama_cpp` are covered by a catalog whose signature verifies as Microsoft Windows Hardware Compatibility Publisher. The packaging script does not enable `TESTSIGNING`, alter BCD/Secure Boot, or install certificates. A valid catalog signature alone does not prove that a particular device's driver/firmware will load the skels or that inference works; verify HTP enumeration and real inference separately. Do not weaken system security settings without the device owner's explicit consent.
 
+### FastRPC host library (dspqueue) requirement
+
+`ggml-hexagon.dll` resolves the symbol `dspqueue_create` from `libcdsprpc.dll` at startup. This symbol belongs to the newer DSPQueue API and is **not** present in older FastRPC 10.x libraries (e.g. `qcadsprpc8380.inf` 1.0.4188.8400, 2024-12, ~367 KB, only 39 `remote_handle_*`/`rpcmem_*` exports). If the host-side `libcdsprpc.dll` lacks it, `--list-devices` fails with `failed to dlsym dspqueue_create` / `invalid device: HTP0`, and even `--device OpenCL0` fails because hexagon backend registration aborts.
+
+Verified working source (2026-12-14, Snapdragon X Elite X1E80100 / HONOR MagicBook Art 14): install the **Qualcomm Hexagon NPU Driver v1.3.1.0** package (X-Elite driver 30.0.225.10000) and use the `libcdsprpc.dll` it stages under:
+
+```
+C:\Windows\System32\DriverStore\FileRepository\qcnspmcdm8380.inf_arm64_*\libcdsprpc.dll
+```
+
+That DLL is ~611 KB and exports 48 symbols including all 11 `dspqueue_*` functions (`dspqueue_create`, `dspqueue_export`, `dspqueue_write`, `dspqueue_read`, `dspqueue_peek`, `dspqueue_close`, ...). It depends only on system DLLs, so it can be staged next to the runtime:
+
+```
+copy <DriverStore>\qcnspmcdm8380.inf_arm64_*\libcdsprpc.dll windows\Signed_llama_cpp_0707\libcdsprpc.dll
+```
+
+To confirm a library is suitable: it must export `dspqueue_create` (check with `dumpbin /exports` or a PE export-table read); the old `qcadsprpc8380` DLL does not. With the new DLL in place, the runtime loads the model onto `HTP0` and prints `backend=HTP0` in the warmup log. On this host the CLIP vision graph reports one unsupported `UPSCALE f32` op and falls back to CPU for that projector step (accuracy fine, slower vision encode); the LLM decoder itself runs fully on NPU (~15.9 tok/s, prompt ~78 tok/s).
+
 ## Optional user data
 
 The build stages the checked-in history and biography indexes in the paths used by the Windows WebUI skills (`data\ershisi\ershisi.db` and `data\Biographies\Biographies.db`). `serve.ps1` creates the separate conversation-history database `data\chats.db` at runtime. The default Qwen GGUF and matching mmproj are copied to `models`; other models and raw corpus source text are not copied. `Memory\Soul.md` and `skills\*\SKILL.md` are included baseline assets and can be edited in the package.

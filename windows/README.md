@@ -54,6 +54,15 @@ Vulkan 在 ≥4 层会乱码（见下文），所以 GPU 推理一律走 OpenCL�
 - `windows/Signed_llama_cpp/` 是另一套签名 DLL 集合（不含 server exe），供打包脚本选用
 - 需要 Windows 11 ARM64 + OEM Qualcomm HTP/FastRPC 驱动与固件；加载失败直接报错，不回退 CPU
 
+**实测通过（2026-12-14，X1E80100 / MagicBook Art 14）**：安装 **Qualcomm Hexagon NPU Driver v1.3.1.0**
+后，把驱动目录 `C:\Windows\System32\DriverStore\FileRepository\qcnspmcdm8380.inf_arm64_*\libcdsprpc.dll`
+（~611KB，导出 11 个 `dspqueue_*` 函数）复制到运行时目录，裸 `llama-server.exe` 即可把
+Qwen3.5-4B GGUF 全层加载到 HTP0：文本生成 **~15.9 t/s**、prompt **~78 t/s**，多模态
+（mmproj）视觉问答也正常。旧驱动 `qcadsprpc8380.inf` 的 `libcdsprpc.dll` 不含
+`dspqueue_create`，会报 `failed to dlsym dspqueue_create`，换成上面的新版库即可解决。
+详见 `BUILD.md`「FastRPC host library (dspqueue) requirement」。视觉编码器有一个
+`UPSCALE f32` 算子在 HTP 上不支持会回退 CPU（结果正确、编码稍慢），文本解码全程在 NPU。
+
 RAG 的 NPU 语义检索运行时在 `windows/RagRuntime/`（QNN HTP）。按 `BUILD.md` 从批准的内部
 制品投放，二进制不入库；`Stage-RagRuntime.py` 可在 ARM64 Python 环境重建轻量运行时。
 完整打包流程见 `BUILD.md` / `Build-WindowsArm64.ps1`。
