@@ -127,6 +127,13 @@
   .gps-route-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; }
   .gps-route-btn svg { width:20px; height:20px; display:block; }
   .gps-route-btn.busy svg { opacity:.5; }
+  /* Recording button: mic icon; red pulsing dot while recording. */
+  .rec-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; position:relative; }
+  .rec-btn svg { width:20px; height:20px; display:block; }
+  .rec-btn.recording { color:#e5484d; border-color:#e5484d; }
+  .rec-btn.recording::after { content:''; position:absolute; width:7px; height:7px; border-radius:50%; background:#e5484d; right:3px; top:3px; animation:rec-pulse 1s ease-in-out infinite; }
+  @keyframes rec-pulse { 0%,100%{opacity:1;transform:scale(1);} 50%{opacity:.35;transform:scale(.7);} }
+  .rec-btn:disabled { opacity:.6; }
   /* fixed + transform keeps the card truly centered in the viewport regardless of focus mode.
      A translucent backdrop gives a modal feel and provides a tap-outside-to-close target. */
   .gps-route-card { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60; width:min(340px, calc(100vw - 40px)); max-height:76vh; overflow:auto; padding:14px; border:1px solid var(--border-light); border-radius:var(--radius); background:var(--bg-input); box-shadow:0 18px 48px rgba(0,0,0,.5); }
@@ -247,6 +254,14 @@
     <header class="top-strip">
       <div class="top-title" id="topTitle">新对话</div>
       <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+      <button id="recBtn" class="rec-btn" type="button" aria-label="录音转文字" title="按下开始录音，再按停止并在后台转写为文字">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+          <path d="M5 11a7 7 0 0 0 14 0"></path>
+          <line x1="12" y1="18" x2="12" y2="21"></line>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+        </svg>
+      </button>
       <button id="gpsRouteBtn" class="gps-route-btn" type="button" aria-label="选择轨迹并分析" title="选择最近 20 条轨迹进行分析（无需加载模型）">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <polyline points="4,18 10,12 15,15 20,6"></polyline>
@@ -361,6 +376,81 @@ $('gpsTrack').addEventListener('change', async () => {
     alert('GPS 跟踪设置失败：' + (e && e.message ? e.message : e));
   }
 });
+
+// ---- Voice recording -> on-device ASR -> text file ----------------------------------------
+// Tap the mic to start recording; tap again to stop. Stop triggers background whisper.cpp
+// (Vulkan/Adreno) transcription that saves Rec_YYYY_MM_DD_N.txt in /sdcard/NPUAgent/recording/.
+const recBtn = $('recBtn');
+let recBusy = false;
+function recSetState(recording) {
+  if (!recBtn) return;
+  recBtn.classList.toggle('recording', !!recording);
+  recBtn.title = recording ? '正在录音… 再按一次停止并转写' : '按下开始录音，再按停止并在后台转写为文字';
+}
+async function recStatus() {
+  if (!nativeAndroid || !recBtn) return { ok:false, supported:false };
+  try {
+    return JSON.parse(window.LocalLLMNative.recordingStatus());
+  } catch (_) { return { ok:false, supported:false }; }
+}
+function recInit() {
+  if (!nativeAndroid || !recBtn) { if (recBtn) recBtn.style.display = 'none'; return; }
+  let st = { supported:false };
+  try { st = JSON.parse(window.LocalLLMNative.isAsrAvailable()); } catch (_) {}
+  if (!st.supported || !st.ok) {
+    recBtn.style.display = 'none'; // ASR native lib not bundled -> hide the button
+    return;
+  }
+  recStatus().then(s => recSetState(s.recording));
+}
+if (recBtn) recBtn.addEventListener('click', async () => {
+  if (!nativeAndroid || recBusy) return;
+  recBusy = true; recBtn.disabled = true;
+  try {
+    const st = await recStatus();
+    if (st.recording) {
+      // Stop recording; Kotlin transcribes on a background thread and calls back
+      // window.onAsrResult(json) when done (ASR is slow, must not block WebView).
+      recSetState(false);
+      const raw = window.LocalLLMNative.stopRecordingAndTranscribe();
+      let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
+      if (!res.ok) { alert('录音停止失败：' + (res.error || '未知错误')); return; }
+      console.log('recording saved, ASR in background:', res.path);
+    } else {
+      // Check/request RECORD_AUDIO permission, then start.
+      const raw = window.LocalLLMNative.startRecording();
+      let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
+      if (!res.ok) { alert(res.error || '无法开始录音'); return; }
+      recSetState(true);
+    }
+  } catch (e) {
+    alert('录音失败：' + (e && e.message ? e.message : e));
+  } finally {
+    recBusy = false; recBtn.disabled = false;
+  }
+});
+// Kotlin auto-starts recording right after RECORD_AUDIO is granted; sync button state.
+window.addEventListener('asrperm', function (e) {
+  const res = e.detail;
+  if (res && res.ok && res.recording) recSetState(true);
+});
+// Called from Kotlin (background ASR thread) once transcription finishes.
+window.onAsrResult = function (raw) {
+  let res; try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (_) { return; }
+  if (!res || !res.ok) {
+    const box = $('input');
+    if (box) { box.value = (box.value ? box.value + '\n' : '') + '[ASR失败] ' + (res && res.error ? res.error : '未知错误'); }
+    return;
+  }
+  const box = $('input');
+  if (box && res.text) {
+    box.value = (box.value ? box.value + '\n' : '') + res.text;
+    box.focus();
+    box.scrollTop = box.scrollHeight;
+  }
+  console.log('ASR saved:', res.txt_path, 'backend:', res.backend, 'ms:', res.elapsed_ms);
+};
+recInit();
 
 // 轨迹分析：headless 打 /gpsroute，不经过 LLM、不加载模型。渲染距离/圈数/闭合情况为可读卡片。
 // currentGpx = 当前选中的 GPX（'' 表示最新）；所有分析/画图端点都带它，保证一致。

@@ -86,6 +86,7 @@ class MainActivity : Activity() {
         const val REQ_NOTIFICATION = 106
         const val REQ_LOCATION_MEDIA = 107
         const val REQ_STORAGE = 109
+        const val REQ_RECORD_AUDIO = 110
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val GPS_TRACKING_PREF = "gps_tracking_enabled"
@@ -107,6 +108,9 @@ class MainActivity : Activity() {
         } catch (_: Exception) {
             // Already started (e.g. process recreation) — safe to ignore.
         }
+        // NOTE: vendor OpenCL cannot be dlopen'd from a normal app's classloader namespace
+        // (verified on device 2026-12-15); ASR uses whisper.cpp's Vulkan backend instead.
+        // libwhisper_asr.so is loaded lazily by WhisperAsr.init() on first use.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         contextSize = prefs.getInt("context_size", 16_384).coerceIn(12_288, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
@@ -328,6 +332,123 @@ class MainActivity : Activity() {
                         }
                     }
                     return result
+                }
+
+                // ---- Voice recording -> on-device whisper.cpp ASR ----------------------------
+                /** Whether the ASR native library (libwhisper_asr.so) loaded successfully. */
+                @JavascriptInterface
+                fun isAsrAvailable(): String = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("supported", WhisperAsr.isAvailable())
+                    .toString()
+
+                @JavascriptInterface
+                fun recordingStatus(): String = AudioRecorder.statusJson()
+
+                /** Current ASR backend ("cpu" default / "vulkan" opt-in) and lib availability. */
+                @JavascriptInterface
+                fun asrBackend(): String = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("backend", WhisperAsr.backend())
+                    .put("supported", WhisperAsr.isAvailable())
+                    .toString()
+
+                /** Switch ASR backend at runtime. useGpu=true re-enables Vulkan (may be buggy on Adreno). */
+                @JavascriptInterface
+                fun setAsrBackend(useGpu: Boolean): String {
+                    WhisperAsr.setUseGpu(useGpu)
+                    return asrBackend()
+                }
+
+                /**
+                 * Re-transcribe an existing recording in /sdcard/NPUAgent/recording/ by file name
+                 * (e.g. "Rec_2026_12_15_4.wav"). Useful for diagnosing backend quality without
+                 * recording new audio. Runs on a background thread; result via window.onAsrResult(json).
+                 */
+                @JavascriptInterface
+                fun transcribeRecFile(fileName: String): String {
+                    val app = this@MainActivity.applicationContext
+                    val doc = try {
+                        ExternalStorage.root(app)?.findFile("recording")?.findFile(fileName)
+                    } catch (_: Exception) { null }
+                    if (doc == null || !doc.exists() || !doc.isFile) {
+                        return org.json.JSONObject().put("ok", false)
+                            .put("error", "录音文件不存在：$fileName").toString()
+                    }
+                    val ctx = app
+                    val uri = doc.uri.toString()
+                    Thread({
+                        try {
+                            val asrJson = WhisperAsr.transcribeToTxt(ctx, uri)
+                            mainHandler.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    webView.evaluateJavascript("window.onAsrResult($asrJson)", null)
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            val err = org.json.JSONObject().put("ok", false)
+                                .put("error", "识别异常：${e.message}").toString()
+                            mainHandler.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    webView.evaluateJavascript("window.onAsrResult($err)", null)
+                                }
+                            }
+                        }
+                    }, "asr-retranscribe").apply { isDaemon = true }.start()
+                    return org.json.JSONObject().put("ok", true).put("file", fileName).toString()
+                }
+
+                /**
+                 * Start recording. Requests RECORD_AUDIO on the UI thread if not yet granted;
+                 * the actual capture begins on the next tap after the grant.
+                 */
+                @JavascriptInterface
+                fun startRecording(): String {
+                    if (!AudioRecorder.hasPermission(this@MainActivity)) {
+                        mainHandler.post {
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                                REQ_RECORD_AUDIO
+                            )
+                        }
+                        return org.json.JSONObject()
+                            .put("ok", false)
+                            .put("error", "已弹出录音权限请求，请允许后再按一次录音")
+                            .toString()
+                    }
+                    return AudioRecorder.start(this@MainActivity)
+                }
+
+                /**
+                 * Stop recording and transcribe on a background thread. The WAV is written to
+                 * /sdcard/NPUAgent/recording/ synchronously; the slow ASR step runs off the
+                 * WebView thread and reports back via window.onAsrResult(json).
+                 */
+                @JavascriptInterface
+                fun stopRecordingAndTranscribe(): String {
+                    val res = org.json.JSONObject(AudioRecorder.stop())
+                    if (!res.optBoolean("ok", false)) return res.toString()
+                    val wavUri = AudioRecorder.latestWav().optString("uri", "")
+                    val ctx = this@MainActivity.applicationContext
+                    Thread({
+                        try {
+                            val asrJson = WhisperAsr.transcribeToTxt(ctx, wavUri)
+                            mainHandler.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    webView.evaluateJavascript("window.onAsrResult($asrJson)", null)
+                                }
+                            }
+                        } catch (e: Throwable) {
+                            android.util.Log.w("MainActivity", "ASR background failed: ${e.message}")
+                            val err = org.json.JSONObject().put("ok", false).put("error", "识别异常：${e.message}").toString()
+                            mainHandler.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    webView.evaluateJavascript("window.onAsrResult($err)", null)
+                                }
+                            }
+                        }
+                    }, "asr-transcribe").apply { isDaemon = true }.start()
+                    return res.toString()
                 }
             }, "LocalLLMNative")
             webViewClient = object : WebViewClient() {
@@ -578,6 +699,19 @@ class MainActivity : Activity() {
         if (requestCode == REQ_NOTIFICATION) {
             val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
             Toast.makeText(this, if (granted) "通知已允许，推理服务将常驻" else "未允许通知，锁屏后模型可能被系统回收", Toast.LENGTH_LONG).show()
+        }
+        if (requestCode == REQ_RECORD_AUDIO) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                // Auto-start recording right after the user grants, so one tap suffices.
+                val res = AudioRecorder.start(this)
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('asrperm',{detail:$res}))", null
+                )
+                Toast.makeText(this, "录音权限已允许，开始录音", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "未允许录音权限，无法录音转文字", Toast.LENGTH_LONG).show()
+            }
         }
         if (requestCode == REQ_LOCATION_MEDIA) {
             val all = grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED }

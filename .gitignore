@@ -248,4 +248,8 @@ logs/
 .edit_trash/
 .workbuddy/
 
+# ASR 本地大文件：模型临时副本 + whisper.cpp 源码/构建产物（so 已入 jniLibs，不依赖源码构建 APK）
+.asr-tmp/
+third_party/whisper.cpp/
+
 .DS_Store

@@ -7,6 +7,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Voice recording: ASR via whisper.cpp (Vulkan/Adreno). Runtime-granted. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Location: exposed through the get_location tool (runtime-granted, coarse or fine). -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
@@ -30,6 +32,8 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <!-- FastRPC library needed by the Hexagon HTP backend on Android 12+. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <!-- Vulkan loader (Adreno GPU) used by whisper.cpp ASR. -->
+        <uses-native-library android:name="libvulkan.so" android:required="false" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"

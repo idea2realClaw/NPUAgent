@@ -33,3 +33,8 @@ add_subdirectory("${LLAMA_ROOT}" "${CMAKE_CURRENT_BINARY_DIR}/llama.cpp")
 add_library(local_llm_android SHARED llama_android.cpp)
 target_link_libraries(local_llm_android PRIVATE llama-server-impl android log)
 target_compile_options(local_llm_android PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# NOTE: OpenCL probe removed. On-device verification showed a normal app's classloader
+# namespace cannot dlopen vendor libOpenCL.so; ASR uses whisper.cpp + Vulkan instead.
+# libwhisper_asr.so and its libwgml*/libwhisper.so deps are prebuilt into jniLibs/arm64-v8a/
+# (see docs/WHISPER_ASR.md); they are NOT built here to keep the llama.cpp ggml isolated.
