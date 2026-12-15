@@ -1,0 +1,15 @@
+=== 场景1: 关闭 prompt 缓存，连续发 3 次相同 ~3.2K prompt ===
+  第1次(cache off): prompt_n=3199 prefill=5.79s @ 552.0 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=5.93s
+  第2次(cache off): prompt_n=3199 prefill=5.78s @ 553.3 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=5.79s
+  第3次(cache off): prompt_n=3199 prefill=5.80s @ 551.8 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=5.83s
+
+=== 场景2: 开启 prompt 缓存(cache_prompt=true)，先冷启动再连续 3 次相同前缀 ===
+  冷启动          : prompt_n=4 prefill=0.14s @ 28.3 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.16s
+  第1次(cache on) : prompt_n=4 prefill=0.14s @ 28.3 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.16s
+  第2次(cache on) : prompt_n=4 prefill=0.14s @ 28.3 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.15s
+  第3次(cache on) : prompt_n=4 prefill=0.15s @ 27.3 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.17s
+
+=== 场景3: 相同前缀 + 不同后缀(模拟多轮对话追加), cache on ===
+  追加问题0       : prompt_n=10 prefill=0.31s @ 32.2 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.34s
+  追加问题1       : prompt_n=10 prefill=0.32s @ 31.4 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.34s
+  追加问题2       : prompt_n=10 prefill=0.32s @ 31.0 tok/s | decode=1tok in 0.00s @ 0.00 tok/s | wall=0.34s

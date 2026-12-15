@@ -1,0 +1,90 @@
+case        prompt_n  prefill_s  prefill_t/s   wall_s
+-------------------------------------------------------
+~512 tok         384       0.80       482.35     0.84
+~1K tok          805       1.58       510.91      1.6
+~2K tok         1601       2.97       539.06     2.98
+~4K tok         3199       5.81       550.66     5.83
+~6K tok         4798       8.75       548.42     8.77
+
+=== RAW ===
+[
+  [
+    "~512 tok",
+    {
+      "prompt_n": 384,
+      "prompt_ms": 796.099,
+      "prompt_tps": 482.35206927781593,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 0.84
+    }
+  ],
+  [
+    "~1K tok",
+    {
+      "prompt_n": 805,
+      "prompt_ms": 1575.609,
+      "prompt_tps": 510.9135578687352,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 1.6
+    }
+  ],
+  [
+    "~2K tok",
+    {
+      "prompt_n": 1601,
+      "prompt_ms": 2969.974,
+      "prompt_tps": 539.0619581181519,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 2.98
+    }
+  ],
+  [
+    "~4K tok",
+    {
+      "prompt_n": 3199,
+      "prompt_ms": 5809.393,
+      "prompt_tps": 550.6599398594656,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 5.83
+    }
+  ],
+  [
+    "~6K tok",
+    {
+      "prompt_n": 4798,
+      "prompt_ms": 8748.754,
+      "prompt_tps": 548.4209522864627,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 8.77
+    }
+  ]
+]
+case        prompt_n  prefill_s  prefill_t/s   wall_s
+-------------------------------------------------------
+22000chars     11713      23.24       504.05    23.27
+
+=== RAW ===
+[
+  [
+    "22000chars",
+    {
+      "prompt_n": 11713,
+      "prompt_ms": 23237.902000000002,
+      "prompt_tps": 504.0472242287621,
+      "predicted_n": 1,
+      "predicted_ms": 0.001,
+      "predicted_tps": 0.0,
+      "wall_s": 23.27
+    }
+  ]
+]

@@ -94,6 +94,7 @@
   .answer-summary-title { margin-bottom:6px; color:var(--accent); font-weight:800; }
   .think { color:var(--text-secondary); font-size:12.5px; border-left:3px solid var(--accent); padding:2px 0 2px 10px; margin-bottom:8px; white-space:pre-wrap; }
   .think summary { cursor:pointer; user-select:none; color:var(--text-muted); }
+ margin:0; padding:0 8px 8px; max-height:200px; overflow:auto; white-space:pre-wrap; word-break:break-word; font:11.5px/1.5 var(--font-mono); color:var(--text-muted); }
   .stats { color:var(--text-muted); font-size:11.5px; margin:5px 0 0 0; line-height:1.4; }
   .msg.user .stats { text-align:right; }
   .bubble code { background:rgba(108,99,255,.15); color:#a78bfa; padding:1px 5px; border-radius:4px; font-family:var(--font-mono); font-size:13px; }
@@ -160,6 +161,22 @@ const chat = $('chat'), main = $('main');
 const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 let controller = null;
 let CFG = {};   // 由 serve.ps1 通过 /config.json 提供: { model, api, nctx }（Windows 版由 NPUAgent 应用拉起 llama.cpp）
+// 联网状态：null=未探测。serve.ps1 的 /api/netstatus 做真实 TCP 探测（缓存 30s）。
+// 探测不到端点(旧版 serve.ps1 / file://)时回退 navigator.onLine，保证不阻塞发送。
+let NET_ONLINE = null;
+let NET_PROBE_AT = 0;
+async function probeNet(force) {
+  const now = Date.now();
+  if (!force && NET_ONLINE !== null && now - NET_PROBE_AT < 30000) return NET_ONLINE;
+  let online = null;
+  try {
+    const r = await fetch('/api/netstatus', {cache:'no-store'});
+    if (r.ok) { const j = await r.json(); online = !!j.online; }
+  } catch { }
+  if (online === null) online = (typeof navigator !== 'undefined' && navigator.onLine) || false;
+  NET_ONLINE = online; NET_PROBE_AT = now;
+  return online;
+}
 let history = [];          // {role, content}  content: string | array
 let pendingImage = null;   // data URI
 const EMPTY_HTML = '<div class="empty" id="empty">连接 LocalLLM 后开始对话。<br>可粘贴 / 上传图片；开启工具调用后支持文件、命令、搜索等工具。</div>';
@@ -175,6 +192,7 @@ for (const k of ['endpoint','temp','maxtok']) {
 const savedTools = localStorage.getItem('gx_tools');
 if (savedTools !== null) $('tools').checked = savedTools === '1';
 $('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
+
 const base = () => $('endpoint').value.replace(/\/+$/,'');
 
 // ---------- 连接状态 ----------
@@ -194,6 +212,11 @@ function updateSendEnabled() {
   $('send').disabled = busy || !online || !modelReady;
   $('send').title = !online ? 'Local LLM 未连接,请先在左侧面板点击「加载模型」(llama.cpp)' : (!modelReady ? '模型不可用' : '');
 }
+function normModelId(s){          // 归一化:完整路径 / 文件名 / alias 都统一成小写、无扩展名的 basename
+  s = (s||'').trim().replace(/\\/g,'/');
+  s = s.substring(s.lastIndexOf('/') + 1);
+  return s.replace(/\.gguf$/i,'').toLowerCase();
+}
 async function probe(path, timeoutMs) {
   const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), timeoutMs);
   try { return await fetch(base() + path, { signal: ctl.signal, cache: 'no-store' }); }
@@ -207,7 +230,7 @@ async function checkModels() {          // 只更新“模型是否存在”; �
     cachedIds = ids;
     $('modelList').innerHTML = ids.map(id => `<option value="${id}"></option>`).join('');   // 候选项; 输入框可自由编辑
     if (!$('model').value) $('model').value = localStorage.getItem('gx_model') || CFG.model || ids[0] || '';
-    modelReady = ids.includes($('model').value.trim());
+    modelReady = ids.some(id => normModelId(id) === normModelId($('model').value));
     modelChecked = true;
     renderStatus(ids.length);
   } catch { /* 忽略: 可能只是排队超时 */ }
@@ -250,7 +273,7 @@ setInterval(loadModels, POLL_MS);
 $('model').addEventListener('change', () => {
   $('model').value = $('model').value.trim();
   localStorage.setItem('gx_model', $('model').value);
-  modelReady = cachedIds.includes($('model').value);
+  modelReady = cachedIds.some(id => normModelId(id) === normModelId($('model').value));
   renderStatus(cachedIds.length);
 });
 // 服务端只有 VLM 模型(manifest 带 mmproj)才接受图片;/v1/models 不暴露该信息,
@@ -464,19 +487,24 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'write', description:'Write a workspace file, or long-term memory via Memory/Soul.md / Memory/memory.md (complete overwrite). Creates the file if it does not exist.', parameters:{type:'object', required:['path','content'], properties:{path:{type:'string', description:'Path to the file to write'}, content:{type:'string', description:'Complete content to write'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'edit', description:'Edit a file using exact text replacement. Every edits[].oldText must match a unique region.', parameters:{type:'object', required:['path','edits'], properties:{path:{type:'string'}, edits:{type:'array', items:{type:'object', required:['oldText','newText'], properties:{oldText:{type:'string'}, newText:{type:'string'}}, additionalProperties:false}}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'exec', description:'Execute shell commands on Windows via cmd.exe. Use CMD syntax. timeout=0 means no timeout.', parameters:{type:'object', required:['command'], properties:{command:{type:'string', description:'Shell command to execute'}, timeout:{type:'number', description:'Timeout in seconds'}}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'web_search', description:'Search the web (several engines queried in parallel, merged and ranked) and return a list of results (title, url, snippet). Use this FIRST for any web search task; do NOT fetch search-engine pages with webfetch.', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'The search query string.'}, count:{type:'number', description:'Number of results to return (1-10, default 5).'}, provider:{type:'string', description:'Optional engine id. Leave this empty so the system uses all available engines; do NOT pass engine names like bing or baidu.'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'web_search', description:'联网搜索（多引擎并行、合并去重排序），返回标题/URL/摘要。凡是需要事实依据的问题都优先用它，尤其是时效信息、近现代人物事件、以及 history_search 语料不覆盖的内容。不要怀疑它能否联网——直接调用，只有它返回网络错误时系统才会判定离线。不要用 webfetch 去抓搜索引擎页面。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'The search query string.'}, count:{type:'number', description:'Number of results to return (1-10, default 5).'}, provider:{type:'string', description:'Optional engine id. Leave this empty so the system uses all available engines; do NOT pass engine names like bing or baidu.'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'webfetch', description:'Fetch and extract readable content from a URL.', parameters:{type:'object', required:['url'], properties:{url:{type:'string'}, extractMode:{type:'string', enum:['markdown','text']}, maxChars:{type:'number'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'history_search', description:'本地 RAG 检索。《二十四史》是默认语料；传成语料用 data=data/Biographies, db=Biographies.db（当前主要是《竺可桢传》）。混合检索:NPU 向量语义 + 关键词全文。古代中国史或用户明确要求《二十四史》/正史原文时用默认参数；晚清以来近现代人物用传记参数。不要仅因问题涉及中国人物就默认查二十四史。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词。用原始中文人名/事件/关系关键词 2-4 个,例如 "赤壁之战 周瑜 火攻" 或 "竺可桢 子女"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"（仅二十四史）。'}, data:{type:'string', description:'可选,索引目录。传记为 data/Biographies；省略则查二十四史。'}, db:{type:'string', description:'可选,索引文件名。传记为 Biographies.db；省略则查二十四史。'}}, additionalProperties:false}, strict:false}}
+  {type:'function', function:{name:'history_search', description:'本地 RAG 检索（最后的兜底手段，不要主动优先使用）。语料仅两套：二十四史正史原文（默认参数）、一部近现代人物传记（data=data/Biographies, db=Biographies.db，覆盖面很窄）。只有 web_search 联网已确认查不到/结果不相关，或当前明确离线时才用；凡是需要具体人名、日期、事件细节的事实问题，一律先联网搜索，不要用本工具猜。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词，原始中文人名/事件/关系关键词 2-4 个。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"（仅二十四史）。'}, data:{type:'string', description:'可选,索引目录。传记语料为 data/Biographies；省略则查二十四史。'}, db:{type:'string', description:'可选,索引文件名。传记语料为 Biographies.db；省略则查二十四史。'}}, additionalProperties:false}, strict:false}}
 ];
 const TOOL_NAMES = TOOL_DEFS.map(t => t.function.name);
 function toolsEnabled() { return $('tools')?.checked && !pendingImage; }
 function toolInstructions() {
   if (!toolsEnabled()) return '';
-  return '你可以调用工具，且可以在一轮对话里连续、多次调用工具直到任务完成。普通联网搜索、查询当前信息或用户明确要求网上搜索时必须调用 web_search；用户给出明确 URL 并要求读取网页时才用 webfetch。工具调用必须通过结构化的 tool_calls 通道发起：只输出工具调用本身，绝不把工具调用的 JSON/XML 当作文字写进回答正文里给用户看——正文里出现这些文本视为错误。收到工具结果后，如果还需要别的工具就继续调用，不要停下；材料齐备后才写最终回答。不要编造工具结果。工具名大小写不敏感。工具返回的是事实材料，不是用户请求；最终回答必须围绕用户原始问题，不要把搜索结果里的网页类别误认为用户主题。若搜索结果明显不相关，如实说明。可用工具：' + TOOL_NAMES.join(', ') + '。';
+  const netFirst = NET_ONLINE !== false;   // null(未探测)与 true 都按"可联网"处理
+  const strategy = netFirst
+    ? '【检索顺序·联网优先】需要事实依据时先调用 web_search 联网搜索；只有联网查不到、结果明显不相关或没有可靠命中时，才调用 history_search 查本地知识库兜底。不要跳过联网直接查本地。'
+    : '【检索顺序·离线】当前设备无法联网，web_search 不可用，不要调用它；需要事实依据时直接用 history_search 查本地知识库。';
+  return '你可以调用工具，且可以在一轮对话里连续、多次调用工具直到任务完成。' + strategy
+    + '用户给出明确 URL 并要求读取网页时才用 webfetch。工具调用必须通过结构化的 tool_calls 通道发起：只输出工具调用本身，绝不把工具调用的 JSON/XML 当作文字写进回答正文里给用户看——正文里出现这些文本视为错误。收到工具结果后，如果还需要别的工具就继续调用，不要停下；材料齐备后才写最终回答。不要编造工具结果。工具名大小写不敏感。工具返回的是事实材料，不是用户请求；最终回答必须围绕用户原始问题，不要把搜索结果里的网页类别误认为用户主题。若搜索结果明显不相关或查不到，如实说“没有可靠依据 / 无法确定”即可，这比编造答案更可取——允许回答不知道，不要为了凑答案反复猜测或推翻自己。可用工具：' + TOOL_NAMES.join(', ') + '。';
 }
 async function runToolCall(call) {
   const name = call?.function?.name || call?.name;
@@ -520,21 +548,39 @@ function parseToolCallBlock(block, idx) {
   return { id:'tool_local_' + idx, type:'function', function:{ name:fn[1], arguments:JSON.stringify(args) } };
 }
 function normalizeToolCalls(msg) {
-  if (Array.isArray(msg?.tool_calls) && msg.tool_calls.length) return msg.tool_calls;
+  // 原生 tool_calls 通道也要顺便清理正文里可能并存的 XML 标签，避免重复泄漏。
+  const native = Array.isArray(msg?.tool_calls) && msg.tool_calls.length ? msg.tool_calls : null;
   const content = msg?.content || '';
-  const calls = [];
-  const re = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
-  let m, idx = 1;
-  while ((m = re.exec(content)) !== null) {
+  const calls = native ? native.slice() : [];
+  const wrapped = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m, idx = calls.length + 1;
+  while ((m = wrapped.exec(content)) !== null) {
     const call = parseToolCallBlock(m[1], idx++);
     if (call) calls.push(call);
   }
-  if (calls.length && typeof msg?.content === 'string') {
+  // 兜底：裸的 <function=...>…</function>（没有 <tool_call> 外层）也当作工具调用。
+  // 已被 <tool_call> 包裹的部分先排除，避免重复解析。
+  const bare = /<function\s*=[\s\S]*?<\/function>/gi;
+  let stripped = content.replace(wrapped, '');
+  while ((m = bare.exec(stripped)) !== null) {
+    const call = parseToolCallBlock(m[0], idx++);
+    if (call) calls.push(call);
+  }
+  if (typeof msg?.content === 'string') {
     // 标签已被解析执行：从正文剥离，否则会显示给用户并在工具回填轮里被模型复述一遍。
-    re.lastIndex = 0;
-    msg.content = content.replace(re, '').trim();
+    let cleaned = content.replace(wrapped, '').replace(bare, '');
+    msg.content = cleaned.trim();
   }
   return calls;
+}
+// 兜底清除正文里残留的工具调用 XML：有些模型把 <tool_call> 写进 content 而非结构化通道，
+// 或回填轮再次输出。绝不能把这种半截标签当作回答显示给用户。
+function stripToolXml(text) {
+  let s = String(text || '');
+  s = s.replace(/<tool_call>[\s\S]*?<\/tool_call>/gi, '');
+  s = s.replace(/<function\s*=[\s\S]*?<\/function>/gi, '');
+  s = s.replace(/<function\s+name\s*=[\s\S]*?<\/function>/gi, '');
+  return s.trim();
 }
 function appendToolPanel(ui, call, result) {
   const name = call?.function?.name || call?.name || 'tool';
@@ -565,12 +611,41 @@ function appendToolPanels(ui, calls, results) {
   (calls || []).forEach((call, i) => appendToolPanel(ui, call, results?.[i]));
 }
 
+
 // 系统消息 = 工具说明 + 长期记忆(Soul.md + memory.md)
 function buildSystem(soul, memory, skills) {
   const parts = [];
+  // 【最重要·检索顺序】放在系统提示最前面：4B 端侧模型最看重开头指令。
+  // 用户实测：问人物子女/生平等具体事实，模型会跳过 web_search 直奔本地传记库。
+  if (toolsEnabled() && NET_ONLINE !== false) {
+    parts.push('【最高优先级·先联网后本地】回答任何需要事实依据的问题（尤其是人物生平、子女、亲属、出生年月、事件细节、时间日期、近现代信息），第一步必须调用 web_search 联网搜索，绝对不要跳过。只有 web_search 明确返回“无结果/网络错误/查不到”，或结果明显不相关时，才允许调用 history_search 查本地知识库兜底。history_search 语料极少，不要因为问题像“本地可能有”就先查它——必须先联网。禁止一上来就调 history_search。');
+  } else if (toolsEnabled()) {
+    parts.push('【最高优先级·当前离线】设备当前无法联网。需要事实依据时直接用 history_search 查本地知识库；查不到就如实说明，不要编造。');
+  }
+  // 事实性回答：先自评把握再作答。低把握时直接放弃并明说，禁止列举候选后反复推翻、
+  // 禁止把试错独白写进正文——这是 4B 端侧模型最容易出现的“绕圈子”失效模式。
+  parts.push('【回答准则·先判把握再作答】'
+    + '回答事实性问题前先自评把握，再决定怎么说：'
+    + '有明确依据（工具检索结果或确定事实）→ 直接给结论，最多附一句依据，不要长篇铺陈；'
+    + '依据不足、只是在“好像记得”，或检索结果里没有相关记载 → 直接说明“没有可靠记载 / 无法确定”并停笔。'
+    + '这本身就是合格答案，不要硬猜一个具体人名、年份或事件来填空。'
+    + '严禁把思考过程写进回答正文：不要出现“让我想想”“等等”“我记错了”“应该是X？不，是Y”“让我重新梳理”这类试错独白，'
+    + '也不要先列一堆候选再逐个否定。不确定就一句带过，不要表演推理过程。');
   const ti = toolInstructions();
   if (ti) parts.push(ti);
-  if (toolsEnabled()) parts.push('人物相关问题先判断时代。近代/现代人物（晚清以来）优先使用 Biographies-search，先检查本地传记语料；history_search 仅用于古代中国史或用户明确要求《二十四史》/正史原文。语料不覆盖时如实说明，不要自动切换二十四史。');
+  if (toolsEnabled()) parts.push('本地检索分流（仅当联网 web_search 查不到、或当前离线需要用 history_search 时适用）：古代中国史/正史原文用默认二十四史语料；晚清以来的近现代人物用传记语料（data/db 取下方传记索引）。不要因为问题涉及中国人物就跳过联网直接查本地，也不要把网络查不到的问题硬塞给本地语料；本地语料不覆盖时如实说明，不要自动切到二十四史。');
+  // 当前知识库索引路径：由 Windows 界面「知识库数据库」选择写入 config.json。
+  // 调用 history_search 时按此传 data/db；两者都留空表示用服务端默认索引。
+  if (toolsEnabled()) {
+    const d24 = CFG.rag24_data || '', f24 = CFG.rag24_db || '';
+    const dbio = CFG.ragbio_data || '', fbio = CFG.ragbio_db || '';
+    if (d24 && f24 || dbio && fbio) {
+      const lines = ['当前本地知识库索引（调用 history_search 时按对应语料传 data/db 参数，路径原样传入，不要改写）:'];
+      if (d24 && f24) lines.push('  - 二十四史: data=' + d24 + ', db=' + f24);
+      if (dbio && fbio) lines.push('  - 传记: data=' + dbio + ', db=' + fbio);
+      parts.push(lines.join('\n'));
+    }
+  }
   if (skills && toolsEnabled()) parts.push('# 技能 (skills)\n' + skills);
   if (soul) parts.push('# 长期记忆 (Memory\\Soul.md)\n' + soul);
   if (memory) parts.push('# 长期记忆 (Memory\\memory.md)\n' + memory);
@@ -643,6 +718,10 @@ async function send() {
     return;
   }
   // llama.cpp 后端自行管理本地模型与设备, 页面不再强制要求 vit_compute。
+
+  // 联网状态：决定本轮系统提示用"联网优先"还是"离线直接本地"检索策略。
+  // 30s 内复用探测结果，不阻塞发送；探测失败回退 navigator.onLine。
+  if (toolsEnabled()) await probeNet();
 
   // 长期记忆(每次都读最新的 Soul.md + memory.md)+ 上下文预算检查
   const soul = await loadSoul();
@@ -749,105 +828,106 @@ async function send() {
       }
     }
 
-    let msg;
-    const firstStreamed = body.stream;
-    if (!firstStreamed) {
-      const j = await r.json();
-      if (j.error) throw new Error(JSON.stringify(j));
-      msg = j.choices?.[0]?.message || {};
-      usage = j.usage; ttft = performance.now()-t0;
-    } else {
-      const rd = r.body.getReader(), dec = new TextDecoder(); let buf = ''; const toolAcc = [];
-      while (true) {
-        const {done, value} = await rd.read(); if (done) break;
-        armStall();
-        buf += dec.decode(value, {stream:true});
-        const lines = buf.split('\n'); buf = lines.pop();
-        for (const ln of lines) {
-          if (!ln.startsWith('data:')) continue;
-          const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
-          let j; try { j = JSON.parse(s); } catch { continue; }
-          if (j.error) throw new Error(JSON.stringify(j));
-          if (j.usage) usage = j.usage;
-          const d = j.choices?.[0]?.delta; if (!d) continue;
-          if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {   // 流式 tool_calls: 按 index 累积(arguments 可能分片)
-            const k = tc.index ?? 0; const a = toolAcc[k] || (toolAcc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
-            if (tc.id) a.id = tc.id; if (tc.function?.name) a.function.name = tc.function.name;
-            if (tc.function?.arguments != null) a.function.arguments += tc.function.arguments;
-            if (ttft === null) ttft = performance.now()-t0;
-          }
-          const rc = d.reasoning_content || '', c = d.content || '';
-          if (rc || c) { if (ttft === null) ttft = performance.now()-t0; nchunks++; }
-          think += rc; answer += c;
-          // 兼容把 <think>…</think> 直接放进 content 的模型
-          let t = think, a = answer;
-          const m = a.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
-          if (m) { t += m[1]; a = a.slice(m[0].length); }
-          paint(ui, t, a);
-        }
-      }
-      const m = answer.match(/^\s*<think>([\s\S]*?)<\/think>\s*/);
-      if (m) { think += m[1]; answer = answer.slice(m[0].length); }
-      paint(ui, think, answer);
-      msg = { content: answer, reasoning_content: think };
-      const tcs = toolAcc.filter(Boolean); if (tcs.length) msg.tool_calls = tcs;
-    }
-    {
-      const calls = canUseTools ? normalizeToolCalls(msg) : [];
-      if (calls.length) {
-        const toolResults = await Promise.all(calls.map(runToolCall));
-        toolLog = calls.map((c, i) => ({ name: c?.function?.name || c?.name || 'tool', arguments: parseToolArgs(c), result: String(toolResults[i] ?? '').slice(0, 20000) }));
-        answer = msg.content || '';
-        paint(ui, think, answer || '正在调用工具…');
-        appendToolPanels(ui, calls, toolResults);
-        showThinking(ui, true);     // 工具已执行, 等待模型根据结果生成最终回答
-        // Qwen/llama.cpp chat template 要求 system message 必须只出现在最开头。
-        // 工具回填后的约束不能追加 role=system，否则会触发：
-        // "System message must be at the beginning"，服务端返回 HTTP 500。
-        const toolGuideText = '上一轮已经执行了工具。请根据 role=tool 的真实结果回答用户最初的问题。不要回答“我调用了什么工具”本身；不要把工具名或搜索结果来源当成用户主题。若 web_search 结果明显不相关或没有命中关键人物/关键词，请明确说明没有找到可靠相关结果。最终回答末尾必须增加“总结”段落，用简短文字直接回答用户最初的问题。';
-        const followMsgs = activeMessages.concat([
-          {role:'assistant', content: msg.content || '', tool_calls: calls},
-          ...calls.map((call, i) => ({role:'tool', tool_call_id:call.id || ('tool_local_' + i), name:call?.function?.name || call?.name, content:String(toolResults[i])})),
-          {role:'user', content: toolGuideText}
-        ]);
-        delete body.tools; delete body.tool_choice;
-        const r2 = await doRequest(followMsgs, {stream: $('stream').checked});
-        if (!body.stream) {
-          const j2 = await r2.json();
-          if (j2.error) throw new Error(JSON.stringify(j2));
-          const msg2 = j2.choices?.[0]?.message || {};
-          answer = msg2.content || ''; think = msg2.reasoning_content || ''; usage = j2.usage || usage;
-          paint(ui, think, answer);
-          appendToolPanels(ui, calls, toolResults);
-          appendAnswerSummary(ui, answer);
-        } else {
-          answer = ''; think = ''; nchunks = 0;
-          const rd2 = r2.body.getReader(), dec2 = new TextDecoder(); let buf2 = '';
-          while (true) {
-            const {done, value} = await rd2.read(); if (done) break;
-            armStall(); buf2 += dec2.decode(value, {stream:true});
-            const lines2 = buf2.split('\n'); buf2 = lines2.pop();
-            for (const ln of lines2) {
-              if (!ln.startsWith('data:')) continue;
-              const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
-              let j2; try { j2 = JSON.parse(s); } catch { continue; }
-              if (j2.error) throw new Error(JSON.stringify(j2));
-              if (j2.usage) usage = j2.usage;
-              const d = j2.choices?.[0]?.delta; if (!d) continue;
-              const rc = d.reasoning_content || '', c = d.content || '';
-              if (rc || c) nchunks++;
-              think += rc; answer += c;
-              paint(ui, think, answer);
-            }
-          }
-          paint(ui, think, answer);
-          appendToolPanels(ui, calls, toolResults);
-          appendAnswerSummary(ui, answer);
-        }
+    // 统一的多轮工具调用循环：每一轮响应都做同样的处理——
+    //   解析工具调用（原生 tool_calls + 文本 <tool_call> XML）→ 有则执行并回填 → 继续；
+    //   没有工具调用才作为最终答案。这样回填轮里模型再次输出的 <tool_call> 也会被真正执行，
+    //   而不是当作纯文本泄漏给用户。
+    let resp = r;
+    activeMessages = messages;   // 复用 try 块顶部已声明的变量（上下文超长重试可能已改过它）
+    let toolRound = 0;
+    const MAX_TOOL_ROUNDS = 8;   // 防止模型陷入无限工具调用
+    for (;;) {
+      let msg;
+      think = ''; answer = ''; nchunks = 0;
+      const streamed = !!body.stream;
+      if (!streamed) {
+        const j = await resp.json();
+        if (j.error) throw new Error(JSON.stringify(j));
+        msg = j.choices?.[0]?.message || {};
+        usage = j.usage || usage; if (ttft === null) ttft = performance.now()-t0;
       } else {
-        answer = msg.content || ''; think = msg.reasoning_content || '';
-        paint(ui, think, answer);
+        const rd = resp.body.getReader(), dec = new TextDecoder(); let buf = ''; const toolAcc = [];
+        while (true) {
+          const {done, value} = await rd.read(); if (done) break;
+          armStall();
+          buf += dec.decode(value, {stream:true});
+          const lines = buf.split('\n'); buf = lines.pop();
+          for (const ln of lines) {
+            if (!ln.startsWith('data:')) continue;
+            const s = ln.slice(5).trim(); if (!s || s === '[DONE]') continue;
+            let j; try { j = JSON.parse(s); } catch { continue; }
+            if (j.error) throw new Error(JSON.stringify(j));
+            if (j.usage) usage = j.usage;
+            const d = j.choices?.[0]?.delta; if (!d) continue;
+            if (Array.isArray(d.tool_calls)) for (const tc of d.tool_calls) {   // 流式 tool_calls: 按 index 累积(arguments 可能分片)
+              const k = tc.index ?? 0; const a = toolAcc[k] || (toolAcc[k] = {id:tc.id, type:'function', function:{name:'', arguments:''}});
+              if (tc.id) a.id = tc.id; if (tc.function?.name) a.function.name = tc.function.name;
+              if (tc.function?.arguments != null) a.function.arguments += tc.function.arguments;
+              if (ttft === null) ttft = performance.now()-t0;
+            }
+            const rc = d.reasoning_content || '', c = d.content || '';
+            if (rc || c) { if (ttft === null) ttft = performance.now()-t0; nchunks++; }
+            think += rc; answer += c;
+            // 兼容把 <think>…</think> 直接放进 content 的模型
+            let t = think, a = answer;
+            const m = a.match(/^\s*<think>([\s\S]*?)(<\/think>|$)/);
+            if (m) { t += m[1]; a = a.slice(m[0].length); }
+            paint(ui, t, a);
+          }
+        }
+        const m = answer.match(/^\s*<think>([\s\S]*?)<\/think>\s*/);
+        if (m) { think += m[1]; answer = answer.slice(m[0].length); }
+        msg = { content: answer, reasoning_content: think };
+        const tcs = toolAcc.filter(Boolean); if (tcs.length) msg.tool_calls = tcs;
       }
+
+      // 本轮的 tool_calls（原生通道优先，其次从 content 里的 <tool_call> XML 解析并剥离）
+      const calls = canUseTools ? normalizeToolCalls(msg) : [];
+      // 无论是否执行工具，正文里残留的工具调用标签都要清掉，绝不当作回答显示。
+      answer = stripToolXml(msg.content || '');
+      think = msg.reasoning_content || think;
+      paint(ui, think, answer || (calls.length ? '正在调用工具…' : answer));
+
+      if (!calls.length || toolRound >= MAX_TOOL_ROUNDS) {
+        // 没有工具调用（或已达上限）=> 这就是最终答案
+        if (toolRound >= MAX_TOOL_ROUNDS && calls.length) {
+          answer += '\n\n（已达到工具调用轮次上限 ' + MAX_TOOL_ROUNDS + '，停止继续调用。）';
+          paint(ui, think, answer);
+        }
+        appendAnswerSummary(ui, answer);
+        break;
+      }
+
+      // 执行本轮工具
+      const toolResults = await Promise.all(calls.map(runToolCall));
+      const thisLog = calls.map((c, i) => ({ name: c?.function?.name || c?.name || 'tool', arguments: parseToolArgs(c), result: String(toolResults[i] ?? '').slice(0, 20000) }));
+      toolLog = (toolLog || []).concat(thisLog);
+      appendToolPanels(ui, calls, toolResults);
+      showThinking(ui, true);     // 工具已执行, 等待模型根据结果生成最终回答
+
+      // Qwen/llama.cpp chat template 要求 system message 必须只出现在最开头，
+      // 故工具回填用 role=user 的引导文本，不追加 role=system。
+      // 上一轮是否调用了 web_search：联网结果查不到时，明确引导转本地 RAG 兜底。
+      const didWeb = thisLog.some(x => x.name === 'web_search');
+      const webResultThin = didWeb && thisLog.filter(x => x.name === 'web_search')
+        .every(x => /no results|没有结果|未找到|all engines|tool_error|无法确定/i.test(x.result));
+      const fallbackHint = didWeb
+        ? (webResultThin && NET_ONLINE !== false
+            ? ' 联网搜索没有找到可靠结果。如果问题属于本地知识库覆盖范围（二十四史正史原文、竺可桢传记），请继续调用 history_search 查本地资料兜底；本地也没有就如实说“没有可靠记载 / 无法确定”。'
+            : ' 若联网结果已有可靠依据就直接作答；若查不到且本地知识库可能覆盖，可继续调用 history_search 兜底。')
+        : '';
+      const toolGuideText = (toolRound === 0
+        ? '已经执行了工具。请根据 tool 结果回答用户最初的问题：若结果没有可靠依据、或你只是在猜测，就直接说“没有可靠记载 / 无法确定”并停止，不要硬编一个答案，不要罗列多个候选再反复推翻，不要展示试错过程。不要回答“我调用了什么工具”本身，不要把工具名或结果来源当成用户主题。有确定结论才用简短文字作答，末尾用“总结”段落收尾。'
+        : '工具已再次执行，请基于最新 tool 结果给出最终回答。不要把推理或试错过程写进正文。依据不足就明确说“没有可靠记载 / 无法确定”并停止；依据充分才直接简洁作答，末尾用“总结”段落收尾。') + fallbackHint;
+      const followMsgs = activeMessages.concat([
+        {role:'assistant', content: msg.content || '', tool_calls: calls},
+        ...calls.map((call, i) => ({role:'tool', tool_call_id:call.id || ('tool_local_' + i), name:call?.function?.name || call?.name, content:String(toolResults[i])})),
+        {role:'user', content: toolGuideText}
+      ]);
+      activeMessages = followMsgs;
+      delete body.tools; delete body.tool_choice;
+      resp = await doRequest(activeMessages, {stream: $('stream').checked});
+      toolRound++;
     }
     logWork('助手', answer);   // 工作日志: 记录最终回复
     if (session !== chatSession) return;     // 生成期间用户已切到新对话: 不再改动新对话的状态

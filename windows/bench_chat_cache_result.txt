@@ -1,0 +1,8 @@
+=== chat/completions 多轮对话（与 WebUI 完全一致，未显式传 cache_prompt） ===
+  轮1: prompt_tokens=967 prefill=1.989s wall=2.095s
+  轮2: prompt_tokens=995 prefill=0.499s wall=0.505s
+  轮3: prompt_tokens=1021 prefill=0.503s wall=0.523s
+
+=== 对照：显式 cache_prompt=true ===
+  冷启动: prompt_n=4 prefill=0.164s wall=0.184s
+  轮2追加: prompt_n=32 prefill=0.494s wall=0.499s

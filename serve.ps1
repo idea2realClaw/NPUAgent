@@ -10,6 +10,7 @@ try { $PID | Set-Content -Path (Join-Path $PSScriptRoot '.serve.pid') -Encoding 
 # Minimal local WebUI server for index.html.
 # GET  /             -> index.html
 # GET  /config.json  -> { model, api, nctx }
+# GET  /api/netstatus -> { online: bool }  (network reachability, cached 30s)
 # GET  /memory/soul  -> Memory\Soul.md
 # GET  /api/image?name=<path or file name> -> image bytes (looked up in .\images, project root, Pictures, Desktop, Downloads, Documents)
 # POST /api/tool     -> execute local tools requested by the LLM (web_search: see websearch.ps1)
@@ -21,6 +22,35 @@ try { $PID | Set-Content -Path (Join-Path $PSScriptRoot '.serve.pid') -Encoding 
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'websearch.ps1')   # multi-engine web_search (ported from Zagent)
+
+# ---------- 网络连通性探测（供前端决定"联网优先 / 本地兜底"检索策略） ----------
+# 用 TcpClient 对多个公共端点做短超时连接，任一成功即视为在线。比 Invoke-WebRequest
+# 快得多（不下载页面），且不受代理/证书问题影响。结果缓存 30 秒，避免每次请求都探测。
+$script:NetCache = $null
+$script:NetCacheAt = [DateTime]::MinValue
+function Test-NetOnline {
+    $now = [DateTime]::UtcNow
+    if ($null -ne $script:NetCache -and ($now - $script:NetCacheAt).TotalSeconds -lt 30) {
+        return [bool]$script:NetCache
+    }
+    $targets = @(@('www.bing.com',443), @('www.baidu.com',443), @('223.5.5.5',53), @('1.1.1.1',53))
+    $online = $false
+    foreach ($t in $targets) {
+        $client = $null
+        try {
+            $client = New-Object System.Net.Sockets.TcpClient
+            $iar = $client.BeginConnect($t[0], [int]$t[1], $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(800)) {   # 每个端点最多等 0.8s
+                try { $client.EndConnect($iar); $online = $true } catch { }
+            }
+        } catch { }
+        finally { if ($client) { try { $client.Close() } catch { } } }
+        if ($online) { break }
+    }
+    $script:NetCache = $online
+    $script:NetCacheAt = $now
+    return $online
+}
 
 # ---------- SQLite (Windows built-in winsqlite3.dll, no extra install) ----------
 $dbDir  = Join-Path $root 'data'
@@ -535,6 +565,15 @@ try { $listener.Start() } catch {
     exit 1
 }
 $config = @{ model = $Model; api = $Api; nctx = $Nctx; vit_compute = $VitCompute } | ConvertTo-Json -Compress
+# config.json on disk is the single source of truth: the Windows app rewrites it when the
+# user changes the model / knowledge-base databases, so /config.json must re-read it live.
+function Get-LiveConfig {
+    try {
+        $p = Join-Path $root 'config.json'
+        if (Test-Path $p) { return [IO.File]::ReadAllText($p, [Text.Encoding]::UTF8) }
+    } catch { }
+    return $config
+}
 Write-Host "WebUI: http://127.0.0.1:$Port/   (model: $Model, api: $Api)"
 try { [LMSqlite]::Close((Open-ChatDb)); Write-Host "Chat history DB: $dbPath" }
 catch { Write-Host "Chat history DB unavailable ($($_.Exception.Message)); chats will not be saved." -ForegroundColor Yellow }
@@ -546,7 +585,7 @@ while ($listener.IsListening) {
     try {
         $path = $ctx.Request.Url.AbsolutePath
         if ($path -eq '/config.json') {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($config)
+            $bytes = [Text.Encoding]::UTF8.GetBytes((Get-LiveConfig))
             $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/api/image' -and $ctx.Request.HttpMethod -eq 'GET') {
             # GET /api/image?name=<path or file name> -> raw image bytes (404 if not found / not an image)
@@ -615,6 +654,11 @@ while ($listener.IsListening) {
             }
             $out = @{ ok = $true } | ConvertTo-Json -Compress
             $bytes = [Text.Encoding]::UTF8.GetBytes($out)
+            $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/netstatus' -and $ctx.Request.HttpMethod -eq 'GET') {
+            # 网络连通性：前端据此决定"联网先 web_search，查不到再本地 RAG"还是"直接本地 RAG"。
+            $json = @{ online = (Test-NetOnline) } | ConvertTo-Json -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
             $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/api/tool' -and $ctx.Request.HttpMethod -eq 'POST') {
             # Browser fetch sends JSON as UTF-8. HttpListener.Request.ContentEncoding may fall back to

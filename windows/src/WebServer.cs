@@ -55,8 +55,9 @@ namespace NPUAgentWin
             }
         }
 
-        /// <summary>Write config.json consumed by index.html (model, api, nctx, vit_compute).</summary>
-        public void WriteConfig(string modelId, string api, int nctx, string vitCompute)
+        /// <summary>Write config.json consumed by index.html (model, api, nctx, vit_compute, RAG index paths).</summary>
+        public void WriteConfig(string modelId, string api, int nctx, string vitCompute,
+            string rag24Data, string rag24Db, string ragBioData, string ragBioDb)
         {
             var json = new StringBuilder();
             json.AppendLine("{");
@@ -64,6 +65,10 @@ namespace NPUAgentWin
             json.AppendLine("  \"api\": " + Quote(api) + ",");
             json.AppendLine("  \"nctx\": " + nctx + ",");
             json.AppendLine("  \"vit_compute\": " + Quote(vitCompute ?? "") + ",");
+            json.AppendLine("  \"rag24_data\": " + Quote(rag24Data ?? "") + ",");
+            json.AppendLine("  \"rag24_db\": " + Quote(rag24Db ?? "") + ",");
+            json.AppendLine("  \"ragbio_data\": " + Quote(ragBioData ?? "") + ",");
+            json.AppendLine("  \"ragbio_db\": " + Quote(ragBioDb ?? "") + ",");
             json.AppendLine("  \"source\": \"NPUAgent Windows\"");
             json.AppendLine("}");
             File.WriteAllText(ConfigPath, json.ToString(), new UTF8Encoding(false));

@@ -23,11 +23,12 @@ namespace NPUAgentWin
         private readonly WebServer _web;
         private WebView2 _webView;
         private Label _lblStatus, _lblEngine, _lblGpu, _backendHint;
-        private TextBox _txtModel, _txtMmproj;
+        private TextBox _txtModel, _txtMmproj, _txtRag24, _txtRagBio;
         private ComboBox _cmbBackend, _cmbGpuLayers, _cmbCtx;
-        private Button _btnLoad, _btnPickModel, _btnPickMmproj;
+        private Button _btnLoad, _btnPickModel, _btnPickMmproj, _btnPickRag24, _btnPickRagBio;
         private CheckBox _chkAutoStart;
         private ComboBox _cmbModelPreset;
+        private static Image _folderIcon;
 
         private const int WebPort = 18690;
         private const int ApiPort = 18181;
@@ -128,13 +129,17 @@ namespace NPUAgentWin
             // --- 模型区 ---
             AddRow(SectionLabel("模型"), 8);
 
+            var tip = new ToolTip();   // 悬停提示：解释没有文字标签的图标控件
+            AddRow(Lbl("本机模型预设（自动扫描下列目录，选中即填入下方路径）", UiFont, Color.Gray), 4);
             var modelRow = new Panel { Height = ctrlH, Dock = DockStyle.Top, Margin = new Padding(2, 2, 2, 10) };
             _cmbModelPreset = new ComboBox { Dock = DockStyle.Left, Width = 288, DropDownStyle = ComboBoxStyle.DropDownList, Font = UiFont };
+            tip.SetToolTip(_cmbModelPreset, "本机模型预设：自动列出 data\\models 下的 .gguf，选中即填入下方路径。");
             _cmbModelPreset.SelectedIndexChanged += (s, e) =>
             {
                 if (_cmbModelPreset.SelectedItem is ModelInfo mi) _txtModel.Text = mi.Path;
             };
-            var btnRefresh = new Button { Text = "↻", Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            var btnRefresh = new Button { Text = "↻ 刷新", Dock = DockStyle.Right, Width = 72, Font = UiFont };
+            tip.SetToolTip(btnRefresh, "重新扫描本机模型目录（data\\models、当前模型所在目录、下载目录），刷新上方预设列表。");
             btnRefresh.Click += (s, e) => RefreshModelList();
             modelRow.Controls.Add(btnRefresh);
             modelRow.Controls.Add(_cmbModelPreset);
@@ -143,7 +148,8 @@ namespace NPUAgentWin
 
             var pathRow = new Panel { Height = ctrlH, Dock = DockStyle.Top, Margin = new Padding(2, 2, 2, 10) };
             _txtModel = new TextBox { Dock = DockStyle.Left, Width = 288, ReadOnly = true, Font = UiFontMono };
-            _btnPickModel = new Button { Text = "…", Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            _btnPickModel = new Button { Image = FolderIcon(), ImageAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            tip.SetToolTip(_btnPickModel, "选择模型文件（.gguf）");
             _btnPickModel.Click += (s, e) => PickFile(_txtModel, "GGUF 模型|*.gguf|所有文件|*.*");
             pathRow.Controls.Add(_btnPickModel);
             pathRow.Controls.Add(_txtModel);
@@ -153,12 +159,51 @@ namespace NPUAgentWin
             AddRow(Lbl("mmproj（视觉，可选）", UiFont, Color.Gray), 6);
             var mmprojRow = new Panel { Height = ctrlH, Dock = DockStyle.Top, Margin = new Padding(2, 2, 2, 16) };
             _txtMmproj = new TextBox { Dock = DockStyle.Left, Width = 288, ReadOnly = true, Font = UiFontMono };
-            _btnPickMmproj = new Button { Text = "…", Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            _btnPickMmproj = new Button { Image = FolderIcon(), ImageAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            tip.SetToolTip(_btnPickMmproj, "选择 mmproj 视觉投影文件（.gguf）");
             _btnPickMmproj.Click += (s, e) => PickFile(_txtMmproj, "mmproj GGUF|*.gguf|所有文件|*.*");
             mmprojRow.Controls.Add(_btnPickMmproj);
             mmprojRow.Controls.Add(_txtMmproj);
             rows.RowStyles.Add(new RowStyle(SizeType.Absolute, ctrlH + 16));
             rows.Controls.Add(mmprojRow, 0, row++);
+
+            // --- 知识库数据库区 ---
+            AddRow(SectionLabel("知识库数据库"), 8);
+            AddRow(Lbl("选择 .db 后自动复制到项目 data 目录；留空则用默认（data\\ershisi / data\\Biographies）", UiFont, Color.Gray), 6);
+
+            AddRow(Lbl("二十四史数据库", UiFont, Color.Gray), 4);
+            var rag24Row = new Panel { Height = ctrlH, Dock = DockStyle.Top, Margin = new Padding(2, 2, 2, 10) };
+            _txtRag24 = new TextBox { Dock = DockStyle.Left, Width = 288, ReadOnly = true, Font = UiFontMono };
+            _btnPickRag24 = new Button { Image = FolderIcon(), ImageAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            tip.SetToolTip(_btnPickRag24, "选择二十四史索引数据库（.db）；选中后自动复制到 data\\ershisi\\ershisi.db");
+            _btnPickRag24.Click += (s, e) =>
+            {
+                PickFile(_txtRag24, "RAG 索引数据库|*.db|所有文件|*.*");
+                ImportRagDb(_txtRag24, "ershisi.db", new[] { "ershisi" });
+                SaveSettings();
+                PushWebConfig();
+            };
+            rag24Row.Controls.Add(_btnPickRag24);
+            rag24Row.Controls.Add(_txtRag24);
+            rows.RowStyles.Add(new RowStyle(SizeType.Absolute, ctrlH + 12));
+            rows.Controls.Add(rag24Row, 0, row++);
+
+            AddRow(Lbl("传记数据库", UiFont, Color.Gray), 4);
+            var ragBioRow = new Panel { Height = ctrlH, Dock = DockStyle.Top, Margin = new Padding(2, 2, 2, 16) };
+            _txtRagBio = new TextBox { Dock = DockStyle.Left, Width = 288, ReadOnly = true, Font = UiFontMono };
+            _btnPickRagBio = new Button { Image = FolderIcon(), ImageAlign = ContentAlignment.MiddleCenter, Dock = DockStyle.Right, Width = 34, Font = UiFont };
+            tip.SetToolTip(_btnPickRagBio, "选择传记索引数据库（.db）；选中后自动复制到 data\\Biographies\\ 与 data\\ershisi\\");
+            _btnPickRagBio.Click += (s, e) =>
+            {
+                PickFile(_txtRagBio, "RAG 索引数据库|*.db|所有文件|*.*");
+                ImportRagDb(_txtRagBio, "Biographies.db", new[] { "Biographies", "ershisi" });
+                SaveSettings();
+                PushWebConfig();
+            };
+            ragBioRow.Controls.Add(_btnPickRagBio);
+            ragBioRow.Controls.Add(_txtRagBio);
+            rows.RowStyles.Add(new RowStyle(SizeType.Absolute, ctrlH + 16));
+            rows.Controls.Add(ragBioRow, 0, row++);
 
             // --- 推理设备区 ---
             AddRow(SectionLabel("推理设备"), 8);
@@ -231,6 +276,35 @@ namespace NPUAgentWin
         };
 
         /// <summary>
+        /// 用 GDI 直接绘制一个简洁的文件夹图标，避免依赖外部图片资源。
+        /// 缓存复用，供模型 / mmproj / 数据库选择按钮共用。
+        /// </summary>
+        private static Image FolderIcon()
+        {
+            if (_folderIcon != null) return _folderIcon;
+            const int w = 20, h = 16;
+            var bmp = new Bitmap(w, h);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.Clear(Color.Transparent);
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                // 后片（文件夹上沿标签）
+                using (var b = new SolidBrush(Color.FromArgb(240, 185, 80)))
+                    g.FillRectangle(b, 1, 3, 8, 3);
+                // 主体（文件夹本体）
+                using (var b = new SolidBrush(Color.FromArgb(255, 205, 105)))
+                    g.FillRectangle(b, 1, 5, 18, 10);
+                using (var p = new Pen(Color.FromArgb(180, 140, 50)))
+                {
+                    g.DrawRectangle(p, 1, 5, 18, 10);
+                    g.DrawLine(p, 1, 5, 9, 5);
+                }
+            }
+            _folderIcon = bmp;
+            return bmp;
+        }
+
+        /// <summary>
         /// Repopulate GPU-layer options and hint text to match the selected backend.
         /// Verified 2026-12-04 on Adreno X1-85 (Qwen3.5-4B-Q4_0):
         ///   OpenCL  : all 34 layers offload fine, correct output, ~15 t/s (with Qualcomm bin kernels).
@@ -297,7 +371,7 @@ namespace NPUAgentWin
             try
             {
                 int ctx = int.Parse(_cmbCtx.SelectedItem.ToString());
-                _web.WriteConfig(_txtModel.Text.Trim(), "http://127.0.0.1:" + ApiPort, ctx, "");
+                PushWebConfig();
                 _web.Start(WebPort, ApiPort, ctx, "");
                 await Task.Delay(1500);
             }
@@ -356,16 +430,56 @@ namespace NPUAgentWin
 
         private void RefreshModelList()
         {
+            string current = (_txtModel.Text ?? "").Trim();
             _cmbModelPreset.Items.Clear();
-            var modelsDir = Path.Combine(_repoRoot, "data", "models");
-            if (!Directory.Exists(modelsDir)) return;
-            foreach (var f in Directory.GetFiles(modelsDir, "*.gguf", SearchOption.AllDirectories))
+
+            // 收集候选目录：项目 data\models + 当前模型所在目录 + 当前 mmproj 所在目录 + 用户下载目录
+            var dirs = new List<string>
             {
-                var name = Path.GetFileName(f);
-                if (name.IndexOf("mmproj", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                _cmbModelPreset.Items.Add(new ModelInfo(name, f));
+                Path.Combine(_repoRoot, "data", "models"),
+            };
+            void AddParent(string p)
+            {
+                if (string.IsNullOrWhiteSpace(p)) return;
+                try
+                {
+                    var dir = Path.GetDirectoryName(Path.GetFullPath(p));
+                    if (!string.IsNullOrEmpty(dir) && !dirs.Contains(dir, StringComparer.OrdinalIgnoreCase))
+                        dirs.Add(dir);
+                }
+                catch { /* 路径非法则跳过 */ }
             }
-            if (_cmbModelPreset.Items.Count > 0) _cmbModelPreset.SelectedIndex = 0;
+            AddParent(current);
+            AddParent(_txtMmproj.Text);
+            try
+            {
+                var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+                if (Directory.Exists(downloads) && !dirs.Contains(downloads, StringComparer.OrdinalIgnoreCase))
+                    dirs.Add(downloads);
+            }
+            catch { }
+
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ModelInfo match = null;
+            foreach (var dir in dirs)
+            {
+                if (!Directory.Exists(dir)) continue;
+                string[] files;
+                try { files = Directory.GetFiles(dir, "*.gguf", SearchOption.TopDirectoryOnly); }
+                catch { continue; }
+                foreach (var f in files)
+                {
+                    var name = Path.GetFileName(f);
+                    if (name.IndexOf("mmproj", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    if (!seen.Add(f)) continue;
+                    var info = new ModelInfo(name, f);
+                    _cmbModelPreset.Items.Add(info);
+                    if (match == null && string.Equals(f, current, StringComparison.OrdinalIgnoreCase)) match = info;
+                }
+            }
+
+            // 关键：不要无条件选第一项覆盖用户已加载的模型；优先选中与当前路径一致的项。
+            if (match != null) _cmbModelPreset.SelectedItem = match;
         }
 
         private sealed class ModelInfo
@@ -381,6 +495,96 @@ namespace NPUAgentWin
             {
                 if (ofd.ShowDialog(this) == DialogResult.OK) target.Text = ofd.FileName;
             }
+        }
+
+        /// <summary>
+        /// 把选中的 RAG 索引 .db 自动复制进项目 data 目录，让 serve.ps1 / rag_server 能稳定找到。
+        /// 同时复制同目录的 embeddings.npy（若存在）；多个目标子目录时，主目标为第一个，
+        /// 文本框与 config.json 指向主目标（项目内路径，ResolveRagPaths 会算出相对 data/db）。
+        /// </summary>
+        private void ImportRagDb(TextBox target, string canonicalName, string[] destSubdirs)
+        {
+            var src = target.Text.Trim();
+            if (string.IsNullOrWhiteSpace(src) || !File.Exists(src)) return;
+            try
+            {
+                src = Path.GetFullPath(src);
+                var srcDir = Path.GetDirectoryName(src);
+                string primary = null;
+                var copied = new List<string>();
+                foreach (var sub in destSubdirs)
+                {
+                    var destDir = Path.Combine(_repoRoot, "data", sub);
+                    Directory.CreateDirectory(destDir);
+                    var destDb = Path.Combine(destDir, canonicalName);
+                    if (!string.Equals(src, destDb, StringComparison.OrdinalIgnoreCase))
+                    {
+                        File.Copy(src, destDb, true);
+                        copied.Add(destDb);
+                    }
+                    // 索引可能带向量文件；有就一起复制，rag_server 会自动使用
+                    var srcNpy = Path.Combine(srcDir ?? "", "embeddings.npy");
+                    if (File.Exists(srcNpy))
+                    {
+                        var destNpy = Path.Combine(destDir, "embeddings.npy");
+                        if (!string.Equals(srcNpy, destNpy, StringComparison.OrdinalIgnoreCase))
+                            File.Copy(srcNpy, destNpy, true);
+                    }
+                    if (primary == null) primary = destDb;
+                }
+                if (primary != null && File.Exists(primary))
+                {
+                    target.Text = primary;   // 指向项目内副本，避免依赖外部路径
+                    SafeStatus("索引已导入：" + string.Join("、", copied));
+                }
+            }
+            catch (Exception ex)
+            {
+                SafeStatus("索引复制失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 把 UI 上的数据库路径写进磁盘 config.json（serve.ps1 的 /config.json 会实时读磁盘），
+        /// 前端 history_search 工具据此把 data/db 传给 RAG 服务。留空时用仓库内默认索引。
+        /// </summary>
+        private void PushWebConfig()
+        {
+            string d24, f24, dbio, fbio;
+            ResolveRagPaths(out d24, out f24, out dbio, out fbio);
+            int ctx;
+            if (!int.TryParse(_cmbCtx.SelectedItem?.ToString(), out ctx)) ctx = 32000;
+            string vit = ParseBackend(_cmbBackend.SelectedIndex) == LlamaBackend.Htp ? "HTP0" : "";
+            _web.WriteConfig(_txtModel.Text.Trim(), "http://127.0.0.1:" + ApiPort, ctx, vit, d24, f24, dbio, fbio);
+        }
+
+        /// <summary>
+        /// 计算两套 RAG 索引的 data 目录与 db 文件名。
+        /// rag_server 要求 data 位于项目根内，因此优先取选中 .db 的父目录相对 repoRoot 的路径；
+        /// 若选中文件在项目外则给空值（回退到 rag_server 启动默认索引）。
+        /// </summary>
+        private void ResolveRagPaths(out string d24, out string f24, out string dbio, out string fbio)
+        {
+            d24 = f24 = dbio = fbio = "";
+            ResolveOneRag(_txtRag24.Text.Trim(), out d24, out f24);
+            ResolveOneRag(_txtRagBio.Text.Trim(), out dbio, out fbio);
+        }
+
+        private void ResolveOneRag(string dbPath, out string data, out string db)
+        {
+            data = db = "";
+            if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath)) return;
+            db = Path.GetFileName(dbPath);
+            var dir = Path.GetDirectoryName(dbPath);
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                var full = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                var root = Path.GetFullPath(_repoRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (full.StartsWith(root, StringComparison.OrdinalIgnoreCase) && full.Length > root.Length)
+                    data = full.Substring(root.Length + 1).Replace('\\', '/');
+            }
+            catch { /* 路径异常则留空，回退默认 */ }
         }
 
         private async void BtnLoad_Click(object sender, EventArgs e)
@@ -432,7 +636,9 @@ namespace NPUAgentWin
                 // Tell the WebUI which model to use (model id = file path works with llama-server).
                 // HTP 模式下视觉编码器与文本模型共用 HTP0 会话，避免落到 HTP1 崩溃。
                 string vitCompute = isHtp ? "HTP0" : "";
-                _web.WriteConfig(model, "http://127.0.0.1:" + ApiPort, ctx, vitCompute);
+                string d24, f24, dbio, fbio;
+                ResolveRagPaths(out d24, out f24, out dbio, out fbio);
+                _web.WriteConfig(model, "http://127.0.0.1:" + ApiPort, ctx, vitCompute, d24, f24, dbio, fbio);
                 if (!_web.IsRunning) _web.Start(WebPort, ApiPort, ctx, vitCompute);
                 await Task.Delay(600);
                 _webView.CoreWebView2?.Reload();
@@ -524,6 +730,8 @@ namespace NPUAgentWin
                     var v = line.Substring(i + 1).Trim();
                     if (k == "model") _txtModel.Text = v;
                     else if (k == "mmproj") _txtMmproj.Text = v;
+                    else if (k == "rag24db") _txtRag24.Text = v;
+                    else if (k == "ragbiodb") _txtRagBio.Text = v;
                     else if (k == "backend") _cmbBackend.SelectedIndex = BackendToIndex(v);
                     else if (k == "gpuLayers" && int.TryParse(v, out var g))
                     {
@@ -546,8 +754,29 @@ namespace NPUAgentWin
                         SaveSettings();   // 立即写回配置：升级/清空后也能自动恢复，无需重选
                     }
                 }
+                // 启动时同步一次：旧配置里的 db 若在项目外（如刚从 Downloads 选的），
+                // 自动复制进项目 data 目录，避免 serve.ps1 报 "data\ershisi\ershisi.db is missing"。
+                SyncConfiguredRagDb(_txtRag24, "ershisi.db", new[] { "ershisi" });
+                SyncConfiguredRagDb(_txtRagBio, "Biographies.db", new[] { "Biographies", "ershisi" });
             }
             catch { }
+        }
+
+        /// <summary>仅当配置的 db 在项目 data 目录之外时才导入（项目内已有的选择不覆盖）。</summary>
+        private void SyncConfiguredRagDb(TextBox target, string canonicalName, string[] destSubdirs)
+        {
+            var p = target.Text.Trim();
+            if (string.IsNullOrWhiteSpace(p) || !File.Exists(p)) return;
+            try
+            {
+                var full = Path.GetFullPath(p);
+                var dataRoot = Path.GetFullPath(Path.Combine(_repoRoot, "data"));
+                if (full.StartsWith(dataRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                    return;   // 已在项目内，无需再复制
+            }
+            catch { return; }
+            ImportRagDb(target, canonicalName, destSubdirs);
+            SaveSettings();
         }
 
         /// <summary>缺省 mmproj：优先 Qwen3.5-4B 配套文件，否则 models 下任意 mmproj。</summary>
@@ -574,6 +803,8 @@ namespace NPUAgentWin
                 {
                     "model=" + _txtModel.Text.Trim(),
                     "mmproj=" + _txtMmproj.Text.Trim(),
+                    "rag24db=" + _txtRag24.Text.Trim(),
+                    "ragbiodb=" + _txtRagBio.Text.Trim(),
                     "backend=" + backend.ToString().ToLowerInvariant(),
                     "gpuLayers=" + ParseGpuLayers(_cmbBackend.SelectedIndex, _cmbGpuLayers.SelectedIndex),
                     "ctx=" + _cmbCtx.SelectedItem,
