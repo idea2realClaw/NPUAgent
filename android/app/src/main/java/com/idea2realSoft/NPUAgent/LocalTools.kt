@@ -9,6 +9,8 @@ import android.graphics.Matrix
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Looper
@@ -130,6 +132,42 @@ internal class LocalTools(
     fun searchCorpusJson(query: String, count: Int, book: String, corpus: String): String =
         rag.searchJson(query, count, book, corpus)
 
+    /**
+     * history_search / biography_search: local SQLite keyword retrieval, then (only when the
+     * device has an active network) one automatic web_search pass appended to the result to
+     * supplement missing facts and correct OCR/transcription errors. Offline calls return the
+     * local result unchanged, with no network attempt and no extra latency.
+     */
+    private fun ragSearch(args: JSONObject, corpus: String): String {
+        val query = args.optString("query").trim()
+        val book = args.optString("book").trim()
+        val local = rag.toolResult(query, args.optInt("k", 5), book, corpus)
+        if (query.isEmpty() || !deviceOnline()) return local
+        val webQuery = if (book.isNotEmpty() && !query.contains(book)) "$query $book" else query
+        val web = try {
+            webSearch(webQuery, 5)
+        } catch (e: Exception) {
+            "web_search 调用失败：${e.message ?: e.javaClass.simpleName}"
+        }
+        val label = if (corpus.equals("biography", true)) "传记" else "历史"
+        return buildString {
+            append(local)
+            append("\n\n【联网补充与纠正 · web_search（设备在线，自动检索）】\n")
+            append("以下为公开网页检索结果，仅用于补充本地${label}检索的遗漏、纠正 OCR/转写或事实错误；与本地原文冲突时请并列说明分歧与各自来源，不得把网页内容当作正史/传记原文引用，也不要编造网页未提及的内容。\n")
+            append(web.ifBlank { "（联网检索未返回结果；仅依据本地检索作答，不得编造。）" })
+        }
+    }
+
+    /** True when the device currently has an Internet-capable active network. */
+    private fun deviceOnline(): Boolean = try {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) true else {
+            val network = cm.activeNetwork
+            val caps = network?.let { cm.getNetworkCapabilities(it) }
+            caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }
+    } catch (_: Exception) { true }
+
     fun execute(name: String, args: JSONObject): String = try {
         when (name.trim().lowercase(Locale.ROOT).replace(Regex("[\\s-]+"), "_")) {
             "read" -> {
@@ -155,8 +193,8 @@ internal class LocalTools(
             "list_media" -> listMedia(args)
             "read_media" -> readMedia(args)
             "calculator" -> Expression(args.optString("expression")).evaluate()
-            "history_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "history")
-            "biography_search" -> rag.toolResult(args.optString("query"), args.optInt("k", 5), args.optString("book"), "biography")
+            "history_search" -> ragSearch(args, "history")
+            "biography_search" -> ragSearch(args, "biography")
             "person_graph" -> rag.graphResult(args.optString("center"), args.optInt("k", 8), args.optString("corpus", "biography"))
             "create_skill" -> skills.create(
                 name = args.optString("name"),

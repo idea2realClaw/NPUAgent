@@ -158,6 +158,10 @@ internal class LocalWebServer(
             web_search is also available on Android and searches public web results through the device network;
             use it for online research and do not claim that Android has no search tool. Use webfetch for a URL
             supplied by the user. Search results require an active network connection.
+            When the device is online, history_search and biography_search automatically append a
+            web_search supplement/correction section at the end of their result; use it to fill gaps and
+            correct the local hits (never cite web text as the local 正史/传记原文), and treat offline
+            calls as local-only.
             Android retrieval is keyword-based (not the desktop HTP/vector semantic reranker).
             User-created skills live in the app-private files/skills directory and are appended after built-in skills.
             Use create_skill to create or update them; a skill's `match` frontmatter decides when it is injected later.
