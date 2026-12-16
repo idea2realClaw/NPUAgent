@@ -192,7 +192,19 @@
   .track-viewer { position:fixed; inset:0; z-index:90; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:16px; background:rgba(0,0,0,.88); }
   .track-viewer[hidden] { display:none; }
   .track-viewer .tv-stage { position:relative; flex:1 1 auto; width:100%; min-height:0; display:flex; align-items:center; justify-content:center; overflow:hidden; touch-action:none; }
-  .track-viewer .tv-stage img { max-width:100%; max-height:100%; object-fit:contain; border-radius:10px; background:#fff; box-shadow:0 12px 40px rgba(0,0,0,.6); transform-origin:center center; will-change:transform; touch-action:none; -webkit-user-select:none; user-select:none; }
+  .track-viewer .tv-stage > img { max-width:100%; max-height:100%; object-fit:contain; border-radius:10px; background:#fff; box-shadow:0 12px 40px rgba(0,0,0,.6); transform-origin:center center; will-change:transform; touch-action:none; -webkit-user-select:none; user-select:none; }
+  /* Slippy-map tile layer (basemap): tiles are 256px images positioned in a scaled layer. */
+  .track-viewer .tv-map { position:absolute; inset:0; z-index:0; overflow:hidden; background:#eef1f5; touch-action:none; -webkit-user-select:none; user-select:none; cursor:grab; }
+  .track-viewer .tv-tiles { position:absolute; left:0; top:0; }
+  .track-viewer .tv-tiles-layer { position:absolute; inset:0; }
+  .track-viewer .tv-tile { position:absolute; left:0; top:0; width:256px; height:256px; max-width:none; max-height:none; display:block; pointer-events:none; opacity:0; transform-origin:0 0; will-change:transform; transition:opacity .12s linear; -webkit-user-drag:none; }
+  .track-viewer .tv-tile.ok { opacity:1; }
+  .track-viewer .tv-track { position:absolute; left:0; top:0; width:100%; height:100%; z-index:20; pointer-events:none; overflow:visible; }
+  .track-viewer .tv-track-halo { fill:none; stroke:#fff; stroke-width:6; stroke-opacity:.85; stroke-linejoin:round; stroke-linecap:round; }
+  .track-viewer .tv-track-line { fill:none; stroke:#e53935; stroke-width:3; stroke-linejoin:round; stroke-linecap:round; }
+  .track-viewer .tv-track-dot { stroke:#fff; stroke-width:2.2; }
+  .track-viewer .tv-start { fill:#2e8b57; }
+  .track-viewer .tv-end { fill:#1e5ad2; }
   .track-viewer .tv-hint { position:absolute; top:8px; left:50%; transform:translateX(-50%); color:#cfe0ff; font-size:11px; background:rgba(0,0,0,.5); padding:3px 10px; border-radius:999px; pointer-events:none; white-space:nowrap; z-index:2; }
   .track-viewer .tv-bar { display:flex; align-items:center; gap:8px; width:100%; max-width:min(880px, 100%); color:#e8e8e8; font-size:12px; }
   .track-viewer .tv-bar span { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -745,379 +757,520 @@ function showKeyModal() {
     input.onkeydown = (e) => { if (e.key === 'Enter') document.getElementById('tvKeyOk').click(); };
   });
 }
-// Shared progress card for both the z13 first render and the one-time z16 full download.
-function hdProgressCard(v) {
-  let dl = v.querySelector('.tv-dl');
-  if (!dl) {
-    dl = document.createElement('div');
-    dl.className = 'tv-dl';
-    dl.hidden = true;
-    dl.innerHTML = '<div class="tv-dl-title"><span class="tv-hd-progress-spinner"></span><span class="tv-dl-label">正在下载在线高清底图…</span></div>' +
-      '<div class="tv-hd-progress-track"><div class="tv-hd-progress-fill"></div></div>' +
-      '<div class="tv-dl-meta"><span class="tv-dl-phase">准备中</span><span class="tv-dl-pct">0%</span></div>';
-    v.querySelector('.tv-stage').appendChild(dl);
-  }
-  const fill = dl.querySelector('.tv-hd-progress-fill');
-  const phase = dl.querySelector('.tv-dl-phase');
-  const pct = dl.querySelector('.tv-dl-pct');
-  let timer = null;
-  const poll = () => {
-    fetch('/gpsroute-hd-progress?t=' + Date.now(), { cache:'no-store' })
-      .then(r => r.json())
-      .then(j => {
-        if (!j) return;
-        const p = Math.max(0, Math.min(100, j.percent | 0));
-        fill.style.width = p + '%';
-        pct.textContent = p + '%';
-        phase.textContent = (j.phase || '下载中') + (j.total ? ' · ' + j.done + '/' + j.total : '');
-      })
-      .catch(() => {});
-  };
-  return {
-    el: dl,
-    label: dl.querySelector('.tv-dl-label'),
-    show(text) {
-      if (dl._errTimer) { clearTimeout(dl._errTimer); dl._errTimer = null; }
-      const spin = dl.querySelector('.tv-hd-progress-spinner');
-      if (spin) spin.style.display = '';
-      fill.style.background = '';
-      dl.hidden = false;
-      this.label.textContent = text || '正在下载在线高清底图…';
-      fill.style.width = '0%'; pct.textContent = '0%'; phase.textContent = '准备中';
-      poll(); timer = setInterval(poll, 600);
-    },
-    hide() { if (timer) { clearInterval(timer); timer = null; } dl.hidden = true; },
-    fail(text) {
-      if (timer) { clearInterval(timer); timer = null; }
-      const spin = dl.querySelector('.tv-hd-progress-spinner');
-      if (spin) spin.style.display = 'none';
-      dl.hidden = false;
-      this.label.textContent = '高清底图下载失败';
-      fill.style.width = '100%'; fill.style.background = '#e5484d';
-      pct.textContent = '!';
-      const msg = String(text || '未知错误').replace(/\s+/g, ' ').slice(0, 220);
-      phase.textContent = msg + '（再次双击可重试）';
-      if (dl._errTimer) clearTimeout(dl._errTimer);
-      dl._errTimer = setTimeout(() => { dl.hidden = true; }, 12000);
-    }
-  };
-}
-async function hdErrorText(resp) {
-  try {
-    const j = await resp.clone().json();
-    if (j && j.error) return String(j.error);
-  } catch (_) { }
-  return 'HTTP ' + resp.status;
-}
-// HD stages: 'offline' (coarse basemap) -> 'z13' (whole-track HD) -> 'z16' (near-track offline cache).
-// Only the two base levels are retained: stepping down from z16 always lands on the z13 image.
-function hdSetLevel(img, level, badgeText, barText) {
-  img.src = level.objUrl;
-  img._hdObjUrl = level.objUrl;
-  img._hdView = { zoom: level.zoom, bounds: level.bounds };
-  img._hdStage = level.stage || 'z13';
-  img._hdCurZoom = level.zoom;
-  // Keep the higher levels alive in memory: after stepping down, zooming in must be
-  // able to restore the z16 view instantly instead of being stuck on z13.
-  if (!Array.isArray(img._hdLevels)) img._hdLevels = [];
-  const at = img._hdLevels.findIndex(l => l.stage === level.stage);
-  if (at >= 0) img._hdLevels[at] = level; else img._hdLevels.push(level);
-  if (img._zoomReset) img._zoomReset();     // show the whole lower level at 1x
-  img._hdScaleBase = 1;                     // next pinch starts a fresh level request
-  const v = $('trackViewer');
-  const b = v.querySelector('.tv-hd-badge');
-  if (b) b.textContent = badgeText;
-  const bar = v.querySelector('.tv-bar span');
-  if (bar) bar.textContent = barText;
-}
-// The one and only "home" view: z13 WHOLE-TRACK HD image, never a cached viewport tile.
-// Both pinch-to-minimum and the 复位 button land here. If the in-memory z13 level is
-// gone (viewer re-rendered), rebuild it from the offline tile cache — no new download.
-async function resetToWholeTrack(img) {
-  if (!img || !img.isConnected) return;
-  const z13 = (img._hdLevels || []).find(l => l.stage === 'z13' && l.bounds);
-  if (z13) {
-    hdSetLevel(img, z13, '在线高清 · 全路径 z13',
-      '在线高清轨迹 · 天地图 · 全路径 z13 · 已缓存 · 复位');
-    return;
-  }
-  if (img._hdBusy) { img._zoomPendingReset = true; return; }
-  img._hdBusy = true;
-  try { await upgradeToHd(img, 13, { whole: true, stage: 'z13' }); }
-  catch (_) { /* keep the current image if the offline cache is unavailable */ }
-  finally { img._hdBusy = false; if (img._zoomRetryStepDown) img._zoomRetryStepDown(); }
-}
-// Zoomed back to the minimum: always restore the z13 whole-track image.
-async function stepDownHd(img) { await resetToWholeTrack(img); }
-// Zoom-in handler: offline -> z13 whole track; z13 -> one-time near-track z16 download; z16 -> cached region render.
-async function onHdZoomIn(img) {
-  if (!img || !img.isConnected || img._hdBusy || img._hdFullBusy) return;
-  const stage = img._hdStage || 'offline';
-  if (stage === 'offline') {
-    img._hdBusy = true;
-    try { await upgradeToHd(img, 13, { whole: true, stage: 'z13' }); }
-    catch (_) {}
-    finally { img._hdBusy = false; if (img._zoomRetryStepDown) img._zoomRetryStepDown(); }
-    return;
-  }
-  // stage z13 or z16: ensure the one-time near-track cache exists, then render the z16
-  // window centred on WHERE THE USER JUST ZOOMED IN — not a stale tile from a previous
-  // location. After the first bulk download the tiles are cached, so every later zoom is a
-  // local mosaic under the new centre (no network, no key quota).
-  await startHdFull(img);
-}
-// Ensure the one-time near-track z16 cache, then render z16 at the CURRENT zoom centre.
-// The download itself happens at most once (_hdFullDone); the render runs on every zoom so
-// moving to a different spot on the track loads THAT spot's z16 tiles, not a stale cached tile.
-async function startHdFull(img) {
-  const v = $('trackViewer');
-  // Download-once guard. It must NOT block re-rendering once the cache is ready.
-  if (img._hdFullBusy) return;
-  const card = hdProgressCard(v);
-  const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
-  try {
-    if (!img._hdFullDone) {
-      let status = null;
-      try { status = await fetch('/gpsroute-hd-full-status?path=' + encodeURIComponent(currentGpx) + '&t=' + Date.now(), { cache:'no-store' }).then(r => r.json()); }
-      catch (_) {}
-      if (!status || !status.ready) {
-        const ok = await ensureTiandituKey();
-        if (!ok) return;
-        img._hdFullBusy = true; // only shield the in-flight bulk download
-        try {
-          card.show('正在下载轨迹附近 z16 离线地图（仅此一次）…');
-          const resp = await fetch('/gpsroute-hd-full?' + (currentGpx ? 'path=' + encodeURIComponent(currentGpx) + '&' : '') + 't=' + Date.now(), { cache:'no-store' });
-          if (!resp.ok) throw new Error(await hdErrorText(resp));
-          const j = await resp.json();
-          if (!j || !j.ok) throw new Error((j && j.error) || 'full download failed');
-          // Bulk download runs on a server thread; poll until the ready marker appears.
-          for (let i = 0; i < 900; i++) { // up to ~30 min at 2s
-            await new Promise(r => setTimeout(r, 2000));
-            status = await fetch('/gpsroute-hd-full-status?path=' + encodeURIComponent(currentGpx) + '&t=' + Date.now(), { cache:'no-store' }).then(r => r.json());
-            if (status && status.error) throw new Error(status.error);
-            if (status && status.ready) break;
-          }
-          if (!status || !status.ready) throw new Error('full download did not finish in time');
-        } finally {
-          img._hdFullBusy = false;
-        }
-      }
-      card.hide();
-      img._hdFullDone = true;
-    }
-    // Render AFTER the download guard is released, so a pinch arriving mid-render sees
-    // _hdBusy (set by upgradeToHd) and defers, rather than being dropped by _hdFullBusy.
-    img._hdBusy = true;
-    try { await upgradeToHd(img, 16, { stage: 'z16' }); }
-    catch (_) {}
-    finally { img._hdBusy = false; if (img._zoomRetryStepDown) img._zoomRetryStepDown(); }
-  } catch (e) {
-    card.fail(e && e.message ? e.message : e);  // keep z13, show the real reason, allow retry
-    if (img._zoomRetryStepDown) img._zoomRetryStepDown();
-  }
-}
-async function upgradeToHd(img, targetZoom, opts) {
-  const v = $('trackViewer');
-  if (!img || !img.isConnected) return;
-  const forceWhole = !!(opts && opts.whole); // render the whole track, no viewport bbox
-  const stage = (opts && opts.stage) || (forceWhole ? 'z13' : 'z16');
-  const z = Math.max(8, Math.min(16, targetZoom | 0 || 13)); // z16 hard ceiling
-  const badge = () => {
-    let b = v.querySelector('.tv-hd-badge');
-    if (!b) { b = document.createElement('div'); b.className = 'tv-hd-badge'; v.querySelector('.tv-stage').appendChild(b); }
-    return b;
-  };
-  const card = hdProgressCard(v);
-  // Geographic window that the new tiles must cover. First upgrade uses the offline
-  // basemap's bounds (returned as X-Map-Bounds) so we render the whole track once; later
-  // upgrades render only the window currently on screen, so the whole area is built up
-  // piece by piece and each region is cached by (z, tile window).
-  let bbox = '';
-  let areaLabel = (forceWhole || !img._hdView) ? '整段轨迹' : '当前视野';
-  const view = (img._hdView && img._hdView.bounds)
-    ? img._hdView.bounds
-    : (img._mapBounds || null);
-  if (view && !forceWhole) {
-    const g = typeof img._zoomView === 'function'
-      ? img._zoomView() : { u0:0, u1:1, v0:0, v1:1 };
-    const [west, south, east, north] = view;
-    const margin = 0.06;
-    const du = Math.max((g.u1 - g.u0) * margin, 0.002);
-    const dv = Math.max((g.v1 - g.v0) * margin, 0.002);
-    const u0 = Math.max(0, g.u0 - du), u1 = Math.min(1, g.u1 + du);
-    const v0 = Math.max(0, g.v0 - dv), v1 = Math.min(1, g.v1 + dv);
-    const w = west + u0 * (east - west), e = west + u1 * (east - west);
-    const n = north + v0 * (south - north), s = north + v1 * (south - north);
-    if (e > w && n > s) {
-      bbox = '&bbox=' + encodeURIComponent([w, s, e, n].map(x => Number(x).toFixed(6)).join(','));
-      areaLabel = img._hdView ? '当前视野' : '整段轨迹';
-    }
-  }
-  // Capture the on-screen window's geographic centre+span BEFORE the swap. After the new
-  // image arrives we re-anchor to the same geo point so the view never jumps back to全图.
-  const before = (!forceWhole && view && typeof img._zoomView === 'function')
-    ? (() => {
-        const g = img._zoomView();
-        const [west, south, east, north] = view;
-        return {
-          u: (g.u0 + g.u1) / 2, v: (g.v0 + g.v1) / 2,
-          wu: g.u1 - g.u0, wv: g.v1 - g.v0,
-          geoW: west, geoS: south, geoE: east, geoN: north,
-          scale: typeof img._zoomGet === 'function' ? img._zoomGet() : 1,
-        };
-      })()
-    : null;
-  img._hdBusy = true;
-  try {
-    const ok = await ensureTiandituKey();
-    if (!ok) return; // user cancelled — keep current image
-    const offlineMode = !!(img._hdFullDone); // tiles already cached offline; this is a local mosaic, not a download
-    card.show((offlineMode ? '正在从离线缓存拼接高清底图' : '正在下载在线高清底图') + ' · z' + z + '（' + areaLabel + '）…');
-    const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
-    const src = '/gpsroute-hd-image?zoom=' + z + bbox + pathParam + '&t=' + Date.now();
-    const resp = await fetch(src, { cache:'no-store' });
-    if (!resp.ok) throw new Error(await hdErrorText(resp));
-    const blob = await resp.blob();
-    if (!blob || blob.size < 100) throw new Error('empty image');
-    card.hide();
-    const cached = resp.headers.get('X-HD-Cached') === 'true';
-    const actualZ = Number(resp.headers.get('X-HD-Zoom')) || z;
-    const boundsRaw = resp.headers.get('X-HD-Bounds');
-    const bounds = boundsRaw ? boundsRaw.split(',').map(Number) : null;
-    const goodBounds = (bounds && bounds.length === 4 && bounds.every(Number.isFinite)) ? bounds : null;
-    const objUrl = URL.createObjectURL(blob);
-    img._hdObjUrl = objUrl;
-    img.src = objUrl;
-    img._hdView = { zoom: actualZ, bounds: goodBounds };
-    // Retain every stage in memory: keep z13 so zooming back to minimum can restore the
-    // whole-track image instantly instead of re-rendering (and never use just this level).
-    if (!Array.isArray(img._hdLevels)) img._hdLevels = [];
-    const lv = { zoom: actualZ, bounds: goodBounds, objUrl: objUrl, whole: forceWhole, stage: stage };
-    const lvAt = img._hdLevels.findIndex(l => l.stage === stage);
-    if (lvAt >= 0) img._hdLevels[lvAt] = lv; else img._hdLevels.push(lv);
-    // Anchored swap: map the old visible geographic centre/span onto the new image's
-    // bounds, keeping the same screen region. No reset to全图, no double magnification.
-    if (before && goodBounds && typeof img._zoomSet === 'function') {
-      const [w2, s2, e2, n2] = goodBounds;
-      const lon = before.geoW + before.u * (before.geoE - before.geoW);
-      const lat = before.geoN + before.v * (before.geoS - before.geoN);
-      const u2 = (lon - w2) / Math.max(e2 - w2, 1e-12);
-      const v2 = (n2 - lat) / Math.max(n2 - s2, 1e-12);
-      const stage = img.parentElement;
-      const sr = stage.getBoundingClientRect();
-      const cw = img.clientWidth || sr.width, ch = img.clientHeight || sr.height;
-      // Pixels-per-degree must stay constant: nscale/newFullSpan = oldScale/oldFullSpan.
-      // The new image already covers a smaller window at native tile resolution, so the
-      // CSS scale drops accordingly — no double magnification, and not a reset to全图.
-      const oldSpanX = Math.max(before.geoE - before.geoW, 1e-12);
-      const oldSpanY = Math.max(before.geoN - before.geoS, 1e-12);
-      const ratio = Math.min((e2 - w2) / oldSpanX, (n2 - s2) / oldSpanY);
-      const nextScale = Math.max(1, Math.min(16, before.scale * (Number.isFinite(ratio) && ratio > 0 ? ratio : 1)));
-      // The old visible-window centre was at the stage centre; put the same geo point there.
-      const nextTx = (0.5 - Math.max(0, Math.min(1, u2))) * nextScale * cw;
-      const nextTy = (0.5 - Math.max(0, Math.min(1, v2))) * nextScale * ch;
-      img._zoomSet(nextScale, nextTx, nextTy);
-    } else if (img._zoomReset) {
-      img._zoomReset();
-    }
-    // Reset the 4x baseline to the NEW scale: panning/zooming within 4x is now free.
-    img._hdScaleBase = typeof img._zoomGet === 'function' ? img._zoomGet() : 1;
-    img._hdStage = stage;
-    badge().textContent = '在线高清 · 天地图 z' + actualZ + (cached ? ' · 缓存' : '');
-    const bar = v.querySelector('.tv-bar span');
-    if (bar) bar.textContent = '在线高清轨迹 · 天地图 vec/cva · z' + actualZ + ' · ' + areaLabel + (cached ? ' · 已缓存' : '');
-  } catch (e) {
-    card.fail(e && e.message ? e.message : e);
-    // Keep the previously loaded image; a failed higher zoom must not blank the viewer.
-  } finally {
-    img._hdBusy = false;
-    // A pinch-to-minimum that arrived while this render was busy was deferred; replay it now.
-    if (img._zoomRetryStepDown) img._zoomRetryStepDown();
-  }
+// ---- Slippy-map tile viewer (Google-Maps-like on-demand tile loading) --------------------
+// The basemap is a real Web-Mercator tile layer: /gpsroute-tile?z=&x=&y= returns a 256px
+// Tianditu tile (vec+cva composited, disk-cached in SAF by TiandituTileCache). The camera
+// (fractional zoom + normalised centre) drives both the tile grid and an SVG track overlay:
+//   - pinch/zoom is continuous: no request-window swap, so it never snaps back / zooms out;
+//   - dragging computes the visible tile range every frame and appends surrounding tiles
+//     automatically (one preload ring), i.e. pan-to-edge loads more map like Google Maps;
+//   - tiles outside old cached windows are fetched on demand, so edges are never blank.
+// All CSS transforms use small on-screen coordinates (never world-pixel offsets ~1e7),
+// which Android WebView/Chromium mis-renders due to float32 precision / paint bounds.
+// Plain-track mode and the key-less fallback still use the static PNG + attachTrackZoom().
+
+function mercU(lon) { return Math.max(0, Math.min(1, (lon + 180) / 360)); }
+function mercV(lat) {
+  const l = Math.max(-85.05112878, Math.min(85.05112878, lat));
+  return Math.max(0, Math.min(1, (1 - Math.asinh(Math.tan(l * Math.PI / 180)) / Math.PI) / 2));
 }
 
-let trackViewerMode = 'basemap'; // 'basemap' | 'plain'
-function renderTrackViewer() {
-  const v = $('trackViewer');
-  // Replace previous session's image -> release its retained object URLs first.
-  const oldImg = v.querySelector('img');
-  if (oldImg) {
-    const urls = new Set();
-    if (oldImg._hdObjUrl) urls.add(oldImg._hdObjUrl);
-    if (oldImg._baseObjUrl) urls.add(oldImg._baseObjUrl);
-    (oldImg._hdLevels || []).forEach(l => { if (l.objUrl) urls.add(l.objUrl); });
-    urls.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
-  }
-  const withBase = trackViewerMode === 'basemap';
-  // Base image is generated on demand; bust cache so a freshly regenerated image shows.
-  // Pin every image request to the selected GPX so analysis and all views agree.
-  const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
-  const src = (withBase ? '/gpsroute-map-image' : '/gpsroute-image') + '?t=' + Date.now() + pathParam;
-  const label = withBase
-    ? '轨迹底图 · 省/市/河 · 离线'
-    : '纯轨迹图 · track_clean.png';
+// Static <img> viewer inside .tv-stage with pinch/pan (plain track image or offline basemap).
+function mountStaticImageViewer(v, opts) {
+  const withBase = !!opts.withBase;
+  const label = opts.label;
   const toggleLabel = withBase ? '看纯轨迹' : '看底图';
-  v.innerHTML = '<div class="tv-loading">正在生成' + (withBase ? '带底图轨迹' : '轨迹图') + '…</div>' +
-    '<div class="tv-stage"><div class="tv-hint">双指缩放 · 拖动查看 · 双击放大</div>' +
-    '<img alt="轨迹图"></div>' +
+  v.innerHTML =
+    '<div class="tv-loading">正在生成' + (withBase ? '带底图轨迹' : '轨迹图') + '…</div>' +
+    '<div class="tv-stage">' +
+      '<div class="tv-hint">双指缩放 · 拖动查看 · 双击放大</div>' +
+      '<img alt="轨迹图">' +
+    '</div>' +
     '<div class="tv-bar"><span>' + label + '</span>' +
-    '<button class="tv-reset" type="button">复位</button>' +
-    '<button class="tv-toggle" type="button">' + toggleLabel + '</button>' +
-    '<button class="tv-close" type="button">关闭</button></div>';
+      '<button class="tv-reset" type="button">复位</button>' +
+      '<button class="tv-toggle" type="button">' + toggleLabel + '</button>' +
+      '<button class="tv-close" type="button">关闭</button></div>';
   v.hidden = false;
+  const stage = v.querySelector('.tv-stage');
   const img = v.querySelector('img');
   const loading = v.querySelector('.tv-loading');
+  const pathParam = currentGpx ? '&path=' + encodeURIComponent(currentGpx) : '';
+  const src = (withBase ? '/gpsroute-map-image' : '/gpsroute-image') + '?t=' + Date.now() + pathParam;
   attachTrackZoom(img);
-  if (withBase) {
-    img._hdTrigger = () => onHdZoomIn(img);          // zoom in -> z13 / near-track z16 / cached region
-    img._hdOutTrigger = () => stepDownHd(img);       // pinch back to minimum -> z13 whole track
-    img._resetTrigger = () => resetToWholeTrack(img); // 复位按钮 -> z13 whole track
-  }
-  img.onload = () => { if (loading) loading.remove(); };
+  img.onload = () => { if (loading && loading.parentNode) loading.remove(); };
   img.onerror = () => {
-    if (loading) loading.remove();
+    if (loading && loading.parentNode) loading.remove();
     if (withBase) {
-      // Basemap not available (e.g. old workspace bridge) -> fall back to plain track.
+      // Basemap not available -> fall back to plain track image.
       trackViewerMode = 'plain';
       renderTrackViewer();
-    } else {
-      v.insertAdjacentHTML('afterbegin',
-        '<div class="tv-err">轨迹图不可用：本地服务可能正忙，请重试；若仍失败，请检查工作目录授权。' +
-        '<button class="tv-retry" type="button">重试</button></div>');
+      return;
     }
+    stage.insertAdjacentHTML('beforebegin',
+      '<div class="tv-err">轨迹图不可用：本地服务可能正忙，请重试；若仍失败，请检查工作目录授权。' +
+      '<button class="tv-retry" type="button">重试</button></div>');
   };
-  // Fetch as a blob so we can read X-Map-Bounds / X-Map-Source. When a cached z13 HD
-  // composite is served as the base, seed the z13 stage directly (requirement: use the
-  // z13 HD image as the base, not the coarse offline map).
-  fetchLocal(src, { cache:'no-store' }, 3).then(async (r) => {
+  fetchLocal(src, { cache: 'no-store' }, 3).then(async (r) => {
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    let bounds = null;
-    if (withBase) {
-      const raw = r.headers.get('X-Map-Bounds');
-      if (raw) {
-        const b = raw.split(',').map(Number);
-        if (b.length === 4 && b.every(Number.isFinite)) { img._mapBounds = b; bounds = b; }
-      }
-    }
-    const source = withBase ? r.headers.get('X-Map-Source') : null;
     const blob = await r.blob();
     if (!img.isConnected) return;
     const objUrl = URL.createObjectURL(blob);
     if (img._baseObjUrl) URL.revokeObjectURL(img._baseObjUrl);
     img._baseObjUrl = objUrl;
     img.src = objUrl;
-    if (withBase && source === 'hd13') {
-      img._hdStage = 'z13';
-      img._hdView = { zoom: 13, bounds: bounds };
-      img._hdCurZoom = 13;
-      img._hdLevels = [{ zoom: 13, bounds: bounds, objUrl: objUrl, whole: true, stage: 'z13' }];
-      img._hdScaleBase = 1;
-      const b = v.querySelector('.tv-hd-badge');
-      if (b) b.textContent = '在线高清底图 · z13 · 已缓存';
-      const bar = v.querySelector('.tv-bar span');
-      if (bar) bar.textContent = '在线高清底图 · 天地图 z13 · 已缓存 · 放大两级下载轨迹附近离线图';
+  }).catch(() => { if (img.isConnected && !img.src) img.onerror(); });
+}
+
+// Slippy-map basemap: tile grid + SVG track overlay. Pan/zoom mutate the camera; a
+// throttled render() places/adds/removes tile <img>s for the visible range (+ preload ring).
+async function mountTileMapViewer(v) {
+  v.innerHTML =
+    '<div class="tv-loading">正在加载在线高清底图…</div>' +
+    '<div class="tv-stage">' +
+      '<div class="tv-map">' +
+        '<div class="tv-tiles"></div>' +
+        '<svg class="tv-track" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<g class="tv-track-g">' +
+            '<path class="tv-track-halo" d="" vector-effect="non-scaling-stroke"></path>' +
+            '<path class="tv-track-line" d="" vector-effect="non-scaling-stroke"></path>' +
+            '<circle class="tv-track-dot tv-start" cx="0" cy="0" r="0.00001" vector-effect="non-scaling-stroke"></circle>' +
+            '<circle class="tv-track-dot tv-end" cx="0" cy="0" r="0.00001" vector-effect="non-scaling-stroke"></circle>' +
+          '</g>' +
+        '</svg>' +
+      '</div>' +
+      '<div class="tv-hint">双指缩放 · 拖动查看 · 双击放大</div>' +
+      '<div class="tv-hd-badge">在线高清 · 天地图</div>' +
+    '</div>' +
+    '<div class="tv-bar"><span>在线高清轨迹 · 天地图瓦片 · 拖到边缘自动加载</span>' +
+      '<button class="tv-reset" type="button">复位</button>' +
+      '<button class="tv-toggle" type="button">看纯轨迹</button>' +
+      '<button class="tv-close" type="button">关闭</button></div>';
+  v.hidden = false;
+  const stage = v.querySelector('.tv-stage');
+  const mapEl = v.querySelector('.tv-map');
+  const tilesHost = v.querySelector('.tv-tiles');
+  const svg = v.querySelector('.tv-track');
+  const gEl = svg.querySelector('.tv-track-g');
+  const pathEl = svg.querySelector('.tv-track-line');
+  const haloEl = svg.querySelector('.tv-track-halo');
+  const cStart = svg.querySelector('.tv-start');
+  const cEnd = svg.querySelector('.tv-end');
+  const badge = v.querySelector('.tv-hd-badge');
+  const loading = v.querySelector('.tv-loading');
+
+  // Cleaned WGS-84 points for the overlay (the map still works if this request fails).
+  let pts = [];
+  try {
+    const pathQ = currentGpx ? '?path=' + encodeURIComponent(currentGpx) : '';
+    const r = await fetchLocal('/gpsroute-points' + pathQ, { cache: 'no-store' }, 3);
+    const j = await r.json();
+    if (j && j.ok && Array.isArray(j.points)) pts = j.points;
+  } catch (_) { }
+  if (!v.isConnected || !mapEl.isConnected) return;
+
+  // Precompute the track in z16 world-pixel units relative to the track bbox centre.
+  // Values stay small (a few thousand..tens of thousands px) so transforms stay precise.
+  const us = [], vs = [];
+  let tb = null;
+  for (let i = 0; i < pts.length; i++) {
+    us.push(mercU(pts[i].lon));
+    vs.push(mercV(pts[i].lat));
+    if (!tb) tb = { u0: us[i], u1: us[i], v0: vs[i], v1: vs[i] };
+    else {
+      if (us[i] < tb.u0) tb.u0 = us[i];
+      if (us[i] > tb.u1) tb.u1 = us[i];
+      if (vs[i] < tb.v0) tb.v0 = vs[i];
+      if (vs[i] > tb.v1) tb.v1 = vs[i];
     }
-  }).catch((e) => { if (img.isConnected && !img.src) img.onerror(); });
+  }
+  const Z16PX = 256 * 65536; // full world width in px at zoom 16
+  const U0 = tb ? (tb.u0 + tb.u1) / 2 : 0.5, V0 = tb ? (tb.v0 + tb.v1) / 2 : 0.5;
+  let pxStart = null, pxEnd = null;
+  if (us.length >= 2) {
+    const parts = new Array(us.length);
+    for (let i = 0; i < us.length; i++) {
+      const X = (us[i] - U0) * Z16PX, Y = (vs[i] - V0) * Z16PX;
+      parts[i] = (i ? 'L' : 'M') + X.toFixed(1) + ' ' + Y.toFixed(1);
+      if (i === 0) pxStart = [X, Y];
+      pxEnd = [X, Y];
+    }
+    const d = parts.join('');
+    pathEl.setAttribute('d', d);
+    haloEl.setAttribute('d', d);
+  }
+
+  const Z_HARD_MAX = 17.0;      // z16 tiles are the ceiling; above that tiles are CSS-upscaled
+  const TILE_MIN_Z = 8, TILE_MAX_Z = 16;
+  const MAX_TILES_PER_LAYER = 160;
+  let W = 0, H = 0;
+  let zoom = 15, cu = 0.5, cv = 0.5, fitZoom = 14;
+  const layers = new Map();     // zLevel -> { el, tiles: Map<'x,y',{img,x,y,used}>, pending, failed, stale, staleAt }
+  const pointers = new Map();
+  let panLast = null, pinch = null;
+  let tick = 0, destroyed = false, lastRender = 0, pendingTimer = 0;
+
+  const worldPx = () => 256 * Math.pow(2, zoom);
+  const tileZoom = () => Math.max(TILE_MIN_Z, Math.min(TILE_MAX_Z, Math.round(zoom)));
+  const minZoom = () => Math.max(2.5, fitZoom - 0.75);
+
+  function measure() {
+    const r = mapEl.getBoundingClientRect();
+    W = Math.max(1, Math.round(r.width));
+    H = Math.max(1, Math.round(r.height));
+  }
+  function computeFit() {
+    if (!tb) { fitZoom = 5; cu = 0.7917; cv = 0.398; return; } // no points: centre on China
+    const pad = 0.16;
+    const su = Math.max(tb.u1 - tb.u0, 1e-7), sv = Math.max(tb.v1 - tb.v0, 1e-7);
+    const fitScale = Math.min((W * (1 - pad * 2)) / (su * 256), (H * (1 - pad * 2)) / (sv * 256));
+    fitZoom = Math.max(2.5, Math.min(16.5, Math.log2(Math.max(fitScale, 1e-9))));
+    cu = (tb.u0 + tb.u1) / 2;
+    cv = (tb.v0 + tb.v1) / 2;
+  }
+  function clampCenter() {
+    const wp = worldPx();
+    const visW = W / wp, visH = H / wp;
+    const halfU = Math.min(0.5, visW / 2), halfV = Math.min(0.5, visH / 2);
+    cu = Math.max(halfU, Math.min(1 - halfU, cu));
+    cv = Math.max(halfV, Math.min(1 - halfV, cv));
+    if (!tb) return;
+    // Allow dragging ~60% of a screen beyond the track bbox on each side, never further.
+    const loU = Math.max(halfU, tb.u0 - visW * 0.6), hiU = Math.min(1 - halfU, tb.u1 + visW * 0.6);
+    if (loU <= hiU) cu = Math.max(loU, Math.min(hiU, cu));
+    const loV = Math.max(halfV, tb.v0 - visH * 0.6), hiV = Math.min(1 - halfV, tb.v1 + visH * 0.6);
+    if (loV <= hiV) cv = Math.max(loV, Math.min(hiV, cv));
+  }
+  function fitView() {
+    if (!W || !H) measure();
+    computeFit();
+    zoom = fitZoom;
+    clampCenter();
+    render();
+  }
+  function zoomAt(mx, my, delta) {
+    const wp0 = worldPx();
+    const au = cu + (mx - W / 2) / wp0, av = cv + (my - H / 2) / wp0;
+    const next = Math.max(minZoom(), Math.min(Z_HARD_MAX, zoom + delta));
+    if (next === zoom) return;
+    zoom = next;
+    const wp1 = worldPx();
+    cu = au - (mx - W / 2) / wp1;
+    cv = av - (my - H / 2) / wp1;
+    clampCenter();
+    schedule();
+  }
+
+  function updateBadge(tz, layer) {
+    if (!badge) return;
+    let s = '在线高清 · 天地图 z' + tz;
+    if (layer && layer.pending > 0) s += ' · 加载中 ' + layer.pending;
+    else if (layer && layer.failed > 0) s += ' · 部分瓦片失败 ' + layer.failed;
+    badge.textContent = s;
+  }
+  function refreshBadge() {
+    const tz = tileZoom();
+    const ly = layers.get(tz);
+    if (ly) updateBadge(tz, ly);
+  }
+
+  // Coalesce to ~60fps without depending on requestAnimationFrame, which an occluded
+  // WebView can throttle to zero (that would freeze pans/zooms until the next resize).
+  function schedule() {
+    if (destroyed) return;
+    const wait = 16 - (Date.now() - lastRender);
+    if (wait <= 0) { lastRender = Date.now(); render(); return; }
+    if (!pendingTimer) pendingTimer = setTimeout(() => { pendingTimer = 0; lastRender = Date.now(); render(); }, wait);
+  }
+
+  // Place one tile <img>: screen position + scale come from the camera so values stay
+  // within roughly one screen — never world-pixel magnitudes.
+  function placeTile(img, lvl, x, y, wp, ox, oy) {
+    const ts = wp / (1 << lvl);          // on-screen tile size (px)
+    const sx = x * ts + ox, sy = y * ts + oy;
+    img.style.transform = 'translate(' + sx.toFixed(2) + 'px,' + sy.toFixed(2) + 'px) scale(' + (ts / 256).toFixed(5) + ')';
+  }
+  function dropLayer(ly) {
+    ly.tiles.forEach(t => { t.img.onload = t.img.onerror = null; try { t.img.removeAttribute('src'); } catch (_) {} });
+    try { ly.el.remove(); } catch (_) {}
+  }
+
+  function render() {
+    if (destroyed || !mapEl.isConnected) return;
+    if (!W || !H) measure();
+    if (loading && loading.parentNode) loading.remove();
+    const wp = worldPx();
+    const ox = W / 2 - cu * wp;
+    const oy = H / 2 - cv * wp;
+
+    // Track overlay: path is in z16 px relative to the bbox centre; scale by 2^(zoom-16).
+    if (gEl) {
+      const s = Math.pow(2, zoom - 16);
+      const tx = W / 2 + (U0 - cu) * wp, ty = H / 2 + (V0 - cv) * wp;
+      gEl.setAttribute('transform', 'translate(' + tx.toFixed(2) + ' ' + ty.toFixed(2) + ') scale(' + s.toFixed(6) + ')');
+      if (pxStart && pxEnd) {
+        cStart.setAttribute('cx', pxStart[0].toFixed(1)); cStart.setAttribute('cy', pxStart[1].toFixed(1));
+        cEnd.setAttribute('cx', pxEnd[0].toFixed(1)); cEnd.setAttribute('cy', pxEnd[1].toFixed(1));
+        const rr = 5 / Math.max(s, 1e-6);
+        cStart.setAttribute('r', rr.toFixed(2));
+        cEnd.setAttribute('r', (rr * 0.8).toFixed(2));
+      }
+    }
+
+    // While two fingers are down, only re-place existing tiles (smooth pinch on the current
+    // layer). New-level tiles are requested once the pinch settles, so we don't flood the
+    // connection pool with intermediate-level requests.
+    const pinching = pointers.size >= 2;
+    layers.forEach((ly, zl) => {
+      ly.tiles.forEach(t => placeTile(t.img, zl, t.x, t.y, wp, ox, oy));
+    });
+    if (pinching) { if (badge) badge.textContent = '在线高清 · 天地图 z' + tileZoom(); return; }
+
+    const tz = tileZoom();
+    const n = 1 << tz;
+    let layer = layers.get(tz);
+    if (!layer) {
+      const el = document.createElement('div');
+      el.className = 'tv-tiles-layer';
+      el.style.zIndex = String(tz);
+      tilesHost.appendChild(el);
+      layer = { el, tiles: new Map(), pending: 0, failed: 0, stale: false, staleAt: 0 };
+      layers.set(tz, layer);
+    }
+    // Older layers become read-only placeholders: keep already-loaded tiles visible
+    // underneath, cancel their in-flight tiles so the new level gets all connections.
+    layers.forEach((ly, zl) => {
+      if (zl === tz || ly.stale) return;
+      ly.stale = true;
+      ly.staleAt = Date.now();
+      ly.tiles.forEach((t, key) => {
+        if (!t.img.classList.contains('ok')) {
+          t.img.onload = t.img.onerror = null;
+          try { t.img.removeAttribute('src'); } catch (_) {}
+          try { ly.el.removeChild(t.img); } catch (_) {}
+          ly.tiles.delete(key);
+        }
+      });
+      ly.pending = 0;
+    });
+
+    // Visible tile range + one ring of surrounding tiles (auto-load as the user drags).
+    const visW = W / wp, visH = H / wp;
+    let x0 = Math.floor((cu - visW / 2) * n) - 1, x1 = Math.floor((cu + visW / 2) * n) + 1;
+    let y0 = Math.floor((cv - visH / 2) * n) - 1, y1 = Math.floor((cv + visH / 2) * n) + 1;
+    x0 = Math.max(0, x0); x1 = Math.min(n - 1, x1);
+    y0 = Math.max(0, y0); y1 = Math.min(n - 1, y1);
+    const wanted = new Set();
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        const key = x + ',' + y;
+        wanted.add(key);
+        let t = layer.tiles.get(key);
+        if (t) { t.used = ++tick; continue; }
+        const img = document.createElement('img');
+        img.className = 'tv-tile';
+        img.alt = '';
+        img.draggable = false;
+        img.decoding = 'async';
+        t = { img, x, y, used: ++tick };
+        layer.tiles.set(key, t);
+        layer.pending++;
+        img.onload = () => {
+          layer.pending = Math.max(0, layer.pending - 1);
+          img.classList.add('ok');
+          refreshBadge();
+          if (layer.pending === 0) schedule(); // prune placeholders / settle the badge
+        };
+        img.onerror = () => {
+          layer.pending = Math.max(0, layer.pending - 1);
+          layer.failed++;
+          img.classList.add('bad');
+          refreshBadge();
+          if (layer.pending === 0) schedule();
+        };
+        img.src = '/gpsroute-tile?z=' + tz + '&x=' + x + '&y=' + y;
+        placeTile(img, tz, x, y, wp, ox, oy);
+        layer.el.appendChild(img);
+      }
+    }
+    // Evict tiles far outside the viewport (most-recently-used stay).
+    if (layer.tiles.size > MAX_TILES_PER_LAYER) {
+      const arr = Array.from(layer.tiles.entries()).sort((a, b) => (a[1].used || 0) - (b[1].used || 0));
+      let drop = layer.tiles.size - MAX_TILES_PER_LAYER;
+      for (let i = 0; i < arr.length && drop > 0; i++) {
+        const key = arr[i][0];
+        if (wanted.has(key)) continue;
+        const t = arr[i][1];
+        t.img.onload = t.img.onerror = null;
+        try { t.img.removeAttribute('src'); } catch (_) {}
+        try { layer.el.removeChild(t.img); } catch (_) {}
+        layer.tiles.delete(key);
+        drop--;
+      }
+    }
+    // Drop stale placeholders once the active level settled (or after 2s as a fallback).
+    const now = Date.now();
+    Array.from(layers.keys()).forEach((zl) => {
+      if (zl === tz) return;
+      const ly = layers.get(zl);
+      if (layer.pending === 0 || now - (ly.staleAt || 0) > 2000) {
+        dropLayer(ly);
+        layers.delete(zl);
+      }
+    });
+    updateBadge(tz, layer);
+  }
+
+  // ---- Pointer gestures: 1 finger = pan, 2 fingers = pinch-zoom anchored at midpoint ----
+  function localPoint(e) {
+    const r = mapEl.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+  function pointerList() { const a = []; pointers.forEach(v2 => a.push(v2)); return a; }
+  function onDown(e) {
+    e.preventDefault();
+    try { mapEl.setPointerCapture(e.pointerId); } catch (_) {}
+    const p = localPoint(e);
+    pointers.set(e.pointerId, p);
+    const arr = pointerList();
+    if (arr.length === 1) {
+      panLast = { x: p.x, y: p.y };
+      pinch = null;
+    } else if (arr.length === 2) {
+      const midX = (arr[0].x + arr[1].x) / 2, midY = (arr[0].y + arr[1].y) / 2;
+      const wp = worldPx();
+      pinch = {
+        d: Math.max(1, Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y)),
+        zoom: zoom,
+        anchorU: cu + (midX - W / 2) / wp,
+        anchorV: cv + (midY - H / 2) / wp,
+      };
+      panLast = null;
+      schedule();
+    }
+  }
+  function onMove(e) {
+    if (!pointers.has(e.pointerId)) return;
+    e.preventDefault();
+    const p = localPoint(e);
+    pointers.set(e.pointerId, p);
+    const arr = pointerList();
+    if (arr.length >= 2 && pinch) {
+      const d = Math.max(1, Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y));
+      const midX = (arr[0].x + arr[1].x) / 2, midY = (arr[0].y + arr[1].y) / 2;
+      zoom = Math.max(minZoom(), Math.min(Z_HARD_MAX, pinch.zoom + Math.log2(d / pinch.d)));
+      const wp = worldPx();
+      cu = pinch.anchorU - (midX - W / 2) / wp;
+      cv = pinch.anchorV - (midY - H / 2) / wp;
+      clampCenter();
+      schedule();
+    } else if (arr.length === 1 && panLast) {
+      const dx = p.x - panLast.x, dy = p.y - panLast.y;
+      panLast = { x: p.x, y: p.y };
+      if (dx || dy) {
+        const wp = worldPx();
+        cu -= dx / wp;
+        cv -= dy / wp;
+        clampCenter();
+        schedule();
+      }
+    }
+  }
+  function onUp(e) {
+    pointers.delete(e.pointerId);
+    try { mapEl.releasePointerCapture(e.pointerId); } catch (_) {}
+    const arr = pointerList();
+    if (arr.length < 2) pinch = null;
+    if (arr.length === 1) panLast = { x: arr[0].x, y: arr[0].y };
+    else if (arr.length === 0) panLast = null;
+    if (pointers.size === 0) schedule(); // pinch settled -> load the new zoom level now
+  }
+  function onDbl(e) {
+    e.preventDefault();
+    const p = localPoint(e);
+    // Double-tap: zoom in around the tap; at max/hard zoom level, return to the whole track.
+    if (zoom >= Z_HARD_MAX - 0.05 || zoom >= fitZoom + 3) { fitView(); return; }
+    zoomAt(p.x, p.y, 1);
+  }
+  function onWheel(e) {
+    e.preventDefault();
+    const p = localPoint(e);
+    zoomAt(p.x, p.y, e.deltaY < 0 ? 0.5 : -0.5);
+  }
+  const onCtx = (e) => e.preventDefault();
+
+  mapEl.addEventListener('pointerdown', onDown);
+  mapEl.addEventListener('pointermove', onMove);
+  mapEl.addEventListener('pointerup', onUp);
+  mapEl.addEventListener('pointercancel', onUp);
+  mapEl.addEventListener('dblclick', onDbl);
+  mapEl.addEventListener('wheel', onWheel, { passive: false });
+  mapEl.addEventListener('contextmenu', onCtx);
+
+  let ro = null;
+  function onResize() {
+    if (destroyed || !mapEl.isConnected) return;
+    measure();
+    clampCenter();
+    schedule();
+  }
+  window.addEventListener('resize', onResize);
+  if (typeof ResizeObserver !== 'undefined') {
+    try { ro = new ResizeObserver(onResize); ro.observe(mapEl); } catch (_) { ro = null; }
+  }
+  stage._tvReset = () => fitView();
+  // Read-only probe for automated verification (devtools); harmless in production.
+  stage._tvState = () => ({
+    zoom: zoom, cu: cu, cv: cv, fitZoom: fitZoom, minZoom: minZoom(), tz: tileZoom(), W: W, H: H,
+    layers: Array.from(layers.keys()),
+    tiles: Array.from(layers.values()).reduce((a, ly) => a + ly.tiles.size, 0),
+    pending: Array.from(layers.values()).reduce((a, ly) => a + ly.pending, 0),
+  });
+  v._tvCleanup = () => {
+    destroyed = true;
+    if (pendingTimer) { try { clearTimeout(pendingTimer); } catch (_) {} pendingTimer = 0; }
+    window.removeEventListener('resize', onResize);
+    if (ro) { try { ro.disconnect(); } catch (_) {} ro = null; }
+    pointers.clear();
+    layers.forEach(ly => dropLayer(ly));
+    layers.clear();
+  };
+
+  measure();
+  computeFit();
+  zoom = fitZoom;
+  clampCenter();
+  render();
+}
+let trackViewerMode = 'basemap'; // 'basemap' | 'plain'
+function renderTrackViewer() {
+  const v = $('trackViewer');
+  if (typeof v._tvCleanup === 'function') { try { v._tvCleanup(); } catch (_) {} v._tvCleanup = null; }
+  // Release a previous static image's object URL before replacing the viewer.
+  const oldImg = v.querySelector('img');
+  if (oldImg && oldImg._baseObjUrl) { try { URL.revokeObjectURL(oldImg._baseObjUrl); } catch (_) {} }
+  v.hidden = false;
+  if (trackViewerMode !== 'basemap') {
+    mountStaticImageViewer(v, { withBase: false, label: '纯轨迹图 · track_clean.png' });
+    return;
+  }
+  // Online tile basemap: first confirm the Tianditu key is unlocked (may show the passphrase modal).
+  v.innerHTML = '<div class="tv-loading">正在准备在线高清底图…</div>';
+  let cancelled = false;
+  v._tvCleanup = () => { cancelled = true; };
+  ensureTiandituKey().then((ok) => {
+    if (cancelled || !v.isConnected) return;
+    v._tvCleanup = null;
+    if (!ok) {
+      // Key unavailable: show the offline province/city basemap (static PNG) instead.
+      mountStaticImageViewer(v, { withBase: true, label: '轨迹底图 · 省/市/河 · 离线' });
+      return;
+    }
+    mountTileMapViewer(v);
+  }).catch(() => {
+    if (cancelled || !v.isConnected) return;
+    v._tvCleanup = null;
+    mountStaticImageViewer(v, { withBase: true, label: '轨迹底图 · 省/市/河 · 离线' });
+  });
 }
 function showTrackViewer() {
   trackViewerMode = 'basemap';
@@ -1125,16 +1278,11 @@ function showTrackViewer() {
 }
 function hideTrackViewer() {
   const v = $('trackViewer');
+  if (typeof v._tvCleanup === 'function') { try { v._tvCleanup(); } catch (_) {} v._tvCleanup = null; }
   if (!v.hidden) {
     const img = v.querySelector('img');
-    // Release every retained HD/base object URL for this viewer session.
-    if (img) {
-      const urls = new Set();
-      if (img._hdObjUrl) urls.add(img._hdObjUrl);
-      if (img._baseObjUrl) urls.add(img._baseObjUrl);
-      (img._hdLevels || []).forEach(l => { if (l.objUrl) urls.add(l.objUrl); });
-      urls.forEach(u => { try { URL.revokeObjectURL(u); } catch (_) {} });
-    }
+    // Release the static viewer's object URL (tile images need no revoke: no blob URLs).
+    if (img && img._baseObjUrl) { try { URL.revokeObjectURL(img._baseObjUrl); } catch (_) {} }
     v.hidden = true; v.innerHTML = '';
   }
   const km = document.getElementById('tvKeyModal');
@@ -1234,11 +1382,13 @@ $('trackViewer').addEventListener('click', (e) => {
   }
   if (e.target.closest('.tv-reset')) {
     e.stopPropagation();
-    const img = $('trackViewer').querySelector('img');
-    // Requirement: 复位 returns to the z13 whole-track HD map, not a CSS reset of the
-    // current z16 viewport image. Plain-track mode has no HD stages -> plain 1x reset.
-    if (img && typeof img._resetTrigger === 'function') img._resetTrigger();
-    else if (img && img._zoomReset) img._zoomReset();
+    const v = $('trackViewer');
+    const stage = v.querySelector('.tv-stage');
+    // Tile basemap: 复位 = fit the whole track again (same as Google Maps' recenter-to-fit).
+    if (stage && typeof stage._tvReset === 'function') { stage._tvReset(); return; }
+    // Static image (plain track / offline fallback): plain 1x reset.
+    const img = v.querySelector('img');
+    if (img && img._zoomReset) img._zoomReset();
     return;
   }
   // The image is now pannable/zoomable, so clicking it must NOT close the viewer.

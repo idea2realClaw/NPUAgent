@@ -15,6 +15,8 @@ internal class LocalWebServer(
     private val skillStore = SkillStore(appContext)
     private val memoryStore = MemoryStore(appContext)
     private val tools = LocalTools(appContext, preferences, skillStore, memoryStore)
+    /** Lazy Tianditu tile service for the WebView slippy-map basemap (see /gpsroute-tile). */
+    private val tileCache = TiandituTileCache(appContext, preferences) { ensureTiandituKey() }
     @Volatile private var fullDownloadRunning = false
 
     companion object {
@@ -89,6 +91,8 @@ internal class LocalWebServer(
                 path == "/api/tianditu/unlock" && session.method == Method.POST -> tiandituUnlock(session)
                 // High-resolution track image backed by Tianditu online tiles (uses the unlocked key).
                 path == "/gpsroute-hd-image" && session.method == Method.GET -> gpsRouteHdImage(session)
+                // Slippy-map basemap tile for the WebView tile layer (lazy fetch + SAF cache).
+                path == "/gpsroute-tile" && session.method == Method.GET -> gpsRouteTile(session)
                 // Live tile-download progress for the HD render, polled by the viewer. No token needed.
                 path == "/gpsroute-hd-progress" && session.method == Method.GET -> json(HdProgress.json())
                 // One-time near-track z16 offline cache (z8-z15 whole track); status probe.
@@ -582,6 +586,30 @@ internal class LocalWebServer(
             addHeader("X-HD-Zoom", actualZoom.toString())
             addHeader("X-HD-Cached", cached.toString())
             if (bounds.isNotEmpty()) addHeader("X-HD-Bounds", bounds)
+        }
+    }
+
+    /**
+     * GET /gpsroute-tile?z=&x=&y= — one Web-Mercator tile (Tianditu vec+cva composited) for
+     * the WebView slippy-map layer. Missing tiles are fetched lazily and written to the SAF
+     * tile cache, so panning/zooming to any edge loads the surrounding map automatically.
+     * Loopback only; no token (an <img> cannot send headers). z is capped at 16 (offline ceiling).
+     */
+    private fun gpsRouteTile(session: IHTTPSession): Response {
+        val p = session.parameters
+        val z = p["z"]?.firstOrNull()?.toIntOrNull() ?: -1
+        val x = p["x"]?.firstOrNull()?.toIntOrNull() ?: -1
+        val y = p["y"]?.firstOrNull()?.toIntOrNull() ?: -1
+        val n = if (z in 8..16) (1 shl z) else 0
+        if (n == 0 || x < 0 || y < 0 || x >= n || y >= n) {
+            return text("bad tile coordinates", "text/plain; charset=utf-8", Response.Status.BAD_REQUEST)
+        }
+        val png = tileCache.png(z, x, y)
+            ?: return text("tile unavailable", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+        return newFixedLengthResponse(
+            Response.Status.OK, "image/png", java.io.ByteArrayInputStream(png), png.size.toLong()
+        ).apply {
+            addHeader("Cache-Control", "public, max-age=86400")
         }
     }
 
