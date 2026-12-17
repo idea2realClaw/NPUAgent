@@ -101,3 +101,75 @@ libwhisper.so 原地替换（等长，安全）。
 `startRecording()` → 录 6 秒 → `stopRecordingAndTranscribe()` → 后台线程转写并回调 `window.onAsrResult(json)`。
 2026-12-15 实测：录音→WAV→Vulkan 转写→txt 落盘全通，`backend:"vulkan"`，elapsed≈52.7s，无 FATAL。
 验证前需给 App 授权 RECORD_AUDIO（`pm grant`，仅测试用）。
+
+
+## 长录音复读修复（2026-12-17，v0.1.52）
+
+问题：446 秒录音（大量静音）识别成整篇重复的“夾住了夾住了…”。根因不在模型/QNN，而在
+`whisper_full()` 的一次长调用：它在 30 秒窗口间用 `state->prompt_past1` 携带上一窗口的输出作为
+下文提示（`no_context=true` 只在调用开始时清一次，不会逐窗口清）。某一静音窗口幻觉出一个短语后，
+后续所有窗口都被这个提示带偏，整篇复读同一句；同时长录音 `prompt_past1` 里还会混入
+`(字幕製作:貝爾)`、`謝謝收看!` 这类静音幻觉。
+
+修复（`cpp/whisper_jni.cpp`）：
+- `build_chunks()`：20ms 帧能量 VAD，阈值取噪声底（20 分位）×2.8，夹在 0.0025~0.012；丢弃 <0.25 s 毛刺，
+  区域加 0.3 s padding，间隔 ≤8 s 合并、每块 ≤28 s（超过则在 15~27 s 内能量最低帧切分）。纯静音直接返回空文本不跑模型。
+- 每块单独调用一次 `whisper_full()`（`no_context=true`），每次调用开头清空 prompt → 块与块之间不传播幻觉；
+  块 ≤28 s 不跨 30 s 窗口，模型内部也不会出现滚动上下文复读。
+- `is_degenerate_text()`：若某块输出被同一 ≤64 字节短语连续重复 ≥6 次且覆盖 ≥50% 文本则丢弃该块，避免整段垃圾。
+- `collapse_repeats()`：单块内含真实语音 + 尾部重复短语（同一 ≥8 字节短语连续 ≥5 次，如 `(我還沒把雞蛋放進去)` ×7）时折叠为 1 次，清理句内/句尾解码循环而不丢整块；短重复（“放鬆放鬆放鬆”等）不受影响。
+- 默认 6 线程（原 4）；`.so` 需用 NDK clang++ 按本文命令重编译并同步到 `jniLibs/arm64-v8a/`。
+
+验证：真机 28d6fc03 上同一 446 s WAV 重转录（v0.1.52 最终包）：301.7 s，17 chunks / 92 段，
+末尾纯循环块 chunk[16]（13.6 s，全部是 `(我還沒把雞蛋放進去)` 复读）被 `is_degenerate_text()` 丢弃
+（degenerate=1），输出 509 字连贯对话（“那中间我出差的时候…这个东西和手机之间是蓝牙的…”），
+`夾住了` 出现 0 次，`雞蛋` 0 次。短录音 Rec_5 仍正确输出“今朝有酒今朝醉”。
+注意：静音/音乐处偶发的 `字幕製作:貝爾` / `(笑)` 属于 Whisper 训练语料幻觉，不属于复读 bug。
+
+## 录音双格式：WAV + M4A（AAC-LC，v0.1.53）
+
+需求：录音时同时保存 `.wav`（ASR 必需）和 `.m4a`（省空间/便于分享播放），格式不必是 MP3。
+实现（不改 ASR 流程）：
+- `AudioRecorder.kt`：采集线程把每个 PCM16 chunk 写入临时 `.pcm`（原逻辑）的同时，
+  `enqueue()` 复制一份给独立的 `audio-aac-encoder` 线程；该线程用系统内置
+  `MediaCodec`（`audio/mp4a-latm`，LC，16 kHz 单声道，32 kbps）编码，并经 `MediaMuxer`
+  流式写入 app 私有临时 `.m4a`；停止时 `BUFFER_FLAG_END_OF_STREAM` 收尾，再与 WAV 一起复制到
+  `/sdcard/NPUAgent/recording/Rec_YYYY_MM_DD_N.m4a`（`audio/mp4`）。编码失败只记录
+  `m4a_error`，不影响 WAV/ASR；队列满时丢最旧块，绝不阻塞采集。
+- `Recordings.kt` / `LocalWebServer.kt`：`/rec-audio?name=...` 同时支持 `.wav`（audio/wav）与
+  `.m4a`（audio/mp4），仍为白名单名 + Range 流式；录音列表接口增加 `has_m4a` 字段（列表行仍按 WAV）。
+- 真机实测（7.1 s 录音）：WAV 222,764 B ↔ M4A 29,720 B（约 1/7.5），MP4 盒 `ftyp/mdat/moov`
+  完整，`mvhd` 时长 7.104 s；WebView `<audio>` 可加载并播放（`paused:false`，currentTime 前进）；
+  HTTP 200 / 206（Range）均正常；WAV 帧数 111,360 与 ASR 流程不受影响。
+
+## 中英双语识别 + 中文简体化（v0.1.56）
+
+需求：ASR 支持中文和英文两种语言，中文输出必须是简体中文。
+
+- **语言**：`whisper_jni.cpp` 保持强制 `p.language = "zh"`（`translate=false`）。Whisper 多语言
+  medium 模型在 `zh` 语言 token 下对中文与英文（含中英混说）都能原样转写，不会把英文翻译成中文：
+  真机用 `samples/jfk.wav`（11 s 纯英文）实测输出完整英文原句
+  `And so, my fellow Americans, ask not what your country can do for you...`（107 字符，15.7 s），
+  长中文录音里的 `OK` 也保留原样。曾尝试逐块 `language=nullptr` 自动语言检测，但中文块被误判为
+  `nn`/`ja` 且重跑耗时翻倍（>560 s 超时），已弃用。
+- **简体化**：Whisper 训练语料含大量繁体字幕，输出经常中繁混杂。新增 `t2s.h`（header-only 转换器）
+  + `t2s_table.h`（由 `logs/gen_t2s.py` 从 OpenCC `TSCharacters`/`TSPhrases`（Apache-2.0）生成，
+  3223 个单字 + 432 个词组，另补 72 个 `著→着` 助词短语如 `看著→看着`、`說著→说着`）。
+  每块识别文本在去重/拼接前统一 `to_simplified_zh()`，英文/数字/ASCII 原样通过；只改输出文本，不改
+  WAV、txt 文件路径或前端协议。
+- **真机验证（v0.1.56，APK sha256 `28fd8fa1…`）**：
+  - 英文 `jfk.wav`：15.7 s，`simplified_chunks=0`，英文原句 107 字符无改动；
+  - 中文短录音 `Rec_2026_12_15_5.wav`：17.9 s，`今朝有酒今朝醉`，`simplified_chunks=0`；
+  - 长录音 `Rec_2026_12_15_6.wav`（446 s）：339.7 s，17 chunks / 92 段，`simplified_chunks=8`，
+    1441 字节 / 509 字；对照 `TRADONLY` 字表残留繁体字 **0**、`著` 0；`夾住了` 0、`雞蛋` 0；
+    英文 `OK` 保留 2 处；复读块 chunk[16] 仍被丢弃（degenerate=1）。
+  - 注：设备上旧 `Rec_2026_12_15_6.wav/.txt` 测试前已在系统回收站（`.trashed-…`，08:00 左右被清理），
+    SAF 的 `DocumentFile` 仍解析到回收站条目，测试结果写回该 txt（1441 B，简体）。
+
+## 录音按钮停止瞬态（v0.1.57）
+
+录音中按下录音键：在 click 同步阶段立即移除 `recording`/`busy` 类并 `disabled=true`、取消过渡，
+下一帧即以灰色 mic 图标（`--text-muted`、无红点/橙点）显示；之后才调用原生
+`stopRecordingAndTranscribe()`（join 采集线程、写 WAV+M4A）。停止完成且 `recording:false` 后恢复可用
+（后台 ASR 仍用橙色 busy 点提示）。真机实测：停止点击后 1.3 ms 内按钮为 `disabled`、颜色
+`rgb(136,144,176)`（灰）、`::after` 隐藏、`opacity .6`；约 150 ms 后 WAV/M4A 写完恢复 enabled。

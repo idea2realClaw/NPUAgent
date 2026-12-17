@@ -65,6 +65,7 @@ internal object WhisperAsr {
             DocumentFile.fromSingleUri(app, Uri.parse(wavUri))
         } catch (_: Exception) { null }
         if (doc == null || !doc.exists()) return result(false, error = "录音文件不存在")
+        val wavName = doc.name ?: "Rec_unknown.wav"
 
         // Native filesystem path for JNI: SAF Uris are content:// and cannot be fopen()'d.
         // Copy the WAV into app-private filesDir (whisper runs in the main process, which can read it).
@@ -99,7 +100,7 @@ internal object WhisperAsr {
         val modelPath = modelTmp.absolutePath
 
         val raw = try {
-            transcribe(wavTmp.absolutePath, modelPath, 4, useGpu)
+            transcribe(wavTmp.absolutePath, modelPath, 6, useGpu)
         } catch (e: Throwable) {
             Log.w(TAG, "JNI transcribe failed: ${e.message}")
             return result(false, error = "识别失败：${e.message}")
@@ -113,7 +114,6 @@ internal object WhisperAsr {
         val text = json.optString("text", "")
 
         // Derive txt name from the WAV name: Rec_YYYY_MM_DD_N.wav -> Rec_YYYY_MM_DD_N.txt
-        val wavName = doc.name ?: "Rec_unknown.wav"
         val txtName = wavName.removeSuffix(".wav") + ".txt"
         var txtPath = ""
         try {
@@ -135,6 +135,7 @@ internal object WhisperAsr {
         try { wavTmp.delete() } catch (_: Exception) { }
         return JSONObject()
             .put("ok", true)
+            .put("file", wavName)
             .put("text", text)
             .put("txt_path", txtPath)
             .put("elapsed_ms", json.optLong("elapsed_ms", 0))

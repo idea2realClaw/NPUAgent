@@ -353,6 +353,10 @@ class MainActivity : Activity() {
                     .put("supported", WhisperAsr.isAvailable())
                     .toString()
 
+                /** Up to 10 newest recording WAVs (+ matching ASR text) for the recordings dialog. */
+                @JavascriptInterface
+                fun recordingsList(): String = Recordings.listRecentJson(applicationContext, 10)
+
                 /** Switch ASR backend at runtime. useGpu=true re-enables Vulkan (may be buggy on Adreno). */
                 @JavascriptInterface
                 fun setAsrBackend(useGpu: Boolean): String {
@@ -379,14 +383,18 @@ class MainActivity : Activity() {
                     val uri = doc.uri.toString()
                     Thread({
                         try {
-                            val asrJson = WhisperAsr.transcribeToTxt(ctx, uri)
+                            val asrJson = org.json.JSONObject(WhisperAsr.transcribeToTxt(ctx, uri))
+                            asrJson.put("file", fileName)
+                            asrJson.put("source", "retranscribe")
+                            val payload = asrJson.toString()
                             mainHandler.post {
                                 if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($asrJson)", null)
+                                    webView.evaluateJavascript("window.onAsrResult($payload)", null)
                                 }
                             }
                         } catch (e: Throwable) {
                             val err = org.json.JSONObject().put("ok", false)
+                                .put("file", fileName).put("source", "retranscribe")
                                 .put("error", "识别异常：${e.message}").toString()
                             mainHandler.post {
                                 if (!isFinishing && !isDestroyed) {
@@ -429,18 +437,25 @@ class MainActivity : Activity() {
                     val res = org.json.JSONObject(AudioRecorder.stop())
                     if (!res.optBoolean("ok", false)) return res.toString()
                     val wavUri = AudioRecorder.latestWav().optString("uri", "")
+                    val wavName = res.optString("path", "").substringAfterLast('/')
                     val ctx = this@MainActivity.applicationContext
                     Thread({
                         try {
-                            val asrJson = WhisperAsr.transcribeToTxt(ctx, wavUri)
+                            val asrJson = org.json.JSONObject(WhisperAsr.transcribeToTxt(ctx, wavUri))
+                            if (asrJson.optString("file").isEmpty() && wavName.isNotEmpty()) {
+                                asrJson.put("file", wavName)
+                            }
+                            asrJson.put("source", "recording")
+                            val payload = asrJson.toString()
                             mainHandler.post {
                                 if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($asrJson)", null)
+                                    webView.evaluateJavascript("window.onAsrResult($payload)", null)
                                 }
                             }
                         } catch (e: Throwable) {
                             android.util.Log.w("MainActivity", "ASR background failed: ${e.message}")
-                            val err = org.json.JSONObject().put("ok", false).put("error", "识别异常：${e.message}").toString()
+                            val err = org.json.JSONObject().put("ok", false).put("error", "识别异常：${e.message}")
+                                .put("file", wavName).put("source", "recording").toString()
                             mainHandler.post {
                                 if (!isFinishing && !isDestroyed) {
                                     webView.evaluateJavascript("window.onAsrResult($err)", null)
@@ -710,6 +725,10 @@ class MainActivity : Activity() {
                 )
                 Toast.makeText(this, "录音权限已允许，开始录音", Toast.LENGTH_SHORT).show()
             } else {
+                // Let the page resolve its disabled mic button when permission is denied.
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('asrperm',{detail:{\"ok\":false,\"recording\":false,\"error\":\"未允许录音权限\"}}))", null
+                )
                 Toast.makeText(this, "未允许录音权限，无法录音转文字", Toast.LENGTH_LONG).show()
             }
         }

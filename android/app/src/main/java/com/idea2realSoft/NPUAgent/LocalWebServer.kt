@@ -69,6 +69,14 @@ internal class LocalWebServer(
                 // cannot send headers), so the name is strictly validated to that one folder.
                 path == "/plot-file" && session.method == Method.GET ->
                     plotFile(session.parameters["name"]?.firstOrNull().orEmpty())
+                // Voice recording playback for the WebView recordings dialog (<audio src>).
+                // No token (an audio tag cannot send headers); the name is strictly validated
+                // to Rec_YYYY_MM_DD_N.wav under recording/. Supports Range for seeking.
+                path == "/rec-audio" && session.method == Method.GET ->
+                    recAudio(
+                        session.parameters["name"]?.firstOrNull().orEmpty(),
+                        session.headers.entries.firstOrNull { it.key.equals("range", ignoreCase = true) }?.value
+                    )
                 // Headless GPSRoute analysis: no LLM, no model load. Bound to 127.0.0.1 and
                 // path is restricted to GPSTrack/*.gpx to prevent directory traversal.
                 path == "/gpsroute" && session.method == Method.GET -> gpsRoute(session)
@@ -188,6 +196,74 @@ internal class LocalWebServer(
         return newChunkedResponse(Response.Status.OK, mime, input).apply {
             addHeader("Cache-Control", "no-store")
             addHeader("Content-Disposition", "inline")
+        }
+    }
+
+    /**
+     * GET /rec-audio?name=Rec_YYYY_MM_DD_N.(wav|m4a) — streams a recording from the SAF
+     * recording/ folder to the WebView audio player. Loopback only, no token; the base
+     * name is whitelisted so no traversal is possible. Honors a single "bytes=" Range
+     * header (206 Partial Content) so HTMLAudioElement can seek.
+     */
+    private fun recAudio(name: String, rangeHeader: String?): Response {
+        if (!Regex("^Rec_[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]+\\.(wav|m4a)$").matches(name)) {
+            return text("Invalid recording name", "text/plain; charset=utf-8", Response.Status.BAD_REQUEST)
+        }
+        val mime = if (name.endsWith(".m4a")) "audio/mp4" else "audio/wav"
+        val pair = Recordings.openAudio(appContext, name)
+            ?: return text("Recording not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+        val (doc, input) = pair
+        val total = doc.length()
+        if (total <= 0L) {
+            try { input.close() } catch (_: Exception) { }
+            return text("Recording is empty", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
+        }
+        return try {
+            val m = rangeHeader?.trim()?.let { Regex("^bytes=(\\d*)-(\\d*)$").find(it) }
+            if (m != null) {
+                val sStr = m.groupValues[1]
+                val eStr = m.groupValues[2]
+                var start = if (sStr.isEmpty()) -1L else (sStr.toLongOrNull() ?: -1L)
+                var end = if (eStr.isEmpty()) -1L else (eStr.toLongOrNull() ?: -1L)
+                if (start < 0 && end > 0) {
+                    start = (total - end).coerceAtLeast(0)
+                    end = total - 1
+                } else {
+                    if (start < 0) start = 0
+                    if (end < 0 || end >= total) end = total - 1
+                }
+                if (start > end || start >= total) {
+                    try { input.close() } catch (_: Exception) { }
+                    return text("Range not satisfiable", "text/plain; charset=utf-8", Response.Status.RANGE_NOT_SATISFIABLE)
+                }
+                skipFully(input, start)
+                val len = end - start + 1
+                newFixedLengthResponse(Response.Status.PARTIAL_CONTENT, mime, input, len).apply {
+                    addHeader("Content-Range", "bytes $start-$end/$total")
+                    addHeader("Accept-Ranges", "bytes")
+                    addHeader("Cache-Control", "no-store")
+                }
+            } else {
+                newFixedLengthResponse(Response.Status.OK, mime, input, total).apply {
+                    addHeader("Accept-Ranges", "bytes")
+                    addHeader("Cache-Control", "no-store")
+                }
+            }
+        } catch (e: Exception) {
+            try { input.close() } catch (_: Exception) { }
+            text("Audio read failed", "text/plain; charset=utf-8", Response.Status.INTERNAL_ERROR)
+        }
+    }
+
+    private fun skipFully(input: java.io.InputStream, n: Long) {
+        var left = n
+        val buf = ByteArray(8192)
+        while (left > 0) {
+            val skipped = input.skip(left)
+            if (skipped > 0) { left -= skipped; continue }
+            val r = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+            if (r < 0) break
+            left -= r
         }
     }
 

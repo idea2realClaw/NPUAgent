@@ -133,7 +133,34 @@
   .rec-btn.recording { color:#e5484d; border-color:#e5484d; }
   .rec-btn.recording::after { content:''; position:absolute; width:7px; height:7px; border-radius:50%; background:#e5484d; right:3px; top:3px; animation:rec-pulse 1s ease-in-out infinite; }
   @keyframes rec-pulse { 0%,100%{opacity:1;transform:scale(1);} 50%{opacity:.35;transform:scale(.7);} }
-  .rec-btn:disabled { opacity:.6; }
+  .rec-btn:disabled { color:var(--text-muted); border-color:var(--border); background:var(--bg-tertiary); opacity:.6; cursor:not-allowed; transition:none; }
+  .rec-btn:disabled::after { display:none; }
+  .rec-btn.busy::after { content:''; position:absolute; width:7px; height:7px; border-radius:50%; background:#f0a020; right:3px; top:3px; animation:rec-pulse 1.2s ease-in-out infinite; }
+  /* Recordings dialog: recent 10 WAVs, play button on each row, summarize button at bottom. */
+  .rec-modal { z-index:80; width:min(390px, calc(100vw - 32px)); max-height:76vh; overflow:hidden; display:flex; flex-direction:column; }
+  .rec-backdrop { z-index:75; }
+  .rec-modal .rec-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; flex-shrink:0; }
+  .rec-modal .rec-title { flex:1; min-width:0; font-size:12px; font-weight:700; color:var(--text-secondary); }
+  .rec-modal .rec-close { flex-shrink:0; width:26px; height:26px; padding:0; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--text-secondary); cursor:pointer; font-size:16px; line-height:1; }
+  .rec-modal .rec-list { flex:1; min-height:0; overflow-y:auto; border:1px solid var(--border); border-radius:10px; background:var(--bg-tertiary); padding:6px; }
+  .rec-row { display:flex; align-items:center; gap:6px; padding:6px 7px; margin-bottom:4px; border:1px solid transparent; border-radius:8px; cursor:pointer; }
+  .rec-row:last-child { margin-bottom:0; }
+  .rec-row:hover { background:var(--bg-input); }
+  .rec-row.sel { border-color:var(--accent); background:rgba(120,140,255,.14); }
+  .rec-dot { width:6px; height:6px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
+  .rec-row.sel .rec-dot { background:var(--accent); }
+  .rec-row .rec-info { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .rec-row .rec-name { font-size:11.5px; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+  .rec-row .rec-meta { font-size:10px; color:var(--text-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rec-row .rec-meta .ok { color:var(--success); }
+  .rec-play { flex-shrink:0; width:28px; height:28px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--border); border-radius:8px; background:var(--bg-input); color:var(--accent); cursor:pointer; font-size:12px; }
+  .rec-play.playing { color:#e5484d; border-color:#e5484d; }
+  .rec-empty { font-size:11px; color:var(--text-muted); padding:10px 6px; text-align:center; }
+  .rec-foot { flex-shrink:0; display:flex; align-items:center; gap:8px; margin-top:8px; }
+  .rec-status { flex:1; min-width:0; font-size:10.5px; color:var(--text-muted); line-height:1.4; overflow:hidden; text-overflow:ellipsis; }
+  .rec-status.err { color:#ff8a80; }
+  .rec-sum { flex-shrink:0; padding:7px 14px; border-radius:8px; border:1px solid rgba(120,180,255,.55); background:rgba(70,130,220,.22); color:var(--text-primary); cursor:pointer; font-size:12px; font-weight:600; }
+  .rec-sum:disabled { opacity:.55; cursor:default; }
   /* fixed + transform keeps the card truly centered in the viewport regardless of focus mode.
      A translucent backdrop gives a modal feel and provides a tap-outside-to-close target. */
   .gps-route-card { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60; width:min(340px, calc(100vw - 40px)); max-height:76vh; overflow:auto; padding:14px; border:1px solid var(--border-light); border-radius:var(--radius); background:var(--bg-input); box-shadow:0 18px 48px rgba(0,0,0,.5); }
@@ -288,6 +315,8 @@
       <div id="gpsRouteCard" class="gps-route-card" hidden></div>
       <div id="gpsPickerBackdrop" class="gps-route-backdrop gps-picker-backdrop" hidden></div>
       <div id="gpsPickerCard" class="gps-route-card gps-picker-card" hidden></div>
+      <div id="recBackdrop" class="gps-route-backdrop rec-backdrop" hidden></div>
+      <div id="recCard" class="gps-route-card rec-modal" hidden></div>
       <div id="trackViewer" class="track-viewer" hidden></div>
     </header>
     <div id="banner"></div>
@@ -391,14 +420,29 @@ $('gpsTrack').addEventListener('change', async () => {
 
 // ---- Voice recording -> on-device ASR -> text file ----------------------------------------
 // Tap the mic to start recording; tap again to stop. Stop triggers background whisper.cpp
-// (Vulkan/Adreno) transcription that saves Rec_YYYY_MM_DD_N.txt in /sdcard/NPUAgent/recording/.
+// transcription that saves Rec_YYYY_MM_DD_N.txt in /sdcard/NPUAgent/recording/.
+// Completed transcripts are NOT inserted into the input box: instead the recent-recordings
+// dialog opens (10 newest WAVs, per-row play button, Summarize button that sends the ASR
+// text to the LLM to summarize, or runs ASR first when the selected WAV has no transcript).
 const recBtn = $('recBtn');
 let recBusy = false;
+let recAsrPending = false;
+let recItems = [];
+let recSelected = '';
+let recAudio = null;
+let recPlaying = '';
+let recPendingSummary = '';   // WAV currently being transcribed for the Summarize button
+let recSummarizing = false;
+let recLongPressTimer = 0, recLongPressFired = false;
+
 function recSetState(recording) {
   if (!recBtn) return;
   recBtn.classList.toggle('recording', !!recording);
-  recBtn.title = recording ? '正在录音… 再按一次停止并转写' : '按下开始录音，再按停止并在后台转写为文字';
+  recBtn.classList.toggle('busy', !recording && recAsrPending);
+  recBtn.title = recording ? '正在录音… 再按一次停止并转写'
+    : (recAsrPending ? '正在后台识别语音…' : '按下开始录音，停止后后台转写（长按查看最近录音）');
 }
+function recSetAsrPending(on) { recAsrPending = !!on; recSetState(false); }
 async function recStatus() {
   if (!nativeAndroid || !recBtn) return { ok:false, supported:false };
   try {
@@ -415,52 +459,340 @@ function recInit() {
   }
   recStatus().then(s => recSetState(s.recording));
 }
-if (recBtn) recBtn.addEventListener('click', async () => {
-  if (!nativeAndroid || recBusy) return;
-  recBusy = true; recBtn.disabled = true;
-  try {
-    const st = await recStatus();
-    if (st.recording) {
-      // Stop recording; Kotlin transcribes on a background thread and calls back
-      // window.onAsrResult(json) when done (ASR is slow, must not block WebView).
-      recSetState(false);
-      const raw = window.LocalLLMNative.stopRecordingAndTranscribe();
-      let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
-      if (!res.ok) { alert('录音停止失败：' + (res.error || '未知错误')); return; }
-      console.log('recording saved, ASR in background:', res.path);
-    } else {
-      // Check/request RECORD_AUDIO permission, then start.
-      const raw = window.LocalLLMNative.startRecording();
-      let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
-      if (!res.ok) { alert(res.error || '无法开始录音'); return; }
-      recSetState(true);
-    }
-  } catch (e) {
-    alert('录音失败：' + (e && e.message ? e.message : e));
-  } finally {
-    recBusy = false; recBtn.disabled = false;
+function recFmtDur(ms) {
+  const s = Math.max(0, Math.round((ms || 0) / 1000));
+  const m = Math.floor(s / 60), r = s % 60;
+  return m ? (m + ':' + String(r).padStart(2, '0')) : (s + ' 秒');
+}
+function recStatusText(msg, isErr) {
+  const el = $('recCard') && $('recCard').querySelector('.rec-status');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.classList.toggle('err', !!isErr);
+}
+function recModalHtml() {
+  return '<div class="rec-head"><span class="rec-title">最近录音（最多 10 条）</span>' +
+    '<button class="rec-close" type="button" aria-label="关闭" title="关闭">×</button></div>' +
+    '<div class="rec-list"><div class="rec-empty">正在读取…</div></div>' +
+    '<div class="rec-foot"><div class="rec-status">选中一条录音，点“总结”发送给 LLM 总结文字</div>' +
+    '<button class="rec-sum" type="button" disabled>🧠 总结</button></div>';
+}
+function recSyncPlay() {
+  const card = $('recCard'); if (!card) return;
+  card.querySelectorAll('.rec-play').forEach(btn => {
+    const on = btn.getAttribute('data-play') === recPlaying;
+    btn.classList.toggle('playing', on);
+    btn.textContent = on ? '⏸' : '▶';
+  });
+}
+function recPlayToggle(name) {
+  if (!recAudio) {
+    recAudio = new Audio();
+    recAudio.addEventListener('ended', () => { recPlaying = ''; recSyncPlay(); });
+    recAudio.addEventListener('pause', () => { if (recPlaying && !recAudio.ended) { recPlaying = ''; recSyncPlay(); } });
+    recAudio.addEventListener('error', () => {
+      recStatusText('音频播放失败（文件可能已被删除）', true);
+      recPlaying = ''; recSyncPlay();
+    });
   }
-});
-// Kotlin auto-starts recording right after RECORD_AUDIO is granted; sync button state.
+  if (recPlaying === name) {
+    try { recAudio.pause(); } catch (_) {}
+    recPlaying = ''; recSyncPlay();
+    return;
+  }
+  recPlaying = name;
+  recAudio.src = '/rec-audio?name=' + encodeURIComponent(name) + '&t=' + Date.now();
+  recSyncPlay();
+  const p = recAudio.play();
+  if (p && p.catch) p.catch(err => {
+    recStatusText('无法播放：' + (err && err.message ? err.message : err), true);
+    recPlaying = ''; recSyncPlay();
+  });
+}
+function recRenderList() {
+  const card = $('recCard'); if (!card) return;
+  const list = card.querySelector('.rec-list'); if (!list) return;
+  const sum = card.querySelector('.rec-sum');
+  if (!recItems.length) {
+    list.innerHTML = '<div class="rec-empty">recording/ 下没有录音文件</div>';
+    if (sum) sum.disabled = true;
+    return;
+  }
+  list.innerHTML = recItems.map(it => {
+    const sel = it.name === recSelected;
+    const playing = it.name === recPlaying;
+    const tx = it.text || '';
+    const state = it.has_txt
+      ? ('<span class="ok">已识别' + (tx ? ' · ' + tx.length + ' 字' : ' · 空白') + '</span>')
+      : '未识别';
+    const meta = recFmtDur(it.duration_ms) + ' · ' + Math.max(1, Math.round(it.size / 1024)) + ' KB · ' + state;
+    return '<div class="rec-row' + (sel ? ' sel' : '') + '" data-name="' + esc(it.name) + '">' +
+      '<span class="rec-dot"></span>' +
+      '<div class="rec-info"><div class="rec-name">' + esc(it.name) + '</div><div class="rec-meta">' + meta + '</div></div>' +
+      '<button class="rec-play' + (playing ? ' playing' : '') + '" type="button" data-play="' + esc(it.name) + '" aria-label="播放" title="播放/暂停">' + (playing ? '⏸' : '▶') + '</button>' +
+      '</div>';
+  }).join('');
+  if (sum) sum.disabled = recSummarizing || !recSelected;
+}
+function recLoadList(selectName) {
+  const card = $('recCard'); if (!card) return Promise.resolve();
+  let data = { ok:false, items:[] };
+  try {
+    if (nativeAndroid) data = JSON.parse(window.LocalLLMNative.recordingsList());
+  } catch (_) {}
+  recItems = (data && data.items) || [];
+  if (selectName && recItems.some(it => it.name === selectName)) recSelected = selectName;
+  else if (!recItems.some(it => it.name === recSelected)) recSelected = recItems.length ? recItems[0].name : '';
+  recRenderList();
+  return Promise.resolve();
+}
+function openRecModal(selectName) {
+  const card = $('recCard'), bd = $('recBackdrop');
+  if (!card || !bd) return;
+  card.hidden = false; bd.hidden = false;
+  if (!card.dataset.built) { card.innerHTML = recModalHtml(); card.dataset.built = '1'; }
+  recSummarizing = false;
+  recPendingSummary = '';
+  recStatusText('选中一条录音，点“总结”发送给 LLM 总结文字');
+  recLoadList(selectName);
+}
+function closeRecModal() {
+  const card = $('recCard'), bd = $('recBackdrop');
+  if (card) card.hidden = true;
+  if (bd) bd.hidden = true;
+  try { if (recAudio) recAudio.pause(); } catch (_) {}
+  recPlaying = '';
+}
+function recSelectedItem() { return recItems.find(it => it.name === recSelected) || null; }
+async function recSendSummary(name, text) {
+  recSummarizing = false;
+  recRenderList();
+  closeRecModal();
+  // Summarize always starts a fresh conversation: newChat() aborts any running reply and
+  // clears the stream, then the ASR text is shown as a user bubble ("总结：<ASR 文本>").
+  newChat();
+  const bubbleText = '总结：' + text;
+  addMsg('user', { text: bubbleText });
+  // Let any aborted generation/recovery unwind before handing the text to the LLM.
+  for (let i = 0; i < 40 && (sendInProgress || recoveryInProgress); i++) {
+    await new Promise(r => setTimeout(r, 100));
+  }
+  // The bubble is already on screen; if the LLM is offline/busy it simply stays unanswered.
+  // The visible bubble/saved user text stays "总结：<ASR 文本>"; a per-turn system note tells
+  // the LLM to actually summarize it (without asking back or calling tools).
+  await send(bubbleText, {
+    userShown: true,
+    disableTools: true,
+    systemNote: '用户发送的内容以“总结：”开头，冒号后是语音识别出来的文本。请直接用简洁的中文总结这段文本，提炼主要要点（保留关键人名、数字与结论）；不要反问用户、不要调用工具，直接输出总结结果。'
+  });
+}
+function recSummarize() {
+  if (recSummarizing) return;
+  const item = recSelectedItem();
+  if (!item) { recStatusText('请先选择一条录音', true); return; }
+  const text = (item.text || '').trim();
+  if (item.has_txt && text) {
+    recSummarizing = true;
+    recRenderList();
+    recSendSummary(item.name, text);
+    return;
+  }
+  // No usable ASR text yet: run on-device recognition on the selected WAV first, then summarize.
+  if (!nativeAndroid) { recStatusText('仅 Android 支持端侧识别', true); return; }
+  try { if (recAudio) recAudio.pause(); } catch (_) {}
+  recPlaying = ''; recSyncPlay();
+  recSummarizing = true;
+  recPendingSummary = item.name;
+  recRenderList();
+  recStatusText('未识别，正在进行语音识别：' + item.name + '（可能需要几分钟）…');
+  let raw = '';
+  try { raw = window.LocalLLMNative.transcribeRecFile(item.name); } catch (_) {}
+  let res; try { res = JSON.parse(raw || '{}'); } catch (_) { res = { ok:false }; }
+  if (!res || !res.ok) {
+    recSummarizing = false; recPendingSummary = '';
+    recStatusText('识别启动失败：' + (res && res.error ? res.error : '未知错误'), true);
+    recRenderList();
+  }
+}
+if ($('recCard')) {
+  $('recCard').addEventListener('click', (e) => {
+    if (e.target.closest('.rec-close')) { e.stopPropagation(); closeRecModal(); return; }
+    const pb = e.target.closest('.rec-play');
+    if (pb) {
+      e.stopPropagation();
+      const name = pb.getAttribute('data-play') || '';
+      if (name) recPlayToggle(name);
+      return;
+    }
+    if (e.target.closest('.rec-sum')) {
+      e.stopPropagation();
+      recSummarize();
+      return;
+    }
+    const row = e.target.closest('.rec-row');
+    if (row) {
+      const name = row.getAttribute('data-name') || '';
+      if (name) {
+        recSelected = name;
+        recRenderList();
+        recStatusText('已选：' + name + '，点“总结”发送给 LLM');
+      }
+    }
+  });
+}
+if ($('recBackdrop')) $('recBackdrop').addEventListener('click', closeRecModal);
+// Let the WebView paint the disabled/key state before a (possibly blocking) native bridge call.
+function recNextPaint() {
+  return new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
+}
+// Wait until the recorder thread has actually produced PCM (frames > 0), i.e. capture started.
+async function recWaitStarted(maxMs) {
+  const deadline = Date.now() + (maxMs || 3000);
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 60));
+    const st = await recStatus();
+    if (!st || !st.recording) return false;
+    if ((st.frames || 0) > 0) return true;
+  }
+  const st = await recStatus();
+  return !!(st && st.recording);
+}
+let recPermWait = null;   // resolver while the system RECORD_AUDIO permission dialog is open
+if (recBtn) {
+  recBtn.addEventListener('pointerdown', () => {
+    recLongPressFired = false;
+    clearTimeout(recLongPressTimer);
+    recLongPressTimer = setTimeout(() => {
+      recLongPressFired = true;
+      if (!recBusy && !recAsrPending && !recBtn.classList.contains('recording')) openRecModal();
+    }, 650);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev =>
+    recBtn.addEventListener(ev, () => clearTimeout(recLongPressTimer)));
+  recBtn.addEventListener('click', async () => {
+    if (!nativeAndroid || recBusy || recBtn.disabled) return;
+    if (recLongPressFired) { recLongPressFired = false; return; }
+    // Disable immediately; on the stop path also drop the red recording style synchronously
+    // so the very next frame paints the grey disabled mic icon before any await/native call.
+    const wasRecording = recBtn.classList.contains('recording');
+    recBusy = true;
+    recBtn.disabled = true;
+    if (wasRecording) {
+      recBtn.classList.remove('recording', 'busy');
+      recBtn.title = '正在停止录音…';
+    }
+    await recNextPaint();
+    try {
+      const st = await recStatus();
+      if (st.recording) {
+        // Stop: keep disabled (grey mic) until the capture thread is joined, WAV+M4A are
+        // written and the recorder is idle again so a new recording can start immediately.
+        if (!wasRecording) {
+          recBtn.classList.remove('recording', 'busy');
+          recBtn.title = '正在停止录音…';
+          await recNextPaint();
+        }
+        const raw = window.LocalLLMNative.stopRecordingAndTranscribe();
+        let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
+        if (!res.ok) {
+          const cur = await recStatus();
+          recSetState(!!cur.recording);
+          alert('录音停止失败：' + (res.error || '未知错误'));
+          return;
+        }
+        // Confirm the native recorder is idle before enabling the next take.
+        for (let i = 0; i < 40; i++) {
+          const after = await recStatus();
+          if (!after.recording) break;
+          await new Promise(r => setTimeout(r, 50));
+        }
+        recSetAsrPending(true);
+        console.log('recording saved, ASR in background:', res.path, res.m4a_path || '');
+      } else if (wasRecording) {
+        // Native recorder had already stopped on its own; do not turn this tap into a new take.
+        recBtn.classList.remove('recording', 'busy');
+        recBtn.title = '按下开始录音，停止后后台转写（长按查看最近录音）';
+      } else {
+        // Start: check/request RECORD_AUDIO, then keep disabled until capture really begins.
+        const raw = window.LocalLLMNative.startRecording();
+        let res; try { res = JSON.parse(raw); } catch (_) { res = { ok:false }; }
+        if (!res.ok) {
+          const err = res.error || '';
+          if (err.indexOf('权限') >= 0) {
+            // System permission dialog is opening: stay disabled until asrperm reports back.
+            const perm = await new Promise(resolve => {
+              let done = false, timer = 0;
+              const finish = (r) => { if (done) return; done = true; recPermWait = null; clearTimeout(timer); resolve(r); };
+              recPermWait = finish;
+              timer = setTimeout(() => finish(null), 120000);
+            });
+            if (perm && perm.ok && perm.recording) {
+              recSetAsrPending(false);
+              const started = await recWaitStarted(3000);
+              recSetState(started);
+              if (!started) console.warn('recording did not start after permission grant');
+            } else {
+              recSetState(false);
+            }
+            return;
+          }
+          alert(err || '无法开始录音');
+          return;
+        }
+        recSetAsrPending(false);
+        const started = await recWaitStarted(3000);
+        recSetState(started);
+        if (!started) alert('录音未成功启动（麦克风可能被占用）');
+      }
+    } catch (e) {
+      alert('录音失败：' + (e && e.message ? e.message : e));
+    } finally {
+      recBusy = false;
+      recBtn.disabled = false;
+    }
+  });
+}
+// Kotlin auto-starts recording right after RECORD_AUDIO is granted (or reports denial);
+// resolves the pending click handler and syncs the mic button state.
 window.addEventListener('asrperm', function (e) {
-  const res = e.detail;
-  if (res && res.ok && res.recording) recSetState(true);
+  const res = e.detail || {};
+  if (recPermWait) { recPermWait(res); return; }
+  if (res.ok && res.recording) {
+    recSetState(true);
+    recWaitStarted(2500).then(ok => recSetState(ok));
+  }
 });
 // Called from Kotlin (background ASR thread) once transcription finishes.
 window.onAsrResult = function (raw) {
   let res; try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (_) { return; }
-  if (!res || !res.ok) {
-    const box = $('input');
-    if (box) { box.value = (box.value ? box.value + '\n' : '') + '[ASR失败] ' + (res && res.error ? res.error : '未知错误'); }
+  if (!res || typeof res !== 'object') return;
+  const file = res.file || '';
+  // Summarize flow: ASR for the recording selected in the dialog just finished.
+  if (file && file === recPendingSummary) {
+    recPendingSummary = '';
+    recSummarizing = false;
+    if (!res.ok) {
+      recStatusText('识别失败：' + (res.error || '未知错误'), true);
+      recRenderList();
+      return;
+    }
+    const text = (res.text || '').trim();
+    if (!text) {
+      recStatusText('未检测到可识别的语音内容', true);
+      recLoadList(file);
+      return;
+    }
+    recLoadList(file).then(() => recSendSummary(file, text));
     return;
   }
-  const box = $('input');
-  if (box && res.text) {
-    box.value = (box.value ? box.value + '\n' : '') + res.text;
-    box.focus();
-    box.scrollTop = box.scrollHeight;
+  recSetAsrPending(false);
+  if (!res.ok) {
+    alert('语音识别失败：' + (res.error || '未知错误'));
+    return;
   }
-  console.log('ASR saved:', res.txt_path, 'backend:', res.backend, 'ms:', res.elapsed_ms);
+  console.log('ASR saved:', res.txt_path, 'backend:', res.backend, 'ms:', res.elapsed_ms, 'file:', file);
+  // Do NOT write the transcript into the input box; pop up the recent-recordings dialog.
+  openRecModal(file);
 };
 recInit();
 
@@ -2264,14 +2596,17 @@ function dropMore(kept, extra) {
 }
 
 let sendInProgress = false;
-async function send() {
+async function send(overrideText, opts) {
   if (sendInProgress || controller || recoveryInProgress) return;
   sendInProgress = true;
-  try { await sendMessage(); }
+  const override = typeof overrideText === 'string' ? overrideText : undefined;
+  try { await sendMessage(override, opts || {}); }
   finally { sendInProgress = false; }
 }
-async function sendMessage() {
-  const text = $('input').value.trim();
+async function sendMessage(overrideText, opts = {}) {
+  const preShownUser = !!opts.userShown;   // caller already rendered the user bubble (summarize flow)
+  const fromInput = overrideText === undefined;
+  const text = (fromInput ? $('input').value : String(overrideText || '')).trim();
   if (!text && !pendingImage) return;
   if (nativeAndroid && document.activeElement === $('input')) $('input').blur();
   if (!online) { await loadModels(); if (!online) return; }
@@ -2306,11 +2641,12 @@ async function sendMessage() {
   const soul = await loadSoul();
   const memory = await loadMemory();
   const skills = selectSkillsForRequest(await loadSkills(), text, history);
-  const sysText = buildSystem(soul, memory, skills);
+  const sysBase = buildSystem(soul, memory, skills);
+  const sysText = sysBase + (opts.systemNote ? (sysBase ? '\n\n' : '') + opts.systemNote : '');
   const sysMsg = sysText ? {role:'system', content: sysText} : null;
   const newUser = {role:'user', content};
   const L = CTX_L();
-  const canUseTools = !img && toolsEnabled();
+  const canUseTools = !img && toolsEnabled() && !opts.disableTools;
   const toolSchemaTokens = canUseTools ? Math.ceil(JSON.stringify(TOOL_DEFS).length / 2) : 0;
   const base0 = (sysMsg ? msgTokens(sysMsg) : 0) + toolSchemaTokens + msgTokens(newUser) + REPLY_RESERVE;
   if (base0 >= L) {
@@ -2326,8 +2662,8 @@ async function sendMessage() {
   const hasImageHistory = history.some(message => Array.isArray(message.content) &&
     message.content.some(part => part.type === 'image_url'));
   const requestStallMs = STALL_MS;
-  addMsg('user', {text, image: img});
-  $('input').value = ''; $('input').style.height = 'auto';
+  if (!preShownUser) addMsg('user', {text, image: img});
+  if (fromInput) { $('input').value = ''; $('input').style.height = 'auto'; }
   pendingImage = null; $('preview').classList.remove('show');
 
   // 优先控制首 token 延迟；估算包含 system、近期历史、工具 schema 和回复预留。
@@ -2732,7 +3068,7 @@ function newChat() {
   setTopTitle('新对话');
 }
 $('newChat').onclick = newChat;
-$('send').onclick = send;
+$('send').onclick = () => send();
 $('stop').onclick = () => { if (stopReady && !$('stop').disabled) controller?.abort(); };
 let lastKeyboardRequestAt = 0;
 function ensureAndroidKeyboard() {

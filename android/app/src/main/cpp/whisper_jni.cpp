@@ -3,6 +3,7 @@
 // runs whisper_full on the Adreno GPU (Vulkan) with CPU fallback, returns JSON with the text.
 #include <jni.h>
 #include <android/log.h>
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <vector>
 #include <chrono>
 #include "whisper.h"
+#include "t2s.h"
 
 #define LOG_TAG "NPUAgent-Whisper"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
@@ -80,10 +82,11 @@ static bool read_wav(const std::string &path, std::vector<float> &pcmf32, int &s
     if (fread(hdr, 1, 44, f) != 44 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
         fclose(f); LOGE("bad WAV header"); return false;
     }
-    int audio_format = hdr[20] | (hdr[21] << 8);
-    int channels = hdr[22] | (hdr[23] << 8);
-    sample_rate = hdr[24] | (hdr[25] << 8) | (hdr[26] << 16) | (hdr[27] << 24);
-    int bits = hdr[34] | (hdr[35] << 8);
+    int audio_format = (unsigned char)hdr[20] | ((unsigned char)hdr[21] << 8);
+    int channels = (unsigned char)hdr[22] | ((unsigned char)hdr[23] << 8);
+    sample_rate = (unsigned char)hdr[24] | ((unsigned char)hdr[25] << 8) |
+                  ((unsigned char)hdr[26] << 16) | ((unsigned char)hdr[27] << 24);
+    int bits = (unsigned char)hdr[34] | ((unsigned char)hdr[35] << 8);
     if (audio_format != 1 || channels != 1 || bits != 16) {
         fclose(f); LOGE("unsupported WAV fmt=%d ch=%d bits=%d", audio_format, channels, bits); return false;
     }
@@ -106,6 +109,165 @@ static bool read_wav(const std::string &path, std::vector<float> &pcmf32, int &s
     for (int16_t s : buf) pcmf32.push_back((float)s / 32768.0f);
     LOGI("WAV decoded: rate=%d samples=%zu", sample_rate, pcmf32.size());
     return true;
+}
+
+// ---- Long-audio chunking -------------------------------------------------------------
+// whisper_full() carries the decoded text of the previous 30 s window into the next one
+// (state->prompt_past1) even with no_context=true, which only clears at the start of a call.
+// On a long recording (minutes) with lots of silence this locks onto one hallucinated phrase
+// and repeats it for the whole file ("夾住了夾住了..."). Fix: split the audio ourselves into
+// short speech chunks (energy VAD, <= ~28 s), transcribe each with its own whisper_full()
+// call so every chunk starts with an empty prompt, and drop chunks that are only a repeated
+// phrase. Silent-only recordings return an empty transcript without invoking the model.
+struct AudioChunk { int start; int end; }; // sample indices [start, end)
+
+static inline double frame_rms(const std::vector<float> &pcm, int start, int len) {
+    double s = 0.0;
+    for (int i = 0; i < len; ++i) {
+        double v = pcm[start + i];
+        s += v * v;
+    }
+    return std::sqrt(s / len);
+}
+
+// Build speech chunks from a 16 kHz mono float buffer.
+static std::vector<AudioChunk> build_chunks(const std::vector<float> &pcm, int sample_rate) {
+    const int n = (int)pcm.size();
+    const int fs = sample_rate / 50;            // 20 ms frame (320 samples at 16 kHz)
+    const int nf = n / fs;
+    if (nf < 1) return {{0, n}};
+    std::vector<float> rms(nf);
+    for (int i = 0; i < nf; ++i) rms[i] = (float)frame_rms(pcm, i * fs, fs);
+    std::vector<float> sorted = rms;
+    std::sort(sorted.begin(), sorted.end());
+    // Adaptive threshold from the noise floor (20th percentile), clamped so both very quiet
+    // and noisy rooms work. Values are RMS of normalized float samples (full scale = 1.0).
+    const float noise = sorted[(size_t)(nf * 0.2)];
+    float th = noise * 2.8f;
+    if (th < 0.0025f) th = 0.0025f;
+    if (th > 0.012f) th = 0.012f;
+    // If even the loudest frame is below the floor, this is silence: no chunks.
+    float max_rms = sorted.back();
+    if (max_rms < 0.0015f) return {};
+
+    // Speech frames -> regions (merge gaps <= 0.5 s, drop blips < 0.25 s).
+    const int gap = (int)(0.5f * sample_rate / fs);
+    const int min_frames = std::max(1, (int)(0.25f * sample_rate / fs));
+    std::vector<AudioChunk> regions;
+    int i = 0;
+    while (i < nf) {
+        if (rms[i] > th) {
+            int j = i;
+            while (j < nf) {
+                if (rms[j] > th) { ++j; continue; }
+                int k = j;
+                while (k < nf && rms[k] <= th && k - j <= gap) ++k;
+                if (k < nf && rms[k] > th) j = k;
+                else break;
+            }
+            if (j - i >= min_frames) regions.push_back({i * fs, std::min(n, j * fs)});
+            i = j;
+        } else {
+            ++i;
+        }
+    }
+    if (regions.empty()) return {};
+
+    // Pad 0.3 s, merge nearby regions into <= 28 s groups (gap <= 8 s) so silences between
+    // phrases are absorbed and fewer 30 s windows need to be encoded (each window costs the
+    // same CPU regardless of how much speech it holds), then split anything longer than
+    // 29 s at a quiet point.
+    const int pad = (int)(0.3f * sample_rate);
+    const int max_span = (int)(28.0f * sample_rate);
+    const int join_gap = (int)(8.0f * sample_rate);
+    const int hard_max = (int)(29.0f * sample_rate);
+    std::vector<AudioChunk> groups;
+    for (auto r : regions) {
+        r.start = std::max(0, r.start - pad);
+        r.end = std::min(n, r.end + pad);
+        if (!groups.empty() && r.end - groups.back().start <= max_span &&
+            r.start - groups.back().end <= join_gap) {
+            groups.back().end = std::max(groups.back().end, r.end);
+        } else {
+            groups.push_back(r);
+        }
+    }
+    std::vector<AudioChunk> chunks;
+    for (auto g : groups) {
+        int s = g.start;
+        while (g.end - s > hard_max) {
+            // Pick the quietest frame in [s+15 s, s+27 s] as the split point.
+            int a = s + std::min(g.end - s - 1, (int)(15.0f * sample_rate));
+            int b = s + std::min(g.end - s, (int)(27.0f * sample_rate));
+            int fa = a / fs, fb = std::max(fa + 1, b / fs);
+            if (fb > nf) fb = nf;
+            int cutf = fa, f = fa + 1;
+            for (; f < fb; ++f) if (rms[f] < rms[cutf]) cutf = f;
+            int cut = std::min(g.end - 1, std::max(a, cutf * fs));
+            chunks.push_back({s, cut});
+            s = cut;
+        }
+        if (g.end > s) chunks.push_back({s, g.end});
+    }
+    return chunks;
+}
+
+// True when a chunk transcript is dominated by the same short phrase repeated back-to-back
+// (whisper hallucination loop, e.g. "夾住了夾住了夾住了..."), in which case it must not be
+// appended to the transcript.
+static bool is_degenerate_text(const std::string &raw) {
+    size_t b = 0, e = raw.size();
+    auto is_space = [](unsigned char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; };
+    while (b < e && is_space((unsigned char)raw[b])) ++b;
+    while (e > b && is_space((unsigned char)raw[e - 1])) --e;
+    std::string s = raw.substr(b, e - b);
+    if (s.size() < 18) return false;
+    for (size_t start = 0; start < s.size(); ++start) {
+        if (((unsigned char)s[start] & 0xC0) == 0x80) continue; // skip UTF-8 continuation bytes
+        for (size_t p = 1; p <= 64 && start + p * 6 <= s.size(); ++p) {
+            size_t cnt = 0, pos = start;
+            while (pos + p <= s.size() && s.compare(pos, p, s, start, p) == 0) { cnt++; pos += p; }
+            if (cnt >= 6 && cnt * p >= 18 && cnt * p * 100 >= s.size() * 50) return true;
+        }
+    }
+    return false;
+}
+
+// Collapse back-to-back repeats of the same phrase (>= 5 copies, phrase >= 8 bytes) to one copy.
+// Whisper can loop on a phrase inside a single window, e.g. "(我還沒把雞蛋放進去)" x7 at the end
+// of a chunk that otherwise contains real speech; is_degenerate_text() only drops whole chunks.
+// Legitimate speech repetition is shorter (2-3 copies) or uses shorter phrases ("放鬆放鬆放鬆").
+static std::string collapse_repeats(const std::string &s) {
+    std::string out;
+    size_t i = 0, n = s.size();
+    while (i < n) {
+        size_t best_p = 0, best_cnt = 0;
+        for (size_t p = 8; p <= 60 && i + p * 5 <= n; ++p) {
+            if (i + p < n && ((unsigned char)s[i + p] & 0xC0) == 0x80) continue; // phrase must end on a char boundary
+            size_t cnt = 0, pos = i;
+            while (pos + p <= n && s.compare(pos, p, s, i, p) == 0) { cnt++; pos += p; }
+            if (cnt >= 5 && cnt * p > best_cnt * best_p) { best_p = p; best_cnt = cnt; }
+        }
+        if (best_p) {
+            out.append(s, i, best_p);
+            i += best_p * best_cnt;
+            continue;
+        }
+        unsigned char c = (unsigned char)s[i];
+        size_t len = c < 0x80 ? 1 : ((c >> 5) == 0x6 ? 2 : ((c >> 4) == 0xE ? 3 : ((c >> 3) == 0x1E ? 4 : 1)));
+        if (i + len > n) len = n - i;
+        out.append(s, i, len);
+        i += len;
+    }
+    return out;
+}
+
+static std::string utf8_trim(const std::string &raw) {
+    size_t b = 0, e = raw.size();
+    auto is_space = [](unsigned char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; };
+    while (b < e && is_space((unsigned char)raw[b])) ++b;
+    while (e > b && is_space((unsigned char)raw[e - 1])) --e;
+    return raw.substr(b, e - b);
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -142,34 +304,84 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
     whisper_context *ctx = whisper_init_from_file_with_params(model.c_str(), cparams);
     if (!ctx) return fail("whisper 模型加载失败");
 
+    // Energy-VAD chunks: each transcribed by its own whisper_full() call with an empty prompt.
+    std::vector<AudioChunk> chunks = build_chunks(pcmf32, rate);
+    {
+        long long speech_samples = 0;
+        for (const auto &c : chunks) speech_samples += (c.end - c.start);
+        LOGI("VAD: %zu chunks, %.1fs of %.1fs audio after silence skip",
+             chunks.size(), (double)speech_samples / rate, (double)pcmf32.size() / rate);
+    }
+    if (chunks.empty()) {
+        whisper_free(ctx);
+        auto t1 = std::chrono::steady_clock::now();
+        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
+        LOGI("ASR done: backend=%s no speech detected (silence), elapsed=%lldms", backend, ms);
+        std::string j = "{\"ok\":true,\"backend\":\"" + std::string(backend) +
+                        "\",\"text\":\"\",\"elapsed_ms\":" + std::to_string(ms) +
+                        ",\"segments\":0,\"chunks\":0,\"degenerate\":0}";
+        return utf8_to_jstring(env, j);
+    }
+
     whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     p.print_progress = false;
     p.print_realtime = false;
     p.print_timestamps = false;
     p.n_threads = n_threads > 0 ? n_threads : 4;
+    // Chinese + English ASR: force the "zh" language token (Whisper's multilingual medium model
+    // transcribes Chinese and embedded/whole English utterances under it — verified on English
+    // speech -> exact English text). Chinese output is normalized to Simplified afterwards.
     p.language = "zh";
     p.translate = false;
     p.no_context = true;
     p.single_segment = false;
 
-    int rc = whisper_full(ctx, p, pcmf32.data(), (int)pcmf32.size());
-    if (rc != 0) {
-        whisper_free(ctx);
-        return fail("whisper_full 失败 (rc=" + std::to_string(rc) + ")");
-    }
+    int total_seg = 0;
+    int degenerate = 0;
+    int simplified_chars = 0;
     std::string text;
-    const int nseg = whisper_full_n_segments(ctx);
-    for (int i = 0; i < nseg; ++i) {
-        const char *seg = whisper_full_get_segment_text(ctx, i);
-        if (seg) text += seg;
+    for (size_t ci = 0; ci < chunks.size(); ++ci) {
+        const AudioChunk &c = chunks[ci];
+        int rc = whisper_full(ctx, p, pcmf32.data() + c.start, c.end - c.start);
+        if (rc != 0) {
+            LOGE("chunk %zu whisper_full failed rc=%d, skipped", ci, rc);
+            continue;
+        }
+        const int nseg = whisper_full_n_segments(ctx);
+        total_seg += nseg;
+        std::string piece;
+        for (int i = 0; i < nseg; ++i) {
+            const char *seg = whisper_full_get_segment_text(ctx, i);
+            if (seg) piece += seg;
+        }
+        // Whisper often emits Traditional Chinese (trained on Taiwanese subtitles); convert
+        // Traditional -> Simplified before dedup/text assembly. ASCII/English passes through.
+        std::string simp = to_simplified_zh(piece);
+        if (simp != piece) simplified_chars++;
+        piece.swap(simp);
+        if (is_degenerate_text(piece)) {
+            degenerate++;
+            LOGI("drop repeated chunk %zu (%.1fs): %.120s",
+                 ci, (double)(c.end - c.start) / rate, piece.c_str());
+            continue;
+        }
+        std::string trimmed = collapse_repeats(utf8_trim(piece));
+        if (trimmed.empty()) continue;
+        if (!text.empty() && (unsigned char)text.back() < 0x80 && (unsigned char)trimmed.front() < 0x80) {
+            text += ' ';
+        }
+        text += trimmed;
     }
     whisper_free(ctx);
 
     auto t1 = std::chrono::steady_clock::now();
     long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-    LOGI("ASR done: backend=%s segments=%d chars=%zu elapsed=%lldms", backend, nseg, text.size(), ms);
+    LOGI("ASR done: backend=%s chunks=%zu degenerate=%d segments=%d chars=%zu simplified_chunks=%d elapsed=%lldms",
+         backend, chunks.size(), degenerate, total_seg, text.size(), simplified_chars, ms);
     std::string j = "{\"ok\":true,\"backend\":\"" + std::string(backend) + "\",\"text\":\"" +
                     json_escape(text) + "\",\"elapsed_ms\":" + std::to_string(ms) +
-                    ",\"segments\":" + std::to_string(nseg) + "}";
+                    ",\"segments\":" + std::to_string(total_seg) +
+                    ",\"chunks\":" + std::to_string(chunks.size()) +
+                    ",\"degenerate\":" + std::to_string(degenerate) + "}";
     return utf8_to_jstring(env, j);
 }
