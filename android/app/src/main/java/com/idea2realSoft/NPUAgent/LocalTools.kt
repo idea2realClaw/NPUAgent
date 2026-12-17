@@ -158,6 +158,65 @@ internal class LocalTools(
         }
     }
 
+    /**
+     * CPUASR: expose the on-device whisper.cpp transcription pipeline as an LLM-callable tool.
+     * action=status  -> availability / backend / whether a take is in progress
+     * action=list    -> recent WAV files under /sdcard/NPUAgent/recording/
+     * action=transcribe (default) -> file=<name>, or omit file to use the latest take;
+     *                                writes Rec_*.txt beside the WAV and returns the text.
+     */
+    private fun cpuAsr(args: JSONObject): String {
+        val action = args.optString("action", "transcribe").trim().lowercase(Locale.ROOT)
+        if (action == "status") {
+            return JSONObject()
+                .put("ok", true)
+                .put("supported", WhisperAsr.isAvailable())
+                .put("backend", WhisperAsr.backend())
+                .put("recording", AudioRecorder.isRecording())
+                .toString()
+        }
+        if (!WhisperAsr.isAvailable()) return "[tool_error] CPUASR 不可用：libwhisper_asr.so 未加载"
+
+        // Read from the unified store: SAF work folder when granted, app-private fallback otherwise.
+        val allWavs = Recordings.allFiles(appContext)
+            .filter { it.name.endsWith(".wav", ignoreCase = true) }
+            .sortedByDescending { it.mtime }
+
+        if (action == "list") {
+            val files = JSONArray()
+            allWavs.take(20).forEach { files.put(JSONObject().put("file", it.name).put("size", it.size)) }
+            return JSONObject().put("ok", true).put("files", files).toString()
+        }
+        if (action != "transcribe") return "[tool_error] CPUASR action 必须是 status / list / transcribe"
+
+        val fileName = args.optString("file").trim()
+        val wavUri = if (fileName.isNotEmpty()) {
+            (allWavs.firstOrNull { it.name == fileName }
+                ?: return "[tool_error] 录音文件不存在：$fileName").uriString
+        } else {
+            val latest = AudioRecorder.latestWav().optString("uri", "")
+            if (latest.isNotBlank()) latest
+            else (allWavs.firstOrNull()?.uriString
+                ?: return "[tool_error] 没有可识别的录音文件；先调用 CPUASR(action=list) 查看文件，或用麦克风按钮录一段")
+        }
+
+        val raw = WhisperAsr.transcribeToTxt(appContext, wavUri)
+        val json = try { JSONObject(raw) } catch (_: Exception) {
+            return "[tool_error] CPUASR 返回格式错误：${raw.take(300)}"
+        }
+        if (!json.optBoolean("ok", false)) {
+            return "[tool_error] CPUASR 识别失败：${json.optString("error", "未知错误")}"
+        }
+        return buildString {
+            append("CPUASR 识别结果（").append(json.optString("backend", WhisperAsr.backend())).append(" · ")
+                .append(json.optString("file", fileName.ifEmpty { "最近一次录音" })).append("）：\n")
+            append(json.optString("text", ""))
+            append("\n\n[txt_path=").append(json.optString("txt_path", ""))
+                .append("; elapsed_ms=").append(json.optLong("elapsed_ms", 0))
+                .append("; segments=").append(json.optInt("segments", 0)).append("]")
+        }
+    }
+
     /** True when the device currently has an Internet-capable active network. */
     private fun deviceOnline(): Boolean = try {
         val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -189,6 +248,7 @@ internal class LocalTools(
             "glob" -> glob(args.optString("pattern"), args.optString("cwd", ""))
             "grep" -> grep(args)
             "get_current_time" -> SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date())
+            "cpuasr", "cpu_asr" -> cpuAsr(args)
             "get_location" -> getLocation(args)
             "list_media" -> listMedia(args)
             "read_media" -> readMedia(args)

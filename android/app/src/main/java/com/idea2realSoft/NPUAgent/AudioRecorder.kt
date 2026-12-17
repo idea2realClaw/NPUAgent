@@ -56,6 +56,7 @@ internal object AudioRecorder {
     @Volatile private var m4aError = ""
     private var lastError = ""
     private var sampledFrames = 0
+    @Volatile private var zeroReads = 0
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -80,11 +81,19 @@ internal object AudioRecorder {
             val stamp = nextStampLocked(app)
             currentStamp = stamp
             sampledFrames = 0
+            zeroReads = 0
             lastError = ""
             m4aError = ""
+            // Clear any WAV state from a previous take so a failed save can never leave a stale
+            // URI behind (which previously caused "没有可识别的录音文件" after a new recording).
+            currentWavUri = ""
+            currentWavPath = ""
             currentM4aPath = ""
             currentM4aUri = ""
 
+            // Larger capture buffer (80 ms instead of 40 ms) halves the number of wakeups
+            // during long recordings without losing samples — important for battery life.
+            val captureBufferSize = bufferSize * 4
             // Record raw PCM into app-private storage (seekable, no SAF overhead per sample).
             val pcmDir = File(app.filesDir, "recording_tmp").apply { mkdirs() }
             val pcmFile = File(pcmDir, "Rec_$stamp.pcm")
@@ -92,13 +101,13 @@ internal object AudioRecorder {
             val m4aFile = File(pcmDir, "Rec_$stamp.m4a")
             currentM4aTemp = m4aFile.absolutePath
             val pcmOut = try {
-                BufferedOutputStream(FileOutputStream(pcmFile), bufferSize * 2)
+                BufferedOutputStream(FileOutputStream(pcmFile), captureBufferSize * 2)
             } catch (e: Exception) {
                 return errorJson("无法创建录音临时文件：${e.message}")
             }
 
             val recorder = try {
-                AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, CHANNEL, ENCODING, bufferSize * 2)
+                AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, CHANNEL, ENCODING, captureBufferSize)
             } catch (e: Exception) {
                 try { pcmOut.close() } catch (_: Exception) { }
                 return errorJson("无法启动录音：${e.message}")
@@ -108,16 +117,26 @@ internal object AudioRecorder {
                 return errorJson("录音设备初始化失败（可能被其他应用占用）")
             }
 
+            // Keep the mic alive after screen-off / app background. Starting from the UI tap
+            // (this call) keeps it within Android's while-in-use permission rules.
+            try {
+                RecordingService.start(app)
+            } catch (e: Exception) {
+                try { recorder.release(); pcmOut.close() } catch (_: Exception) { }
+                return errorJson("无法启动录音前台服务（后台持续录音必需）：${e.message}")
+            }
+
             recording.set(true)
             val encoder = AacEncoder(m4aFile, SAMPLE_RATE, AAC_BITRATE)
             val t = Thread({
-                val buffer = ShortArray(bufferSize / 2)
+                val buffer = ShortArray(captureBufferSize / 2)
                 try {
                     recorder.startRecording()
                     encoder.start()
                     while (recording.get()) {
                         val n = recorder.read(buffer, 0, buffer.size)
                         if (n > 0) {
+                            zeroReads = 0
                             val bytes = ByteArray(n * 2)
                             for (i in 0 until n) {
                                 val s = buffer[i].toInt()
@@ -127,7 +146,18 @@ internal object AudioRecorder {
                             pcmOut.write(bytes)
                             encoder.enqueue(buffer, n)
                             sampledFrames += n
-                        } else if (n < 0) {
+                        } else if (n == 0) {
+                            // AudioRecord returning 0 for a long stretch means the mic was
+                            // suspended (Doze / OEM restriction). Usually the FGS prevents it;
+                            // expose a counter so the UI can diagnose it if a skin still does.
+                            zeroReads++
+                            // read()==0 means the mic was suspended; do not spin at full CPU.
+                            // 200 x 20ms = 4s before surfacing the diagnostic.
+                            if (zeroReads == 200) {
+                                lastError = "连续 4 秒没有录音数据（可能被系统挂起），请检查是否授予「无限制后台/自启动」权限"
+                            }
+                            try { Thread.sleep(20) } catch (_: InterruptedException) { break }
+                        } else {
                             lastError = "录音读取失败 (AudioRecord.read=$n)"
                             break
                         }
@@ -142,7 +172,11 @@ internal object AudioRecorder {
                     encoder.finish()
                     val encErr = encoder.error
                     if (encErr.isNotEmpty()) m4aError = encErr
-                    Log.i(TAG, "capture loop ended: frames=$sampledFrames m4aError=$m4aError")
+                    // If the loop ended on its own (e.g. read error), reflect that in status;
+                    // stop() has already set this to false on the normal path.
+                    recording.set(false)
+                    lockHolderContext?.let { RecordingService.stop(it) }
+                    Log.i(TAG, "capture loop ended: frames=$sampledFrames m4aError=$m4aError lastError=$lastError")
                 }
             }, "audio-recorder").apply { isDaemon = true }
             thread = t
@@ -161,29 +195,27 @@ internal object AudioRecorder {
             thread = null
             try { t?.join(6000) } catch (_: InterruptedException) { }
 
-            // Write WAV + M4A (if encoded) to the SAF recording dir.
+            // Write WAV + M4A (if encoded) through the unified store: SAF work folder when the
+            // user granted /sdcard/NPUAgent, otherwise the app-private fallback. This keeps the
+            // whole record -> save -> ASR chain working even without the folder permission.
             run {
                 val app = lockHolderContext
-                val root = app?.let { ExternalStorage.root(it) }
-                val recDir = root?.let { r ->
-                    r.findFile(RECORD_DIR)?.takeIf { it.isDirectory } ?: r.createDirectory(RECORD_DIR)
-                }
-                if (app == null || recDir == null) {
-                    lastError = "保存 WAV 失败：工作目录 /sdcard/NPUAgent 未授权"
+                if (app == null) {
+                    lastError = "保存 WAV 失败：录音上下文丢失"
                 } else {
-                    val name = "Rec_${currentStamp}.wav"
+                    val wavName = "Rec_${currentStamp}.wav"
                     try {
-                        val doc = recDir.createFile("application/octet-stream", name)
-                            ?: throw IllegalStateException("无法创建录音文件 $name")
+                        val target = Recordings.createForWrite(app, wavName, "audio/wav")
+                            ?: throw IllegalStateException("无法创建录音文件 $wavName")
                         val dataBytes = sampledFrames * 2
-                        app.contentResolver.openOutputStream(doc.uri, "wt")?.use { out ->
+                        target.openOutput(app)?.use { out ->
                             out.write(buildWavHeader(dataBytes))
                             File(currentTemp).inputStream().use { it.copyTo(out) }
                             out.flush()
                         } ?: throw IllegalStateException("无法打开录音输出流")
-                        currentWavUri = doc.uri.toString()
-                        currentWavPath = "${ExternalStorage.DISPLAY_PATH}/$RECORD_DIR/$name"
-                        Log.i(TAG, "WAV written: $currentWavPath bytes=$dataBytes")
+                        currentWavUri = target.uriString
+                        currentWavPath = target.displayPath
+                        Log.i(TAG, "WAV written: $currentWavPath bytes=$dataBytes uri=$currentWavUri")
                     } catch (e: Exception) {
                         lastError = "保存 WAV 失败：${e.message}"
                         Log.w(TAG, "save WAV failed: ${e.message}")
@@ -194,14 +226,14 @@ internal object AudioRecorder {
                     if (m4aError.isEmpty() && m4aTemp.exists() && m4aTemp.length() > 0) {
                         val m4aName = "Rec_${currentStamp}.m4a"
                         try {
-                            val doc = recDir.createFile("audio/mp4", m4aName)
+                            val target = Recordings.createForWrite(app, m4aName, "audio/mp4")
                                 ?: throw IllegalStateException("无法创建录音文件 $m4aName")
-                            app.contentResolver.openOutputStream(doc.uri, "wt")?.use { out ->
+                            target.openOutput(app)?.use { out ->
                                 m4aTemp.inputStream().use { it.copyTo(out) }
                                 out.flush()
                             } ?: throw IllegalStateException("无法打开 M4A 输出流")
-                            currentM4aUri = doc.uri.toString()
-                            currentM4aPath = "${ExternalStorage.DISPLAY_PATH}/$RECORD_DIR/$m4aName"
+                            currentM4aUri = target.uriString
+                            currentM4aPath = target.displayPath
                             Log.i(TAG, "M4A written: $currentM4aPath bytes=${m4aTemp.length()}")
                         } catch (e: Exception) {
                             m4aError = "保存 M4A 失败：${e.message}"
@@ -215,7 +247,12 @@ internal object AudioRecorder {
                 try { File(currentTemp).delete() } catch (_: Exception) { }
                 try { File(currentM4aTemp).delete() } catch (_: Exception) { }
             }
-            return statusJson()
+            lockHolderContext?.let { RecordingService.stop(it) }
+            // If the WAV could not be written, report failure explicitly. The caller must NOT
+            // proceed to ASR with an empty URI (that produced "没有可识别的录音文件").
+            return if (currentWavUri.isBlank()) {
+                errorJson(lastError.ifBlank { "录音文件保存失败" })
+            } else statusJson()
         }
     }
 
@@ -247,6 +284,7 @@ internal object AudioRecorder {
             .put("ok", true)
             .put("recording", recording.get())
             .put("frames", sampledFrames)
+            .put("zero_reads", zeroReads)
             .put("path", currentWavPath)
             .put("m4a_path", currentM4aPath)
             .put("m4a_uri", currentM4aUri)
@@ -261,6 +299,7 @@ internal object AudioRecorder {
             .put("ok", false)
             .put("recording", false)
             .put("frames", sampledFrames)
+            .put("zero_reads", zeroReads)
             .put("path", currentWavPath)
             .put("m4a_path", currentM4aPath)
             .put("m4a_uri", currentM4aUri)
@@ -271,19 +310,10 @@ internal object AudioRecorder {
 
     private fun nextStampLocked(app: Context): String {
         val date = dateFormat.format(Date())
-        val prefix = "Rec_${date}_"
         var maxSeq = 0
-        val recDir = ExternalStorage.root(app)?.let { it.findFile(RECORD_DIR)?.takeIf { d -> d.isDirectory } }
-        if (recDir != null) {
-            for (doc in recDir.listFiles()) {
-                val seq = filePattern.matchEntire(doc.name ?: continue)?.groupValues?.get(1)?.toIntOrNull() ?: continue
-                if (seq > maxSeq) maxSeq = seq
-            }
-        } else {
-            File(app.filesDir, "recording").listFiles()?.forEach { f ->
-                val seq = filePattern.matchEntire(f.name)?.groupValues?.get(1)?.toIntOrNull() ?: return@forEach
-                if (seq > maxSeq) maxSeq = seq
-            }
+        for (f in Recordings.allFiles(app)) {
+            val seq = filePattern.matchEntire(f.name)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            if (seq > maxSeq) maxSeq = seq
         }
         return "${date}_${maxSeq + 1}"
     }

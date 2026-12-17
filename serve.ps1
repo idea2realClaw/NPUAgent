@@ -11,6 +11,7 @@ try { $PID | Set-Content -Path (Join-Path $PSScriptRoot '.serve.pid') -Encoding 
 # GET  /             -> index.html
 # GET  /config.json  -> { model, api, nctx }
 # GET  /api/netstatus -> { online: bool }  (network reachability, cached 30s)
+# GET  /api/localip  -> { ips: [..], port, web_port }  (LAN IPs for the "地址" field)
 # GET  /memory/soul  -> Memory\Soul.md
 # GET  /api/image?name=<path or file name> -> image bytes (looked up in .\images, project root, Pictures, Desktop, Downloads, Documents)
 # POST /api/tool     -> execute local tools requested by the LLM (web_search: see websearch.ps1)
@@ -50,6 +51,33 @@ function Test-NetOnline {
     $script:NetCache = $online
     $script:NetCacheAt = $now
     return $online
+}
+
+# ---------- 本机 IPv4 地址（供 WebUI「设置 -> 地址」后面列出绝对地址） ----------
+# 排除回环 127.* 与链路本地 169.254.*，保留物理网卡 / 虚拟网卡 / Tailscale 等真实地址。
+# Get-NetIPAddress 在部分旧版 PowerShell 上不可用，失败时回退到 DNS 解析主机名。
+function Get-LocalIpv4 {
+    # 每项 = @{ ip = '10.5.41.130'; nic = 'WLAN' }，nic 用于前端标注该地址属于哪块网卡。
+    $addrs = New-Object System.Collections.Generic.List[object]
+    try {
+        Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop |
+            Where-Object { $_.IPAddress -ne '127.0.0.1' -and -not $_.IPAddress.StartsWith('169.254.') } |
+            ForEach-Object { [void]$addrs.Add([pscustomobject]@{ ip = $_.IPAddress; nic = [string]$_.InterfaceAlias }) }
+    } catch {
+        try {
+            [System.Net.Dns]::GetHostAddresses([System.Net.Dns]::GetHostName()) |
+                Where-Object { $_.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork } |
+                ForEach-Object {
+                    $s = $_.ToString()
+                    if ($s -ne '127.0.0.1' -and -not $s.StartsWith('169.254.')) {
+                        [void]$addrs.Add([pscustomobject]@{ ip = $s; nic = '' })
+                    }
+                }
+        } catch { }
+    }
+    # 返回普通数组：对 List[object] 用 @() 包装在 $ErrorActionPreference='Stop' 下会抛
+    # "Argument types do not match"，故显式 ToArray()。
+    return $addrs.ToArray()
 }
 
 # ---------- SQLite (Windows built-in winsqlite3.dll, no extra install) ----------
@@ -658,6 +686,20 @@ while ($listener.IsListening) {
         } elseif ($path -eq '/api/netstatus' -and $ctx.Request.HttpMethod -eq 'GET') {
             # 网络连通性：前端据此决定"联网先 web_search，查不到再本地 RAG"还是"直接本地 RAG"。
             $json = @{ online = (Test-NetOnline) } | ConvertTo-Json -Compress
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+            $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/api/localip' -and $ctx.Request.HttpMethod -eq 'GET') {
+            # 本机 IP 绝对地址：前端在「设置 -> 地址」后面列出，便于手机/另一台电脑访问本机服务。
+            # api_port 取当前 -Api 里的端口（默认 18181），web_port 是本 WebUI 端口（18690）。
+            $apiPort = 18181
+            try { $apiPort = ([uri]$Api).Port } catch { }
+            $addrs = @(Get-LocalIpv4)
+            $json = @{
+                ips     = @($addrs | ForEach-Object { $_.ip })   # 兼容旧版前端
+                addrs   = @($addrs)                              # [{ip,nic}]，nic=网卡名
+                api_port = $apiPort
+                web_port = [int]$Port
+            } | ConvertTo-Json -Compress
             $bytes = [Text.Encoding]::UTF8.GetBytes($json)
             $res.ContentType = 'application/json; charset=utf-8'
         } elseif ($path -eq '/api/tool' -and $ctx.Request.HttpMethod -eq 'POST') {

@@ -5,69 +5,187 @@ import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
- * Read-only access to voice recordings under /sdcard/NPUAgent/recording/ (SAF tree).
- * Shared by the WebView recordings dialog (recent 10 WAVs + their ASR .txt) and the local
- * /rec-audio playback endpoint. Names are strictly validated: Rec_YYYY_MM_DD_N.(wav|m4a|txt).
+ * Unified read/write access to voice recordings.
+ *
+ * Recordings live either in the SAF-granted work folder (/sdcard/NPUAgent/recording) or, when
+ * that folder has not been authorized, in the app-private fallback (filesDir/recording). Both
+ * stores are exposed through [RecFile] so the recorder, the WebView list/player, the ASR step and
+ * the CPUASR tool all see the same files regardless of where they were written. This removes the
+ * old failure where a recording captured fine but could not be saved (work folder not granted),
+ * leaving an empty URI that surfaced as "没有可识别的录音文件".
+ *
+ * Names are strictly validated: Rec_YYYY_MM_DD_N.(wav|m4a|txt).
  */
 internal object Recordings {
-    private const val DIR = "recording"
-    private val WAV_RE = Regex("^Rec_[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]+\\.wav$")
+    const val DIR = "recording"
+    internal val WAV_RE = Regex("^Rec_[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]+\\.wav$")
     private val AUDIO_RE = Regex("^Rec_[0-9]{4}_[0-9]{2}_[0-9]{2}_[0-9]+\\.(wav|m4a)$")
 
-    private fun recDir(context: Context): DocumentFile? =
+    /** A recording file backed by either a SAF DocumentFile or an app-private File. */
+    internal class RecFile private constructor(
+        val name: String,
+        val size: Long,
+        val mtime: Long,
+        private val doc: DocumentFile?,
+        private val file: File?,
+        private val displayOverride: String? = null
+    ) {
+        val isSaf: Boolean get() = doc != null
+
+        /** Stable handle passed between recorder -> ASR -> player. */
+        val uriString: String
+            get() = doc?.uri?.toString() ?: "file://${file!!.absolutePath}"
+
+        /** Human-readable path shown in the UI (SAF/public path or app-private path). */
+        val displayPath: String
+            get() = displayOverride ?: (if (doc != null) "${ExternalStorage.DISPLAY_PATH}/$DIR/$name" else file!!.absolutePath)
+
+        fun openInput(context: Context): InputStream? = try {
+            if (doc != null) context.contentResolver.openInputStream(doc.uri) else file!!.inputStream()
+        } catch (_: Exception) { null }
+
+        fun openOutput(context: Context, truncate: Boolean = true): OutputStream? = try {
+            if (doc != null) {
+                context.contentResolver.openOutputStream(doc.uri, if (truncate) "wt" else "wa")
+            } else {
+                FileOutputStream(file!!, truncate)
+            }
+        } catch (_: Exception) { null }
+
+        companion object {
+            fun fromDoc(d: DocumentFile) = RecFile(d.name ?: "", d.length(), d.lastModified(), d, null)
+            fun fromFile(f: File, display: String? = null) =
+                RecFile(f.name, f.length(), f.lastModified(), null, f, display)
+
+            /** /sdcard/NPUAgent/recording file reached via all-files access rather than SAF. */
+            fun fromPublic(f: File) =
+                fromFile(f, "${ExternalStorage.DISPLAY_PATH}/$DIR/${f.name}")
+
+            /** Resolve a handle produced by [uriString], or a bare absolute path (legacy). */
+            fun resolve(context: Context, uriStr: String): RecFile? {
+                if (uriStr.isBlank()) return null
+                try {
+                    if (uriStr.startsWith("content://")) {
+                        val d = DocumentFile.fromSingleUri(context, Uri.parse(uriStr))
+                        return d?.takeIf { it.exists() }?.let { fromDoc(it) }
+                    }
+                    if (uriStr.startsWith("file://")) {
+                        val path = Uri.parse(uriStr).path ?: return null
+                        val f = File(path)
+                        return f.takeIf { it.exists() }?.let { fromFile(it) }
+                    }
+                    val f = File(uriStr)
+                    return f.takeIf { it.exists() }?.let { fromFile(it) }
+                } catch (_: Exception) { return null }
+            }
+        }
+    }
+
+    private fun privateDir(context: Context): File =
+        File(context.filesDir, DIR).apply { mkdirs() }
+
+    /** Literal public directory, available only with "All files access". */
+    private fun publicDir(context: Context): File? = ExternalStorage.directChild(context, DIR)
+
+    internal fun safDir(context: Context): DocumentFile? =
         ExternalStorage.root(context)?.findFile(DIR)?.takeIf { it.isDirectory }
 
-    /** Resolve one audio file (WAV or the AAC .m4a copy) by validated base name. */
-    fun resolveAudio(context: Context, name: String): DocumentFile? {
+    /**
+     * All files from private/public/SAF stores, de-duplicated by name.
+     * Priority: SAF > public > private, so the user-visible copy wins on conflict.
+     */
+    fun allFiles(context: Context): List<RecFile> {
+        val byName = LinkedHashMap<String, RecFile>()
+        privateDir(context).listFiles()?.forEach { f ->
+            if (f.isFile) byName[f.name] = RecFile.fromFile(f)
+        }
+        publicDir(context)?.listFiles()?.forEach { f ->
+            if (f.isFile) byName[f.name] = RecFile.fromPublic(f)
+        }
+        safDir(context)?.listFiles()?.forEach { d ->
+            val n = d.name
+            if (d.isFile && !n.isNullOrBlank()) byName[n] = RecFile.fromDoc(d)
+        }
+        return byName.values.sortedByDescending { it.mtime }
+    }
+
+    /** Resolve one audio file (WAV or AAC .m4a) by validated base name. */
+    fun findAudio(context: Context, name: String): RecFile? {
         if (!AUDIO_RE.matches(name)) return null
-        return recDir(context)?.findFile(name)?.takeIf { it.isFile }
+        return allFiles(context).firstOrNull { it.name == name }
+    }
+
+    fun findAny(context: Context, name: String): RecFile? =
+        if (name.isBlank()) null else allFiles(context).firstOrNull { it.name == name }
+
+    fun findByName(context: Context, name: String): RecFile? = findAny(context, name)
+
+    /**
+     * Create an empty file for writing: prefer the SAF work folder, fall back to app-private
+     * storage when the folder is not granted. Returns null only if neither store is writable.
+     */
+    fun createForWrite(context: Context, name: String, mime: String): RecFile? {
+        safDir(context)?.let { dir ->
+            try {
+                dir.createFile(mime, name)?.let { return RecFile.fromDoc(it) }
+            } catch (_: Exception) { }
+        }
+        // All-files access lets us write the visible /sdcard/NPUAgent/recording path directly.
+        publicDir(context)?.let { dir ->
+            try {
+                val f = File(dir, name)
+                if (f.exists()) f.delete()
+                if (f.createNewFile()) return RecFile.fromPublic(f)
+            } catch (_: Exception) { }
+        }
+        return try {
+            val f = File(privateDir(context), name)
+            if (f.exists()) f.delete()
+            if (!f.createNewFile()) return null
+            RecFile.fromFile(f)
+        } catch (_: Exception) { null }
     }
 
     /** WAV duration estimate: 16 kHz mono PCM16 => 32000 bytes per second + 44-byte header. */
-    private fun durationMs(size: Long): Long {
-        val data = (size - 44).coerceAtLeast(0)
-        return data / 32
-    }
+    private fun durationMs(size: Long): Long = ((size - 44).coerceAtLeast(0)) / 32
 
-    private fun readText(context: Context, doc: DocumentFile, maxChars: Int = 200_000): String = try {
-        context.contentResolver.openInputStream(doc.uri)?.use { input ->
+    private fun readText(context: Context, file: RecFile, maxChars: Int = 200_000): String = try {
+        file.openInput(context)?.use { input ->
             String(input.readBytes(), Charsets.UTF_8).take(maxChars).trim()
         } ?: ""
     } catch (_: Exception) { "" }
 
     /**
      * Up to [limit] newest recording WAVs with metadata and any matching ASR transcript.
-     * Sorted by lastModified descending (newest recording first).
      */
     fun listRecentJson(context: Context, limit: Int = 10): String {
-        val dir = recDir(context)
-        if (dir == null) return JSONObject().put("ok", true).put("items", JSONArray()).toString()
-        val all = try { dir.listFiles() } catch (_: Exception) { emptyArray<DocumentFile>() }
-        val txtDocs = HashMap<String, DocumentFile>()
+        val all = allFiles(context)
+        val txtDocs = HashMap<String, RecFile>()
         val m4aNames = HashSet<String>()
-        val wavs = ArrayList<DocumentFile>()
-        for (d in all) {
-            val name = d.name ?: continue
-            if (!d.isFile) continue
-            if (name.endsWith(".txt")) txtDocs[name] = d
+        val wavs = ArrayList<RecFile>()
+        for (f in all) {
+            val name = f.name
+            if (name.endsWith(".txt")) txtDocs[name] = f
             else if (name.endsWith(".m4a")) m4aNames.add(name)
-            else if (WAV_RE.matches(name)) wavs.add(d)
+            else if (WAV_RE.matches(name)) wavs.add(f)
         }
-        val recent = wavs.sortedWith(
-            compareByDescending<DocumentFile> { it.lastModified() }.thenByDescending { it.name ?: "" }
-        ).take(limit)
         val items = JSONArray()
-        for (w in recent) {
-            val name = w.name ?: continue
+        for (w in wavs.take(limit)) {
+            val name = w.name
             val txtDoc = txtDocs[name.removeSuffix(".wav") + ".txt"]
             val text = if (txtDoc != null) readText(context, txtDoc) else ""
             items.put(JSONObject()
                 .put("name", name)
-                .put("size", w.length())
-                .put("mtime", w.lastModified())
-                .put("duration_ms", durationMs(w.length()))
+                .put("size", w.size)
+                .put("mtime", w.mtime)
+                .put("duration_ms", durationMs(w.size))
                 .put("has_txt", txtDoc != null)
                 .put("has_m4a", m4aNames.contains(name.removeSuffix(".wav") + ".m4a"))
                 .put("text", text))
@@ -76,10 +194,9 @@ internal object Recordings {
     }
 
     /** Open a raw input stream for a recording WAV / M4A (used by /rec-audio). */
-    fun openAudio(context: Context, name: String): Pair<DocumentFile, java.io.InputStream>? {
-        val doc = resolveAudio(context, name) ?: return null
-        val input = try { context.contentResolver.openInputStream(Uri.parse(doc.uri.toString())) } catch (_: Exception) { null }
-            ?: return null
-        return doc to input
+    fun openAudio(context: Context, name: String): Pair<Long, InputStream>? {
+        val f = findAudio(context, name) ?: return null
+        val input = f.openInput(context) ?: return null
+        return f.size to input
     }
 }

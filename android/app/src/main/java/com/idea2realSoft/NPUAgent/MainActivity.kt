@@ -220,6 +220,8 @@ class MainActivity : Activity() {
         }
         addButton(controls, "导入二十四史库") { chooseDocument(REQ_HISTORY_DB) }
         addButton(controls, "导入传记库") { chooseDocument(REQ_BIOGRAPHY_DB) }
+        addButton(controls, "授权工作目录") { ExternalStorage.requestAccess(this, REQ_STORAGE) }
+        addButton(controls, "所有文件访问") { requestAllFilesAccess() }
         val shellToggle = CheckBox(this).apply {
             text = "允许沙盒 Shell 工具"
             textSize = 12f
@@ -335,6 +337,14 @@ class MainActivity : Activity() {
                 }
 
                 // ---- Voice recording -> on-device whisper.cpp ASR ----------------------------
+                /** Diagnostic: which route can see /sdcard/NPUAgent right now. */
+                @JavascriptInterface
+                fun storageAccessStatus(): String = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("saf", ExternalStorage.hasAccess(this@MainActivity))
+                    .put("all_files", ExternalStorage.hasAllFilesAccess(this@MainActivity))
+                    .toString()
+
                 /** Whether the ASR native library (libwhisper_asr.so) loaded successfully. */
                 @JavascriptInterface
                 fun isAsrAvailable(): String = org.json.JSONObject()
@@ -372,15 +382,13 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun transcribeRecFile(fileName: String): String {
                     val app = this@MainActivity.applicationContext
-                    val doc = try {
-                        ExternalStorage.root(app)?.findFile("recording")?.findFile(fileName)
-                    } catch (_: Exception) { null }
-                    if (doc == null || !doc.exists() || !doc.isFile) {
+                    val rec = Recordings.findByName(app, fileName)
+                    if (rec == null) {
                         return org.json.JSONObject().put("ok", false)
                             .put("error", "录音文件不存在：$fileName").toString()
                     }
                     val ctx = app
-                    val uri = doc.uri.toString()
+                    val uri = rec.uriString
                     Thread({
                         try {
                             val asrJson = org.json.JSONObject(WhisperAsr.transcribeToTxt(ctx, uri))
@@ -547,18 +555,36 @@ class MainActivity : Activity() {
      * URI), not the whole shared storage. The grant is persisted; ask once if it is missing.
      */
     private fun ensureNpuAgentStorage() {
-        if (ExternalStorage.hasAccess(this)) return
-        android.util.Log.w("MainActivity", "NPUAgent folder not granted yet; using app-private fallback")
-        if (!prefs.getBoolean("storage_access_requested", false)) {
-            prefs.edit().putBoolean("storage_access_requested", true).apply()
-            mainHandler.post {
-                if (!isFinishing && !isDestroyed) {
-                    try {
-                        ExternalStorage.requestAccess(this, REQ_STORAGE)
-                    } catch (e: Exception) {
-                        android.util.Log.w("MainActivity", "folder picker failed: ${e.message}")
-                    }
+        if (ExternalStorage.hasAccess(this) || ExternalStorage.hasAllFilesAccess(this)) return
+        android.util.Log.w("MainActivity", "NPUAgent folder not granted; using app-private fallback")
+        // Re-ask on every cold start until granted: a one-time flag previously left users with
+        // adb-pushed models/recording files invisible forever after canceling the picker once.
+        mainHandler.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                try {
+                    ExternalStorage.requestAccess(this, REQ_STORAGE)
+                } catch (e: Exception) {
+                    android.util.Log.w("MainActivity", "folder picker failed: ${e.message}")
                 }
+            }
+        }, 800)
+    }
+
+    /** Optional alternative to SAF: lets adb/file-manager-pushed /sdcard/NPUAgent paths work. */
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            Toast.makeText(this, "Android 10 及以下无需此授权", Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.data = Uri.parse("package:$packageName")
+            startActivity(intent)
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            } catch (e: Exception) {
+                Toast.makeText(this, "无法打开所有文件访问设置：${e.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

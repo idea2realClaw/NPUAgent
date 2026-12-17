@@ -1,13 +1,12 @@
 package com.idea2realSoft.NPUAgent
 
 import android.content.Context
-import android.net.Uri
 import android.util.Log
-import androidx.documentfile.provider.DocumentFile
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
 
 /**
  * On-device speech recognition via whisper.cpp (ggml Vulkan backend on Adreno GPU).
@@ -16,7 +15,6 @@ import java.util.Locale
  */
 internal object WhisperAsr {
     private const val TAG = "NPUAgent-Asr"
-    private const val RECORD_DIR = "recording"
     private const val MODEL_NAME = "ggml-medium-q5_0.bin"
     private var loaded = false
 
@@ -57,22 +55,23 @@ internal object WhisperAsr {
      * @param wavUri SAF Uri string of the WAV (from AudioRecorder.latestWav()).
      * @return JSON with ok/text/error/elapsed_ms/txt_path.
      */
+    @Synchronized
     fun transcribeToTxt(context: Context, wavUri: String): String {
         if (!loaded) return result(false, error = "whisper ASR 库未加载")
-        if (wavUri.isBlank()) return result(false, error = "没有可识别的录音文件")
+        if (wavUri.isBlank()) return result(false, error = "没有可识别的录音文件，请先录一段")
         val app = context.applicationContext
-        val doc = try {
-            DocumentFile.fromSingleUri(app, Uri.parse(wavUri))
-        } catch (_: Exception) { null }
-        if (doc == null || !doc.exists()) return result(false, error = "录音文件不存在")
-        val wavName = doc.name ?: "Rec_unknown.wav"
+        // Resolve through the unified store so both SAF (content://) and the app-private
+        // fallback (file://) recordings work. A blank/missing handle is the only "no file" case.
+        val rec = Recordings.RecFile.resolve(app, wavUri)
+            ?: return result(false, error = "录音文件不存在：$wavUri")
+        val wavName = rec.name.ifBlank { "Rec_unknown.wav" }
 
         // Native filesystem path for JNI: SAF Uris are content:// and cannot be fopen()'d.
         // Copy the WAV into app-private filesDir (whisper runs in the main process, which can read it).
         val tmp = java.io.File(app.filesDir, "asr_tmp").apply { mkdirs() }
         val wavTmp = java.io.File(tmp, "asr_input.wav")
         try {
-            app.contentResolver.openInputStream(doc.uri)?.use { input ->
+            rec.openInput(app)?.use { input ->
                 java.io.FileOutputStream(wavTmp).use { out -> input.copyTo(out) }
             } ?: return result(false, error = "无法读取录音文件")
         } catch (e: Exception) {
@@ -80,22 +79,36 @@ internal object WhisperAsr {
         }
 
         // Cache the model in app-private filesDir so repeated transcriptions don't recopy 500MB.
-        val modelTmp = java.io.File(app.filesDir, MODEL_NAME)
+        // Two ways to reach /sdcard/NPUAgent/models/: the SAF tree grant (primary), or the literal
+        // path when the user granted "All files access" (common after adb push).
+        val modelTmp = File(app.filesDir, MODEL_NAME)
         val modelsDir = ExternalStorage.root(app)?.let { it.findFile("models")?.takeIf { d -> d.isDirectory } }
-        val modelDoc = modelsDir?.findFile(MODEL_NAME)
-        val expectedSize = modelDoc?.length() ?: -1L
-        if (modelDoc == null || !modelDoc.exists()) {
-            return result(false, error = "模型 $MODEL_NAME 未找到（应放在 /sdcard/NPUAgent/models/）")
+        val modelDoc = modelsDir?.findFile(MODEL_NAME)?.takeIf { it.exists() }
+        val directModel = if (modelDoc == null) {
+            ExternalStorage.directChild(app, "models")?.let { File(it, MODEL_NAME) }?.takeIf { it.exists() }
+        } else null
+        if (modelDoc == null && directModel == null) {
+            return result(false, error = "模型 $MODEL_NAME 未找到：请授权 /sdcard/NPUAgent 工作目录，或开启“所有文件访问”")
         }
-        if (!modelTmp.exists() || modelTmp.length() != expectedSize) {
-            Log.i(TAG, "copying ASR model to private storage ($expectedSize bytes)…")
-            try {
-                app.contentResolver.openInputStream(modelDoc.uri)?.use { input ->
-                    java.io.FileOutputStream(modelTmp).use { out -> input.copyTo(out) }
-                } ?: return result(false, error = "无法读取 ASR 模型")
-            } catch (e: Exception) {
-                return result(false, error = "复制 ASR 模型失败：${e.message}")
+        val expectedSize = modelDoc?.length() ?: directModel?.length() ?: -1L
+        val source: InputStream = try {
+            if (modelDoc != null) app.contentResolver.openInputStream(modelDoc.uri)
+            else FileInputStream(directModel!!)
+        } catch (e: Exception) {
+            Log.w(TAG, "open ASR model failed: ${e.message}")
+            null
+        } ?: return result(false, error = "无法读取 ASR 模型（工作目录授权失效或所有文件访问未生效）")
+        try {
+            if (!modelTmp.exists() || modelTmp.length() != expectedSize) {
+                Log.i(TAG, "copying ASR model to private storage ($expectedSize bytes)…")
+                source.use { input ->
+                    FileOutputStream(modelTmp).use { out -> input.copyTo(out) }
+                }
             }
+        } catch (e: Exception) {
+            return result(false, error = "复制 ASR 模型失败：${e.message}")
+        } finally {
+            try { source.close() } catch (_: Exception) { }
         }
         val modelPath = modelTmp.absolutePath
 
@@ -117,16 +130,13 @@ internal object WhisperAsr {
         val txtName = wavName.removeSuffix(".wav") + ".txt"
         var txtPath = ""
         try {
-            val root = ExternalStorage.root(app) ?: throw IllegalStateException("工作目录未授权")
-            val recDir = root.findFile(RECORD_DIR)?.takeIf { it.isDirectory }
-                ?: root.createDirectory(RECORD_DIR)
-                ?: throw IllegalStateException("无法创建 recording 目录")
-            val txtDoc = recDir.findFile(txtName) ?: recDir.createFile("application/octet-stream", txtName)
-            app.contentResolver.openOutputStream(txtDoc!!.uri, "wt")?.use { out ->
+            val txtTarget = Recordings.createForWrite(app, txtName, "text/plain")
+                ?: throw IllegalStateException("无法创建识别结果文件")
+            txtTarget.openOutput(app)?.use { out ->
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.flush()
             }
-            txtPath = "${ExternalStorage.DISPLAY_PATH}/$RECORD_DIR/$txtName"
+            txtPath = txtTarget.displayPath
         } catch (e: Exception) {
             Log.w(TAG, "write txt failed: ${e.message}")
         }

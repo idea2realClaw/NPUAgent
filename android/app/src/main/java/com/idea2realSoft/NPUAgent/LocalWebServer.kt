@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.documentfile.provider.DocumentFile
 import fi.iki.elonen.NanoHTTPD
 import org.json.JSONObject
+import java.io.File
 
 internal class LocalWebServer(
     private val appContext: Context,
@@ -33,6 +34,8 @@ internal class LocalWebServer(
             when {
                 (path == "/" || path == "/index.html") && session.method == Method.GET -> asset("index.html", "text/html; charset=utf-8")
                 path == "/config.json" && session.method == Method.GET -> config()
+                // Loopback diagnostic, no token (like /rec-audio): which storage route is live.
+                path == "/storage-status" && session.method == Method.GET -> storageStatus()
                 path == "/memory/soul" && session.method == Method.GET ->
                     text(memoryStore.soul(), "text/plain; charset=utf-8")
                 path == "/memory/memory" && session.method == Method.GET ->
@@ -128,6 +131,24 @@ internal class LocalWebServer(
             .put("runtime", "llama.cpp-android"))
     }
 
+    /** Loopback diagnostic for SAF vs all-files access and the ASR model/recording paths. */
+    private fun storageStatus(): Response {
+        val saf = ExternalStorage.hasAccess(appContext)
+        val allFiles = ExternalStorage.hasAllFilesAccess(appContext)
+        val model = ExternalStorage.directChild(appContext, "models")
+            ?.let { File(it, "ggml-medium-q5_0.bin") }
+        val recDir = ExternalStorage.directChild(appContext, "recording")
+        return json(JSONObject()
+            .put("ok", true)
+            .put("saf", saf)
+            .put("all_files", allFiles)
+            .put("model_path", "/sdcard/NPUAgent/models/ggml-medium-q5_0.bin")
+            .put("model_visible", model?.exists() ?: false)
+            .put("model_size", model?.length() ?: -1L)
+            .put("recording_dir", recDir?.absolutePath.orEmpty())
+            .put("recording_count", recDir?.listFiles()?.size ?: 0))
+    }
+
     private fun authorized(session: IHTTPSession): Boolean {
         val supplied = session.headers.entries
             .firstOrNull { (name, _) -> name.equals("x-local-llm-token", ignoreCase = true) }
@@ -212,8 +233,7 @@ internal class LocalWebServer(
         val mime = if (name.endsWith(".m4a")) "audio/mp4" else "audio/wav"
         val pair = Recordings.openAudio(appContext, name)
             ?: return text("Recording not found", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)
-        val (doc, input) = pair
-        val total = doc.length()
+        val (total, input) = pair
         if (total <= 0L) {
             try { input.close() } catch (_: Exception) { }
             return text("Recording is empty", "text/plain; charset=utf-8", Response.Status.NOT_FOUND)

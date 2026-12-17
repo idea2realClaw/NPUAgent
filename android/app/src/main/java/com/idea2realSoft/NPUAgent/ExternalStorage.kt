@@ -5,8 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import java.io.File
 
 /**
  * NPUAgent's shared-storage root: /sdcard/NPUAgent.
@@ -35,6 +38,24 @@ internal object ExternalStorage {
         }
     }
 
+    /**
+     * Optional fallback for users who pushed files with adb or a file manager: when the user
+     * grants "All files access" in Android settings, the app can use the literal path directly
+     * instead of requiring a SAF tree grant. SAF remains the primary, least-privilege route.
+     */
+    fun hasAllFilesAccess(context: Context): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+
+    /** Literal /sdcard/NPUAgent when all-files access is granted, else null. */
+    fun directRoot(context: Context): File? {
+        if (!hasAllFilesAccess(context)) return null
+        val dir = File(Environment.getExternalStorageDirectory(), ROOT_NAME)
+        return try { if (dir.exists() || dir.mkdirs()) dir else null } catch (_: Exception) { null }
+    }
+
+    fun directChild(context: Context, name: String): File? =
+        directRoot(context)?.let { File(it, name).apply { mkdirs() } }
+
     /** Returns the granted /sdcard/NPUAgent tree, creating its subfolders on first use. */
     fun root(context: Context): DocumentFile? {
         if (!hasAccess(context)) return null
@@ -59,7 +80,11 @@ internal object ExternalStorage {
         activity.startActivityForResult(
             Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
                 putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                addFlags(
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                )
             },
             requestCode
         )

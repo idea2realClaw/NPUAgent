@@ -173,3 +173,19 @@ libwhisper.so 原地替换（等长，安全）。
 `stopRecordingAndTranscribe()`（join 采集线程、写 WAV+M4A）。停止完成且 `recording:false` 后恢复可用
 （后台 ASR 仍用橙色 busy 点提示）。真机实测：停止点击后 1.3 ms 内按钮为 `disabled`、颜色
 `rgb(136,144,176)`（灰）、`::after` 隐藏、`opacity .6`；约 150 ms 后 WAV/M4A 写完恢复 enabled。
+
+## 长录音不中断 + CPUASR 工具（v0.1.58）
+
+- **长录音 10 秒后静音的根因**：采集线程是普通后台 Thread，没有麦克风前台服务。屏幕熄灭或应用退到后台后，
+  Android（尤其 OEM 省电策略）会把麦克风当作 while-in-use 资源暂停，即使系统里允许了"后台运行"也没用。
+- **修复**：新增 `RecordingService.kt`，在 `AudioRecorder.start()` 里由用户点击录音时启动
+  `foregroundServiceType="microphone"` 的前台服务（Android 14+ 需要 `FOREGROUND_SERVICE_MICROPHONE` 权限），
+  同时持有 `PARTIAL_WAKE_LOCK`；停止录音或服务销毁时释放。采集缓冲从 `min*2` 提到 `min*4`（约 80 ms），
+  减少唤醒次数而不丢采样。这样锁屏/后台仍能持续写入 PCM，停止录音后本机立刻恢复正常休眠功耗。
+- **诊断**：`recordingStatus()` 返回新增 `zero_reads`（连续 `AudioRecord.read()==0` 次数）；
+  连续 50 次（约 4 秒）无数据会在 `error` 里提示可能被系统挂起。
+- **CPUASR 工具**：`WhisperAsr.transcribeToTxt()` 已封装为大模型可调用工具 `CPUASR`：
+  `action=status`（可用性/后端/是否录音中）、`action=list`（最近 20 个 WAV）、
+  `action=transcribe`（传 `file` 转写指定录音，省略则转写最近一次），结果含识别文本、txt 路径、耗时。
+  入口在 `LocalTools.execute()`，前端 `TOOL_DEFS` 与工具说明同步注册；WhisperAsr 转写方法加 `@Synchronized`
+  防止并行调用覆盖 `asr_tmp/asr_input.wav`。
