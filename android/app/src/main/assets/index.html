@@ -550,7 +550,7 @@ function recSyncSysAudio() {
   chk.disabled = !st.supported;
   if (grant) grant.hidden = st.supported && !!(st.enabled);
   if (hint) hint.textContent = !st.supported ? '需 Android 10+'
-    : (st.enabled ? '播放声+麦克风 · 建议戴耳机避免回音' : '未授权：仅录麦克风');
+    : (st.enabled ? '已授权：录播放声+麦克风' : '未授权：仅录麦克风');
   return Promise.resolve();
 }
 function recSyncPlay() {
@@ -779,7 +779,7 @@ window.addEventListener('sysaudio', function (e) {
   let d = {}; try { d = typeof e.detail === 'string' ? JSON.parse(e.detail) : (e.detail || {}); } catch (_) {}
   recSyncSysAudio();
   if (d.ok) {
-    recStatusText('系统音已授权：混录播放声 + 麦克风，已尝试回声消除；外放仍可能有回音，建议戴耳机', false);
+    recStatusText('系统音已授权：录音时将混录播放声 + 麦克风', false);
   } else if (d.cancelled) {
     recStatusText('未授权系统音，仍可正常用麦克风录音', true);
   } else {
