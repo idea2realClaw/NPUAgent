@@ -15,18 +15,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 /**
- * NPU ASR via sherpa-onnx QNN context binaries on Qualcomm HTP (Snapdragon 8 Elite / SM8850).
+ * NPU ASR via sherpa-onnx QNN context binaries on Qualcomm HTP.
  *
- * This is the practical Android equivalent of the Windows MeetingRecording qai_appbuilder
- * approach: qai_appbuilder ships Windows ARM64 .dll/.pyd and cannot run on Android, but
- * sherpa-onnx publishes prebuilt QNN context binary models (`model.bin`) for SM8850 plus a
- * QNN-enabled JNI library. CPU whisper.cpp remains the fallback.
- *
- * Two model families are supported (each 30s / fixed window):
- *  - "sensevoice": zh+en+ja+ko+yue, simplified-Chinese output (preferred)
- *  - "zipformer" : zh-only, smaller/faster fallback
- * Model files live in /sdcard/NPUAgent/models/qnn[_sensevoice]/ so they don't bloat the APK.
- * QNN runtime .so libs (libQnnHtp*.so / libQnnSystem.so) ship in jniLibs/arm64-v8a.
+ * A QNN `model.bin` is SoC- and QNN-SDK-specific, so the model directory is selected from the
+ * detected SoC by [QnnPlatform] (e.g. `qnn_sensevoice_SM8750/` for a Snapdragon 8 Elite). The
+ * legacy shared directory (`qnn_sensevoice/`) remains as a compatibility fallback. All HTP
+ * skel/stub variants ship in jniLibs and are resolved by the QNN runtime via ADSP_LIBRARY_PATH.
+ * CPU whisper.cpp remains the fallback for any failure.
  */
 internal object QnnAsr {
     private const val TAG = "NPUAgent-QnnAsr"
@@ -34,6 +29,8 @@ internal object QnnAsr {
     const val SENSEVOICE_DIR_NAME = "qnn_sensevoice"
     private const val MODEL_BIN = "model.bin"
     private const val TOKENS = "tokens.txt"
+
+    private data class ResolvedModel(val dir: File, val name: String, val chipSpecific: Boolean)
 
     private var recognizer: OfflineRecognizer? = null
     private var initError = ""
@@ -46,6 +43,7 @@ internal object QnnAsr {
     /** Overall transcription progress 0..100 for the in-flight job, -1 when idle. */
     fun progress(): Int = progressValue
 
+    /** True when the sherpa-onnx QNN classes were packaged (chip/model are checked separately). */
     fun isSupported(): Boolean = try {
         Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
         true
@@ -54,90 +52,160 @@ internal object QnnAsr {
         false
     }
 
-    /** Resolve model files for a variant into an app-private filesystem dir (QNN needs a real path). */
-    private fun modelDirFor(context: Context, variant: String): File? {
-        val sub = if (variant == "sensevoice") SENSEVOICE_DIR_NAME else MODEL_DIR_NAME
-        val local = File(context.filesDir, "qnn_model_$sub").apply { mkdirs() }
-        val localBin = File(local, MODEL_BIN)
-        val localTok = File(local, TOKENS)
-        // Prefer literal path (all-files access / adb push); else copy from SAF tree.
+    /** True when classes + this SoC's skel/stub + the matching model are all present. */
+    fun isReady(context: Context, variant: String = "sensevoice"): Boolean {
+        if (!isSupported()) return false
+        if (!QnnPlatform.isSupportedSoc()) {
+            Log.w(TAG, "SoC ${QnnPlatform.socModel()} has no matching QNN model; will use CPU")
+            return false
+        }
+        if (!QnnPlatform.skelReady(context)) {
+            Log.w(TAG, "HTP ${QnnPlatform.htpArch()} skel/stub missing; will use CPU")
+            return false
+        }
+        return hasModel(context, variant)
+    }
+
+    /** Lightweight model presence check (no file copying) for status reporting. */
+    private fun hasModel(context: Context, variant: String): Boolean {
         val direct = ExternalStorage.directChild(context, "models")
-        if (direct != null) {
-            val d = File(direct, sub)
-            if (File(d, MODEL_BIN).exists() && File(d, TOKENS).exists()) return d
-        }
-        val root = ExternalStorage.root(context) ?: return null
-        val dir = root.findFile("models")?.takeIf { it.isDirectory } ?: return null
-        val qdir = dir.findFile(sub)?.takeIf { it.isDirectory } ?: return null
-        for ((name, dst) in listOf(MODEL_BIN to localBin, TOKENS to localTok)) {
-            val doc = qdir.findFile(name) ?: return null
-            if (!dst.exists() || dst.length() != doc.length()) {
-                context.contentResolver.openInputStream(doc.uri)?.use { input ->
-                    FileOutputStream(dst).use { out -> input.copyTo(out) }
-                } ?: return null
+        for (sub in QnnPlatform.modelDirCandidates(variant)) {
+            if (direct != null) {
+                val d = File(direct, sub)
+                if (File(d, MODEL_BIN).exists() && File(d, TOKENS).exists()) return true
             }
+            // App-private copy from a previous SAF resolution.
+            val local = File(context.filesDir, "qnn_model_$sub")
+            if (File(local, MODEL_BIN).exists() && File(local, TOKENS).exists()) return true
+            val root = ExternalStorage.root(context) ?: continue
+            val dir = root.findFile("models")?.takeIf { it.isDirectory } ?: continue
+            val qdir = dir.findFile(sub)?.takeIf { it.isDirectory } ?: continue
+            if (qdir.findFile(MODEL_BIN)?.exists() == true && qdir.findFile(TOKENS)?.exists() == true) return true
         }
-        return local
+        return false
+    }
+
+    /** Resolve model files into a filesystem path QNN can mmap, trying the SoC dir first. */
+    private fun resolveModel(context: Context, variant: String): ResolvedModel? {
+        val direct = ExternalStorage.directChild(context, "models")
+        for (sub in QnnPlatform.modelDirCandidates(variant)) {
+            if (direct != null) {
+                val d = File(direct, sub)
+                if (File(d, MODEL_BIN).exists() && File(d, TOKENS).exists()) {
+                    return ResolvedModel(d, sub, sub != QnnPlatform.legacyName(variant))
+                }
+            }
+            val local = File(context.filesDir, "qnn_model_$sub").apply { mkdirs() }
+            val localBin = File(local, MODEL_BIN)
+            val localTok = File(local, TOKENS)
+            if (localBin.exists() && localTok.exists()) {
+                return ResolvedModel(local, sub, sub != QnnPlatform.legacyName(variant))
+            }
+            val root = ExternalStorage.root(context) ?: continue
+            val dir = root.findFile("models")?.takeIf { it.isDirectory } ?: continue
+            val qdir = dir.findFile(sub)?.takeIf { it.isDirectory } ?: continue
+            val binDoc = qdir.findFile(MODEL_BIN) ?: continue
+            val tokDoc = qdir.findFile(TOKENS) ?: continue
+            var copied = true
+            for ((doc, dst) in listOf(binDoc to localBin, tokDoc to localTok)) {
+                if (!dst.exists() || dst.length() != doc.length()) {
+                    context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                        FileOutputStream(dst).use { out -> input.copyTo(out) }
+                    } ?: run { copied = false; break }
+                }
+            }
+            if (copied) return ResolvedModel(local, sub, sub != QnnPlatform.legacyName(variant))
+        }
+        return null
     }
 
     @Synchronized
     fun init(context: Context, variant: String = "sensevoice"): String {
-        if (initialized && recognizer != null && initKey == variant) {
+        val soc = QnnPlatform.socModel()
+        val key = "$variant|$soc|${QnnPlatform.htpArch(soc)}"
+        if (initialized && recognizer != null && initKey == key) {
             return JSONObject().put("ok", true).put("backend", "qnn").put("model", variant)
-                .put("cached", true).toString()
+                .put("soc", soc).put("htp_arch", QnnPlatform.htpArch(soc)).put("cached", true).toString()
         }
         if (!isSupported()) {
             initError = "sherpa-onnx QNN 库未打包"
             return JSONObject().put("ok", false).put("error", initError).toString()
         }
-        val modelDir = modelDirFor(context, variant)
-            ?: return JSONObject().put("ok", false).put("model", variant)
+        if (!QnnPlatform.isSupportedSoc(soc)) {
+            initError = "芯片 $soc 暂无匹配的 QNN 模型"
+            return JSONObject().put("ok", false).put("soc", soc).put("error", initError)
+                .put("download", QnnPlatform.downloadUrl(variant, soc)).toString()
+        }
+        if (!QnnPlatform.skelReady(context, soc)) {
+            initError = "芯片 $soc 的 HTP ${QnnPlatform.htpArch(soc)} skel/stub 未打包"
+            return JSONObject().put("ok", false).put("soc", soc).put("error", initError).toString()
+        }
+        val resolved = resolveModel(context, variant)
+            ?: return JSONObject().put("ok", false).put("model", variant).put("soc", soc)
+                .put("htp_arch", QnnPlatform.htpArch(soc))
+                .put("expected_dir", QnnPlatform.modelDirName(variant, soc))
+                .put("download", QnnPlatform.downloadUrl(variant, soc))
                 .put("error", "QNN 模型未找到：请将 model.bin 与 tokens.txt 放到 /sdcard/NPUAgent/models/" +
-                    if (variant == "sensevoice") SENSEVOICE_DIR_NAME else MODEL_DIR_NAME).toString()
+                    QnnPlatform.modelDirName(variant, soc) + "（或兼容目录 " +
+                    QnnPlatform.legacyName(variant) + "）").toString()
 
         return try {
             val nativeDir = context.applicationInfo.nativeLibraryDir
             OfflineRecognizer.prependAdspLibraryPath(nativeDir)
-            Log.i(TAG, "ADSP_LIBRARY_PATH += $nativeDir")
+            Log.i(TAG, "ADSP_LIBRARY_PATH += $nativeDir (soc=$soc htp=${QnnPlatform.htpArch(soc)})")
 
             val qnn = QnnConfig(
                 backendLib = "libQnnHtp.so",
                 systemLib = "libQnnSystem.so",
-                contextBinary = File(modelDir, MODEL_BIN).absolutePath,
+                contextBinary = File(resolved.dir, MODEL_BIN).absolutePath,
                 htpPerfMode = true,
             )
             val modelConfig = if (variant == "sensevoice") {
                 OfflineModelConfig(
                     provider = "qnn",
                     senseVoice = OfflineSenseVoiceModelConfig(model = "", qnnConfig = qnn),
-                    tokens = File(modelDir, TOKENS).absolutePath,
+                    tokens = File(resolved.dir, TOKENS).absolutePath,
                     debug = true,
                 )
             } else {
                 OfflineModelConfig(
                     provider = "qnn",
                     zipformerCtc = OfflineZipformerCtcModelConfig(model = "", qnnConfig = qnn),
-                    tokens = File(modelDir, TOKENS).absolutePath,
+                    tokens = File(resolved.dir, TOKENS).absolutePath,
                     debug = true,
                 )
             }
             val config = OfflineRecognizerConfig(modelConfig = modelConfig)
             val t0 = System.currentTimeMillis()
             val newRec = OfflineRecognizer(null, config)
-            // Release the previous recognizer when switching variants.
             try { recognizer?.release() } catch (_: Throwable) { }
             recognizer = newRec
             initialized = true
-            initKey = variant
+            initKey = key
             initError = ""
-            Log.i(TAG, "QNN recognizer created in ${System.currentTimeMillis() - t0} ms (model=$variant)")
+            Log.i(TAG, "QNN recognizer created in ${System.currentTimeMillis() - t0} ms " +
+                "(model=$variant soc=$soc htp=${QnnPlatform.htpArch(soc)} dir=${resolved.name}" +
+                " chipSpecific=${resolved.chipSpecific})")
             JSONObject().put("ok", true).put("backend", "qnn").put("model", variant)
+                .put("soc", soc).put("htp_arch", QnnPlatform.htpArch(soc))
+                .put("model_dir", resolved.name).put("chip_specific", resolved.chipSpecific)
                 .put("init_ms", System.currentTimeMillis() - t0).toString()
         } catch (e: Throwable) {
-            initError = "QNN 初始化失败：${e.message}"
+            initError = "QNN 初始化失败（${QnnPlatform.htpArch(soc)} / ${resolved.name}）：${e.message}"
             Log.w(TAG, initError, e)
-            JSONObject().put("ok", false).put("model", variant).put("error", initError).toString()
+            JSONObject().put("ok", false).put("model", variant).put("soc", soc)
+                .put("model_dir", resolved.name).put("error", initError).toString()
         }
+    }
+
+    /** Full platform + model + init status for the UI / CPUASR status action. */
+    fun statusJson(context: Context, variant: String = "sensevoice"): JSONObject {
+        val st = QnnPlatform.statusJson(context)
+        return st.put("classes_ready", isSupported())
+            .put("model_ready", hasModel(context, variant))
+            .put("ready", isReady(context, variant))
+            .put("initialized", initialized && recognizer != null)
+            .put("last_error", initError)
     }
 
     /** Decode a 16k mono WAV file to text. Call init() first. */
@@ -161,7 +229,7 @@ internal object QnnAsr {
             val text = rec.getResult(stream).text
             stream.release()
             JSONObject().put("ok", true).put("text", text).put("backend", "qnn").put("model", initKey)
-                .put("elapsed_ms", System.currentTimeMillis() - t0).toString()
+                .put("soc", QnnPlatform.socModel()).put("elapsed_ms", System.currentTimeMillis() - t0).toString()
         } catch (e: Throwable) {
             Log.w(TAG, "QNN transcribe failed: ${e.message}", e)
             JSONObject().put("ok", false).put("error", "QNN 识别失败：${e.message}").toString()
@@ -180,7 +248,7 @@ internal object QnnAsr {
         if (rec == null) {
             return JSONObject().put("ok", false).put("error", initError.ifBlank { "QNN 未初始化" }).toString()
         }
-        val windowSec = if (initKey == "sensevoice") 30 else 5
+        val windowSec = if (initKey.startsWith("sensevoice")) 30 else 5
         val windowSamples = windowSec * 16000
         // 0.4s overlap avoids cutting words at boundaries; ignore a tiny tail.
         val overlap = (0.4 * 16000).toInt()
@@ -217,7 +285,8 @@ internal object QnnAsr {
             val text = sb.toString()
             Log.i(TAG, "QNN transcribeLong done: ${total} samples, $chunks chunks, ${System.currentTimeMillis() - t0} ms")
             JSONObject().put("ok", true).put("text", text).put("backend", "qnn").put("model", initKey)
-                .put("chunks", chunks).put("elapsed_ms", System.currentTimeMillis() - t0).toString()
+                .put("soc", QnnPlatform.socModel()).put("chunks", chunks)
+                .put("elapsed_ms", System.currentTimeMillis() - t0).toString()
         } catch (e: Throwable) {
             progressValue = -1
             Log.w(TAG, "QNN transcribeLong failed: ${e.message}", e)

@@ -360,18 +360,28 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun asrBackend(): String = org.json.JSONObject()
                     .put("ok", true)
-                    .put("backend", AsrEngine.backend())
+                    .put("backend", AsrEngine.backend(applicationContext))
                     .put("npu_supported", QnnAsr.isSupported())
                     .put("cpu_supported", WhisperAsr.isAvailable())
+                    .put("platform", QnnPlatform.statusJson(applicationContext))
+                    .put("model_ready", QnnAsr.statusJson(applicationContext).optBoolean("model_ready", false))
                     .toString()
 
                 /** Switch ASR backend: 0=CPU, 1=Vulkan, 2=NPU-first (default, CPU auto-fallback). */
                 @JavascriptInterface
                 fun setAsrBackend(mode: Int): String {
                     AsrEngine.setMode(mode)
-                    WhisperAsr.setBackendMode(mode)
-                    return org.json.JSONObject().put("ok", true).put("backend", AsrEngine.backend()).toString()
+                    // whisper only knows CPU(0)/Vulkan(1). Mode 2 means "QNN NPU first", and its
+                    // CPU fallback must stay on whisper's CPU path — never its broken hexagon mode.
+                    WhisperAsr.setBackendMode(if (mode == 1) 1 else 0)
+                    return org.json.JSONObject().put("ok", true)
+                        .put("backend", AsrEngine.backend(applicationContext)).toString()
                 }
+
+                /** Diagnostic: platform mapping for any SoC id (no inference). */
+                @JavascriptInterface
+                fun qnnPlatformProbe(soc: String): String =
+                    QnnPlatform.probe(soc).put("ok", true).toString()
 
                 /** Diagnostic: run QNN (NPU) ASR self-test on a WAV path; returns init+transcribe JSON. */
                 @JavascriptInterface
@@ -387,12 +397,9 @@ class MainActivity : Activity() {
                     return sb.toString()
                 }
 
-                /** QNN availability + init state without triggering inference. */
+                /** QNN availability + platform/model/init state without triggering inference. */
                 @JavascriptInterface
-                fun qnnAsrStatus(): String = org.json.JSONObject()
-                    .put("ok", true)
-                    .put("supported", QnnAsr.isSupported())
-                    .toString()
+                fun qnnAsrStatus(): String = QnnAsr.statusJson(applicationContext).put("ok", true).toString()
 
                 /** ASR transcription progress 0..100 (-1 = idle), polled by the UI. */
                 @JavascriptInterface

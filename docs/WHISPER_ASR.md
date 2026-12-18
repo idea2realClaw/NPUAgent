@@ -338,3 +338,45 @@ Android 上根本无法加载；其 Zipformer 上下文二进制也是给 Snapdr
 - 关键坑：`/sdcard/NPUAgent/...` 无 all-files 权限时 app 不能直接 `File.readBytes()`（EACCES）；
   QNN 模型通过 SAF DocumentFile 复制到 app-private `filesDir`，WAV 同样由 `AsrEngine` 复制到
   `filesDir/asr_tmp/qnn_input.wav` 再交给 native。
+
+---
+
+## 2026-12-18：老平台（SM8750 及更早）支持 —— APK 自动识别芯片选版本
+
+### 问题
+QNN `model.bin` 与 **SoC 强绑定**（官方文档原话："A model.bin built for SM8850 cannot be used
+on SA8259, and vice versa"），且与 QNN SDK 版本绑定（需配套 2.40.0.251030 运行时）。
+初版 APK 只内置 SM8850 的 V81 skel/stub + 单一 `qnn_sensevoice/` 模型目录，在
+SM8750/SM8650 等老旗舰上 `asrBackend()` 会误报 `qnn`，实际却回落到 CPU。
+
+### 方案（已实现）
+- **芯片检测**：`QnnPlatform.kt` 读 `ro.soc.model`（API≥31 用 `Build.SOC_MODEL`，否则反射
+  SystemProperties；回退 `ro.hardware.chipname`/`ro.board.platform`），正则取 `SM\d{4}`。
+- **SoC → HTP 架构映射**（经高通支持论坛 + sherpa-onnx 文档核实）：
+  SM8850→V81、SM8750→V79、SM8650→V75、SM8550→V73、SM8475/SM8450→V69、SM8350→V68。
+- **运行时**：`qnn-libs-2.40.0.251030` 里 V68/V69/V73/V75/V79/V81 的 Skel+Stub **全部**
+  打进 `jniLibs/arm64-v8a`（APK 增大约 50MB）。`libQnnHtp.so` 通过 ADSP_LIBRARY_PATH
+  （`OfflineRecognizer.prependAdspLibraryPath(nativeLibraryDir)`）自动加载匹配版本。
+- **模型按芯片分目录**：优先 `qnn_sensevoice_<SOC>/`（如 `qnn_sensevoice_SM8750/`），
+  找不到再回退旧目录 `qnn_sensevoice/`（保证已有 SM8850 装机用户不用迁移）。
+  `QnnAsr.resolveModel()` 依次尝试两个目录；`hasModel()` 只查存在性、不复制。
+- **状态准确**：`QnnAsr.isReady()` = 类齐全 + SoC 受支持 + skel/stub 齐全 + 模型存在。
+  `AsrEngine.backend(ctx)` 在 NPU 模式下只有 `isReady` 才报 `qnn`，否则诚实报 `cpu`。
+  `asrBackend()` / `qnnAsrStatus()` 返回 `platform`（soc/soc_name/htp_arch/soc_supported/
+  skel_ready/各芯片模型目录/下载包名）+ `model_ready`。新增 `qnnPlatformProbe(soc)` JS 桥，
+  可对任意芯片号验证映射（无需真机）。
+- **顺带修复**：`setAsrBackend(2)` 曾把 mode 2 透传给 whisper，触发其已废弃的 hexagon NPU
+  路径（即之前 ggml_abort 崩溃的根源）；现 CPU 兜底强制 whisper CPU(0)，只有 mode 1 才 Vulkan。
+
+### 用户使用方式
+在 `asrBackend().platform` 里看 `soc` 和 `download_sensevoice`，下载对应芯片的 context binary：
+```
+https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models-qnn-binary/<download_sensevoice>
+```
+解压后把 `model.bin` + `tokens.txt` 放到 `/sdcard/NPUAgent/models/qnn_sensevoice_<SOC>/`。
+放错芯片/未放模型都不会崩溃，自动回落 CPU whisper（约 10s），状态里 `model_ready=false`。
+
+### 真机验证（SM8850）
+- `qnnPlatformProbe()` 对 7 种 SoC 全部返回正确 HTP 版本与目录/下载名。
+- `asrBackend().platform.soc=SM8850 / htp_arch=V81 / soc_supported=true / skel_ready=true`，`model_ready=true`。
+- 真实录音 NPU 转写正确、app 存活、无 FATAL/ggml_abort。

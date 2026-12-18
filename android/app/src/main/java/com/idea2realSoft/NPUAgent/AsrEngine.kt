@@ -21,8 +21,12 @@ internal object AsrEngine {
     @Volatile
     private var mode = 2
 
-    fun backend(): String = when (mode) {
-        2 -> if (QnnAsr.isSupported()) "qnn" else "cpu"
+    /**
+     * Backend that will actually be used. In NPU mode we only report "qnn" when the SoC has a
+     * matching model + skel; otherwise be honest that the CPU fallback will run (no false "qnn").
+     */
+    fun backend(context: android.content.Context? = null): String = when (mode) {
+        2 -> if (context != null && QnnAsr.isReady(context)) "qnn" else if (context == null && QnnAsr.isSupported()) "qnn" else "cpu"
         1 -> "vulkan"
         else -> "cpu"
     }
@@ -41,7 +45,7 @@ internal object AsrEngine {
      */
     @Synchronized
     fun transcribeToTxt(context: Context, wavUri: String): String {
-        if (mode == 2 && QnnAsr.isSupported()) {
+        if (mode == 2 && QnnAsr.isReady(context)) {
             QnnAsr.resetProgress()
             val init = JSONObject(QnnAsr.init(context, "sensevoice"))
             if (init.optBoolean("ok", false)) {
