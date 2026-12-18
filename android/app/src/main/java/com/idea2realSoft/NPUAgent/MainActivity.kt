@@ -294,6 +294,40 @@ class MainActivity : Activity() {
                     }
                 }
 
+                /**
+                 * Open the plain-HTTP site neverssl.com in the system browser so a Wi-Fi
+                 * captive portal (guest/hotel/hotspot login) can intercept the request and
+                 * present its login page. HTTPS sites bypass the portal, HTTP is required.
+                 * Must be launched from the UI thread and in a NEW_TASK (called off the
+                 * WebView's JS thread).
+                 */
+                @JavascriptInterface
+                fun openWifiLogin(): String {
+                    mainHandler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("http://neverssl.com")).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            // Do NOT pre-check with resolveActivity(): since Android 11 (targetSdk 30+)
+                            // package visibility hides other apps unless <queries> declares them, so a
+                            // browser that IS installed reports null here. Just start the intent and let
+                            // the system pick the default browser (or show a chooser); a genuinely missing
+                            // browser throws ActivityNotFoundException, caught below.
+                            startActivity(intent)
+                        } catch (e: android.content.ActivityNotFoundException) {
+                            Toast.makeText(
+                                this@MainActivity, "没有可打开网页的浏览器", Toast.LENGTH_LONG
+                            ).show()
+                        } catch (e: Exception) {
+                            Toast.makeText(
+                                this@MainActivity, "打开 Wi-Fi 登录页失败：${e.message}", Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                    return org.json.JSONObject().put("ok", true).toString()
+                }
+
                 /** State of the GPS track recorder; called when the settings page loads. */
                 @JavascriptInterface
                 fun getGpsTracking(): String {
@@ -328,7 +362,7 @@ class MainActivity : Activity() {
                         if (!isFinishing && !isDestroyed) {
                             Toast.makeText(
                                 this@MainActivity,
-                                if (ok) "GPS 跟踪已${if (enabled) "打开，数据写入 Memory/GPSTrack_*.gpx" else "关闭"}"
+                                if (ok) "GPS 跟踪已${if (enabled) "打开，数据写入 GPSTrack/GPS_*.gpx" else "关闭"}"
                                 else "GPS 跟踪打开失败：${org.json.JSONObject(result).optString("error")}",
                                 Toast.LENGTH_LONG
                             ).show()

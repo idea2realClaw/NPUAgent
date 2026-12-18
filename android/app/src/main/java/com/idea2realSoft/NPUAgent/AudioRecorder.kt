@@ -10,6 +10,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.util.Log
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -63,6 +64,10 @@ internal object AudioRecorder {
     // Optional system-audio source (MediaProjection playback capture). Null = mic-only.
     @Volatile private var sysAudio: SystemAudioCapture? = null
     @Volatile private var sysAudioFrames = 0
+    // Acoustic echo cancellation state for the current take. Only engaged when system audio is
+    // mixed in (speaker playback leaks back into the mic). Reported to the UI for diagnosis.
+    @Volatile private var aecActive = false
+    @Volatile private var aecNote = ""
 
     /** Attach/detach the optional system-audio capture source (set from the MediaProjection grant). */
     fun setSystemAudioCapture(cap: SystemAudioCapture?) {
@@ -118,8 +123,17 @@ internal object AudioRecorder {
                 return errorJson("无法创建录音临时文件：${e.message}")
             }
 
+            // Start the optional system-audio source before choosing the mic source: when playback
+            // capture is active we use VOICE_COMMUNICATION (platform AEC) for the mic so the speaker
+            // leakage can be cancelled. Failure here never blocks the mic take.
+            val sys = sysAudio
+            val sysStarted = sys?.start() == true
+            sysAudioFrames = 0
+
+            val micSource = if (sysStarted) MediaRecorder.AudioSource.VOICE_COMMUNICATION
+                            else MediaRecorder.AudioSource.MIC
             val recorder = try {
-                AudioRecord(MediaRecorder.AudioSource.MIC, SAMPLE_RATE, CHANNEL, ENCODING, captureBufferSize)
+                AudioRecord(micSource, SAMPLE_RATE, CHANNEL, ENCODING, captureBufferSize)
             } catch (e: Exception) {
                 try { pcmOut.close() } catch (_: Exception) { }
                 return errorJson("无法启动录音：${e.message}")
@@ -138,11 +152,35 @@ internal object AudioRecorder {
                 return errorJson("无法启动录音前台服务（后台持续录音必需）：${e.message}")
             }
 
-            // Start the optional system-audio source if one was attached. Failure here never
-            // blocks the mic take — capture simply continues microphone-only.
-            val sys = sysAudio
-            val sysStarted = sys?.start() == true
-            sysAudioFrames = 0
+            // Acoustic echo cancellation. When system playback is being mixed in, the same audio
+            // leaves the speaker and leaks back into the mic, producing an echo on top of the clean
+            // playback-capture copy. VOICE_COMMUNICATION asks the platform to apply its AEC on the
+            // mic path, and we additionally attach AcousticEchoCanceler to the mic session when the
+            // device supports it. For a plain mic-only take we keep AudioSource.MIC untouched so
+            // there is no behaviour change (and no AGC/NS colouring) to normal recording.
+            aecActive = false
+            aecNote = ""
+            var aec: AcousticEchoCanceler? = null
+            if (sysStarted) {
+                try {
+                    if (AcousticEchoCanceler.isAvailable()) {
+                        aec = AcousticEchoCanceler.create(recorder.audioSessionId)
+                        if (aec != null) {
+                            aec!!.enabled = true
+                            aecActive = aec!!.enabled
+                            aecNote = if (aecActive) "AEC 已开启" else "设备 AEC 创建失败"
+                            Log.i(TAG, "AcousticEchoCanceler attached: enabled=$aecActive session=${recorder.audioSessionId}")
+                        } else {
+                            aecNote = "设备不支持 AEC"
+                        }
+                    } else {
+                        aecNote = "设备不支持 AEC"
+                    }
+                } catch (e: Exception) {
+                    aecNote = "AEC 初始化失败：${e.message}"
+                    Log.w(TAG, "AEC init failed: ${e.message}")
+                }
+            }
             recording.set(true)
             val encoder = AacEncoder(m4aFile, SAMPLE_RATE, AAC_BITRATE)
             val t = Thread({
@@ -199,6 +237,7 @@ internal object AudioRecorder {
                     lastError = "录音异常：${e.message}"
                 } finally {
                     try { if (recorder.state == AudioRecord.RECORDSTATE_RECORDING) recorder.stop() } catch (_: Exception) { }
+                    try { aec?.run { if (enabled) enabled = false; release() } } catch (_: Exception) { }
                     try { recorder.release() } catch (_: Exception) { }
                     if (sysStarted) sys?.stop()
                     try { pcmOut.close() } catch (_: Exception) { }
@@ -351,6 +390,8 @@ internal object AudioRecorder {
             .put("m4a_error", m4aError)
             .put("sys_audio", sysAudio != null)
             .put("sys_audio_frames", sysAudioFrames)
+            .put("aec_active", aecActive)
+            .put("aec_note", aecNote)
             .put("error", lastError)
             .toString()
     }

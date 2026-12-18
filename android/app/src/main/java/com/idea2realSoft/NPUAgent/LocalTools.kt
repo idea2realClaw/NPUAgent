@@ -105,6 +105,57 @@ internal class LocalTools(
             .take(limit)
     } catch (_: Exception) { emptyList() }
 
+    data class GpxFileInfo(val path: String, val points: Int, val sizeBytes: Long)
+
+    /**
+     * Newest GPX paths plus metadata (trkpt count, byte size) for the track picker. While
+     * enumerating, tracks with fewer than MIN_GPX_POINTS points are deleted (they are GPS
+     * noise from a fix that never really started). The currently recording file is spared.
+     */
+    fun listGpxFiles(limit: Int = 20): List<GpxFileInfo> = try {
+        val activeName = runCatching {
+            JSONObject(GpsTracker.statusJson()).optString("path").substringAfterLast('/')
+        }.getOrDefault("")
+        workspace.files("GPSTrack")
+            .toList()
+            .filter { (p, _) -> p.startsWith("GPSTrack/") && p.endsWith(".gpx") }
+            .sortedByDescending { it.first }
+            .mapNotNull { (p, doc) ->
+                val name = p.substringAfterLast('/')
+                val points = countTrkpt(doc)
+                if (points < MIN_GPX_POINTS && name != activeName) {
+                    runCatching { doc.delete() }
+                    null
+                } else {
+                    GpxFileInfo(p, points, doc.length())
+                }
+            }
+            .take(limit)
+    } catch (_: Exception) { emptyList() }
+
+    /** Count <trkpt> markers in a GPX document by streaming it line by line. */
+    private fun countTrkpt(doc: DocumentFile): Int = try {
+        var count = 0
+        openWorkspaceDocument(doc)?.use { input ->
+            input.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                lines.forEach { line ->
+                    var from = 0
+                    while (true) {
+                        val at = line.indexOf("<trkpt", from)
+                        if (at < 0) break
+                        count++
+                        from = at + 6
+                    }
+                }
+            }
+        }
+        count
+    } catch (_: Exception) { 0 }
+
+    companion object {
+        const val MIN_GPX_POINTS = 10
+    }
+
     private fun memoryRelative(path: String): String? {
         val clean = path.replace('\\', '/').trim().removePrefix("./")
         return when {

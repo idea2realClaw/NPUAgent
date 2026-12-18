@@ -310,13 +310,19 @@ internal class LocalWebServer(
      */
     /** GET /gpsroute-list — up to 20 newest GPX paths for the track picker. No token, loopback only. */
     private fun gpsRouteList(): Response {
-        val paths = tools.listGpxPaths(20)
+        // listGpxFiles also deletes tracks with <10 points and returns per-file metadata.
+        val infos = tools.listGpxFiles(20)
         val arr = org.json.JSONArray()
-        paths.forEach { arr.put(it) }
+        infos.forEach { f ->
+            arr.put(JSONObject()
+                .put("path", f.path)
+                .put("points", f.points)
+                .put("size", f.sizeBytes))
+        }
         return json(JSONObject()
             .put("ok", true)
             .put("files", arr)
-            .put("latest", tools.latestGpxPath()))
+            .put("latest", infos.firstOrNull()?.path ?: tools.latestGpxPath()))
     }
 
     private fun gpsRoute(session: IHTTPSession): Response {

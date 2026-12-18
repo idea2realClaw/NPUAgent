@@ -127,6 +127,9 @@
   .gps-route-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; }
   .gps-route-btn svg { width:20px; height:20px; display:block; }
   .gps-route-btn.busy svg { opacity:.5; }
+  /* Wi-Fi button: open neverssl.com in the system browser to trigger the captive-portal login. */
+  .wifi-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; }
+  .wifi-btn svg { width:20px; height:20px; display:block; }
   /* Recording button: mic icon; red pulsing dot while recording. */
   .rec-btn { flex-shrink:0; width:36px; min-width:36px; height:36px; min-height:36px; padding:0; display:inline-flex; align-items:center; justify-content:center; position:relative; }
   .rec-btn svg { width:20px; height:20px; display:block; }
@@ -191,11 +194,15 @@
   .grc-map-btn { flex-shrink:0; width:30px; height:30px; padding:0; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--accent); cursor:pointer; }
   .grc-map-btn svg { width:18px; height:18px; display:block; }
   .grc-map-btn:disabled { opacity:.5; cursor:default; }
+  .grc-close { flex-shrink:0; width:30px; height:30px; padding:0; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); color:var(--text-secondary); cursor:pointer; font-size:19px; line-height:1; }
+  .grc-close:hover { color:var(--accent); }
   /* Track picker list styles (used inside the standalone picker modal). */
   .grc-picker { margin:0 0 8px; padding:6px; border:1px solid var(--border); border-radius:10px; background:var(--bg-tertiary); max-height:690px; overflow:auto; }
   .grc-picker[hidden] { display:none; }
   .grc-picker .gpk-title { font-size:10.5px; color:var(--text-muted); padding:2px 6px 6px; }
-  .grc-picker .gpk-item { display:flex; align-items:center; gap:7px; width:100%; padding:7px 8px; margin-bottom:3px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-primary); font-size:11.5px; text-align:left; cursor:pointer; }
+  .grc-picker .gpk-item { display:flex; flex-wrap:wrap; align-items:center; gap:3px 7px; width:100%; padding:7px 8px; margin-bottom:3px; border:1px solid transparent; border-radius:7px; background:transparent; color:var(--text-primary); font-size:11.5px; text-align:left; cursor:pointer; }
+  .grc-picker .gpk-item .gpk-main { display:flex; align-items:center; gap:7px; flex:1 1 100%; min-width:0; }
+  .grc-picker .gpk-item .gpk-meta { flex:1 1 100%; padding-left:13px; font-size:10px; color:var(--text-muted); font-variant-numeric:tabular-nums; }
   .grc-picker .gpk-item:hover { background:var(--bg-input); }
   .grc-picker .gpk-item.sel { border-color:var(--accent); background:rgba(120,140,255,.14); }
   .grc-picker .gpk-item .gpk-dot { width:6px; height:6px; border-radius:50%; background:var(--text-muted); flex-shrink:0; }
@@ -299,6 +306,14 @@
     <header class="top-strip">
       <div class="top-title" id="topTitle">新对话</div>
       <button id="newChat" title="开始一个新对话(当前对话已自动保存)">＋ 新对话</button>
+      <button id="wifiBtn" class="wifi-btn" type="button" aria-label="打开 Wi-Fi 登录页" title="打开 neverssl.com 触发 Wi-Fi 登录页">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 8.82a15 15 0 0 1 20 0"></path>
+          <path d="M5 12.55a11 11 0 0 1 14.08 0"></path>
+          <path d="M8.53 16.11a6 6 0 0 1 6.95 0"></path>
+          <line x1="12" y1="20" x2="12.01" y2="20"></line>
+        </svg>
+      </button>
       <button id="recBtn" class="rec-btn" type="button" aria-label="录音转文字" title="按下开始录音，再按停止并在后台转写为文字">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="9" y="3" width="6" height="11" rx="3"></rect>
@@ -393,7 +408,7 @@ const savedTools = localStorage.getItem('gx_tools');
 if (savedTools !== null) $('tools').checked = savedTools === '1';
 $('tools').addEventListener('change', () => localStorage.setItem('gx_tools', $('tools').checked ? '1' : '0'));
 
-// GPS 跟踪：勾选后原生侧持续采样，按分钟写入 Memory/GPSTrack_YYYY_MM_DD_HOUR_MIN.gpx。
+// GPS 跟踪：勾选后原生侧持续采样，写入 GPSTrack/GPS_YYYY_MM_DD_N.gpx。
 const GPS_TRACK_KEY = 'gx_gps_track';
 function rememberGpsTrack(on) { try { localStorage.setItem(GPS_TRACK_KEY, on ? '1' : '0'); } catch {} }
 function setGpsCheckbox(on) { $('gpsTrack').checked = !!on; rememberGpsTrack(on); }
@@ -535,7 +550,7 @@ function recSyncSysAudio() {
   chk.disabled = !st.supported;
   if (grant) grant.hidden = st.supported && !!(st.enabled);
   if (hint) hint.textContent = !st.supported ? '需 Android 10+'
-    : (st.enabled ? '已授权：录播放声+麦克风' : '未授权：仅录麦克风');
+    : (st.enabled ? '播放声+麦克风 · 建议戴耳机避免回音' : '未授权：仅录麦克风');
   return Promise.resolve();
 }
 function recSyncPlay() {
@@ -764,7 +779,7 @@ window.addEventListener('sysaudio', function (e) {
   let d = {}; try { d = typeof e.detail === 'string' ? JSON.parse(e.detail) : (e.detail || {}); } catch (_) {}
   recSyncSysAudio();
   if (d.ok) {
-    recStatusText('系统音已授权：录音时将混录播放声 + 麦克风', false);
+    recStatusText('系统音已授权：混录播放声 + 麦克风，已尝试回声消除；外放仍可能有回音，建议戴耳机', false);
   } else if (d.cancelled) {
     recStatusText('未授权系统音，仍可正常用麦克风录音', true);
   } else {
@@ -948,9 +963,23 @@ window.onAsrResult = function (raw) {
 };
 recInit();
 
+// Wi-Fi 登录入口：用系统浏览器打开纯 HTTP 站点 neverssl.com。
+// 只有 HTTP 请求才会被 Captive Portal 拦截并跳转到登录页；HTTPS 站点通常直接放行，无法触发。
+// WebView 内 window.open 会被 shouldOverrideUrlLoading 的非本地域名拦截规则挡掉，所以优先走原生 Bridge。
+(function () {
+  const btn = $('wifiBtn');
+  if (!btn) return;
+  btn.addEventListener('click', () => {
+    if (nativeAndroid && window.LocalLLMNative && typeof window.LocalLLMNative.openWifiLogin === 'function') {
+      try { window.LocalLLMNative.openWifiLogin(); return; } catch (e) { console.error('openWifiLogin:', e); }
+    }
+    window.open('http://neverssl.com', '_blank'); // 非 Android 环境（浏览器预览）回退
+  });
+})();
+
 // 轨迹分析：headless 打 /gpsroute，不经过 LLM、不加载模型。渲染距离/圈数/闭合情况为可读卡片。
 // currentGpx = 当前选中的 GPX（'' 表示最新）；所有分析/画图端点都带它，保证一致。
-let currentGpx = '';          // workspace-relative path, e.g. GPSTrack/GPSTrack_2026_12_09_1.gpx
+let currentGpx = '';          // workspace-relative path, e.g. GPSTrack/GPS_2026_12_09_1.gpx
 const LOOP_COLORS = ['#4caf50','#6c63ff','#ff9800','#00bcd4','#e91e63','#8bc34a'];
 const fmtDist = m => (m >= 1000 ? (m/1000).toFixed(2)+' km' : Math.round(m)+' m');
 const fmtArea = a => (a >= 1e6 ? (a/1e6).toFixed(2)+' km²' : Math.round(a)+' m²');
@@ -973,22 +1002,20 @@ function renderGpsRoute(r) {
   const card = $('gpsRouteCard');
   card.hidden = false;
   if (!r || !r.ok) {
-    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span></div>' +
+    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span>' +
+      '<button class="grc-close" type="button" title="关闭" aria-label="关闭">×</button></div>' +
       '<div class="grc-err">' + esc(r && r.error ? r.error : '分析失败') +
       ' <button class="grc-retry" type="button">重试</button></div>';
     return;
   }
   currentGpx = r.path || '';
   const loops = r.loops || [];
-  const badge = r.closed
-    ? '<span class="grc-badge closed">✓ 闭合 ' + r.loop_count + ' 圈</span>'
-    : '<span class="grc-badge open">○ 未闭合</span>';
   const heading = Number(r.winding_turns) >= 0 ? '逆时针 ↺' : '顺时针 ↻';
   let loopsHtml = '';
   if (loops.length) {
     loopsHtml = '<div class="grc-loops">' + loops.map((lp, i) => {
       const c = LOOP_COLORS[i % LOOP_COLORS.length];
-      const name = '第 ' + (lp.seq != null ? lp.seq : (i+1)) + ' 段' + (lp.closed ? ' · 闭合' : ' · 未闭合');
+      const name = '第 ' + (lp.seq != null ? lp.seq : (i+1)) + ' 段';
       const len = '周长 ' + fmtDist(lp.perimeter_m) + ' · ' + fmtArea(lp.area_m2);
       return '<div class="grc-loop"><span class="dot ' + (lp.closed ? 'on' : 'off') + '" style="background:' + (lp.closed ? c : 'var(--text-muted)') + '"></span>' +
         '<span class="name">' + esc(name) + '</span><span class="len">' + esc(len) + '</span></div>';
@@ -999,8 +1026,9 @@ function renderGpsRoute(r) {
     '<polygon points="3,6 9,3.5 15,6.5 21,4 21,18 15,20.5 9,17.5 3,20 3,6"></polygon>' +
     '<line x1="9" y1="3.5" x2="9" y2="17.5"></line><line x1="15" y1="6.5" x2="15" y2="20.5"></line>' +
     '</svg></button>';
+  const closeBtn = '<button class="grc-close" type="button" title="关闭" aria-label="关闭">×</button>';
   card.innerHTML =
-    '<div class="grc-head"><span class="grc-title">📍 ' + esc(r.path || '最新轨迹') + '</span>' + mapBtn + badge + '</div>' +
+    '<div class="grc-head"><span class="grc-title">📍 ' + esc(r.path || '最新轨迹') + '</span>' + mapBtn + closeBtn + '</div>' +
     '<div class="grc-metrics">' +
       '<div class="grc-metric"><div class="k">总路程</div><div class="v">' + fmtDist(r.total_distance_m) + '</div></div>' +
       '<div class="grc-metric"><div class="k">闭合圈数</div><div class="v">' + r.loop_count + ' <small>圈</small></div></div>' +
@@ -1786,7 +1814,8 @@ async function loadGpsRoute(path) {
     catch (_) { throw new Error('HTTP ' + resp.status + '：返回不是 JSON'); }
     renderGpsRoute(data);
   } catch (e) {
-    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span></div>' +
+    card.innerHTML = '<div class="grc-head"><span class="grc-title">轨迹分析</span>' +
+      '<button class="grc-close" type="button" title="关闭" aria-label="关闭">×</button></div>' +
       '<div class="grc-err">调用失败：' + esc(e && e.message ? e.message : e) +
       ' <button class="grc-retry" type="button">重试</button></div>';
   } finally {
@@ -1823,12 +1852,21 @@ async function loadGpxList() {
     const data = await resp.json();
     const files = (data && data.files) || [];
     if (!files.length) { list.innerHTML = '<div class="gpk-empty">GPSTrack/ 下没有 .gpx 文件</div>'; return; }
-    list.innerHTML = files.map(p => {
+    // Server may return either {path,points,size} objects or plain path strings (older APK).
+    const fmtSize = (b) => !isFinite(b) ? '' : (b < 1024 ? b + ' B' : b < 1048576 ? (b/1024).toFixed(1) + ' KB' : (b/1048576).toFixed(1) + ' MB');
+    list.innerHTML = files.map(f => {
+      const p = typeof f === 'string' ? f : f.path;
+      const points = (f && typeof f === 'object' && typeof f.points === 'number') ? f.points : null;
+      const size = (f && typeof f === 'object' && typeof f.size === 'number') ? f.size : null;
       const name = p.split('/').pop();
       const sel = p === currentGpx || (!currentGpx && p === data.latest);
+      const meta = (points != null || size != null)
+        ? '<span class="gpk-meta">' + (points != null ? points + ' 点' : '') +
+          (points != null && size != null ? ' · ' : '') + (size != null ? esc(fmtSize(size)) : '') + '</span>'
+        : '';
       return '<button class="gpk-item' + (sel ? ' sel' : '') + '" type="button" data-path="' + esc(p) + '">' +
-        '<span class="gpk-dot"></span><span class="gpk-name">' + esc(name) + '</span>' +
-        (sel ? '<span class="gpk-cur">当前</span>' : '') + '</button>';
+        '<span class="gpk-main"><span class="gpk-dot"></span><span class="gpk-name">' + esc(name) + '</span>' +
+        (sel ? '<span class="gpk-cur">当前</span>' : '') + '</span>' + meta + '</button>';
     }).join('');
   } catch (e) {
     list.innerHTML = '<div class="gpk-empty">读取失败：' + esc(e && e.message ? e.message : e) + '</div>';
@@ -1853,6 +1891,7 @@ $('gpsPickerCard').addEventListener('click', (e) => {
 $('gpsPickerBackdrop').addEventListener('click', () => hideGpsPicker());
 // Analysis card: map icon + retry (delegated because card content is rebuilt).
 $('gpsRouteCard').addEventListener('click', (e) => {
+  if (e.target.closest('.grc-close')) { e.stopPropagation(); hideGpsCard(); return; }
   if (e.target.closest('.grc-map-btn')) { e.stopPropagation(); showTrackViewer(); return; }
   if (e.target.closest('.grc-retry')) { e.stopPropagation(); loadGpsRoute(); }
 });

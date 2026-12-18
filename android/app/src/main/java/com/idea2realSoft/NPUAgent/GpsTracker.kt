@@ -19,7 +19,7 @@ import java.util.Locale
 /**
  * Continuous GPS track recorder for the "打开GPS跟踪" setting.
  *
- * Samples are appended to /sdcard/NPUAgent/GPSTrack/GPSTrack_YYYY_MM_DD_N.gpx via the SAF tree
+ * Samples are appended to /sdcard/NPUAgent/GPSTrack/GPS_YYYY_MM_DD_N.gpx via the SAF tree
  * grant (app-private files/Memory/ is only a fallback). YYYY_MM_DD is the recording start date
  * and N is the sequence number of that recording on the same date (1, 2, 3, ...). One
  * enable/disable cycle writes to exactly one file: disabling and re-enabling starts a new file;
@@ -37,7 +37,7 @@ internal object GpsTracker {
     private val lock = Any()
     private val dateFormat = SimpleDateFormat("yyyy_MM_dd", Locale.ROOT)
     private val isoTimeFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSXXX", Locale.ROOT)
-    private val filePattern = Regex("^GPSTrack_\\d{4}_\\d{2}_\\d{2}_(\\d+)\\.gpx$")
+    private val filePattern = Regex("^GPS_\\d{4}_\\d{2}_\\d{2}_(\\d+)\\.gpx$")
 
     @Volatile private var enabled = false
     private var appContext: Context? = null
@@ -174,7 +174,7 @@ internal object GpsTracker {
      */
     private fun nextStampLocked(app: Context): String {
         val date = dateFormat.format(Date())
-        val prefix = "GPSTrack_${date}_"
+        val prefix = "GPS_${date}_"
         var maxSeq = 0
         val gpsDir = ExternalStorage.gpsDir(app)
         if (gpsDir != null) {
@@ -227,7 +227,7 @@ internal object GpsTracker {
     /** Must be called while holding [lock]. */
     private fun openForStampLocked(app: Context, stamp: String) {
         closeWriterLocked()
-        val name = "GPSTrack_$stamp.gpx"
+        val name = "GPS_$stamp.gpx"
         currentStamp = stamp
         val gpsDir = ExternalStorage.gpsDir(app)
         if (gpsDir != null) {
@@ -273,7 +273,7 @@ internal object GpsTracker {
     private fun writeHeaderLocked(stamp: String) {
         writer?.write("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
         writer?.write("<gpx version=\"1.1\" creator=\"NPUAgent\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n")
-        writer?.write("  <trk><name>GPSTrack_$stamp</name>\n    <trkseg>\n")
+        writer?.write("  <trk><name>GPS_$stamp</name>\n    <trkseg>\n")
         writer?.flush()
     }
 
