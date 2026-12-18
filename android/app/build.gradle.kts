@@ -5,7 +5,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.1.59"
+val appVersion = "0.1.60"
 
 val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
 val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
@@ -19,7 +19,7 @@ android {
         applicationId = "com.idea2realSoft.NPUAgent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 73
+        versionCode = 74
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
@@ -89,6 +89,9 @@ chaquopy {
 }
 
 dependencies {
+    // sherpa-onnx 2.0.1 QNN-enabled Kotlin classes. Native libs (libsherpa-onnx-jni.so,
+    // libonnxruntime.so + QNN HTP runtime) are in jniLibs/arm64-v8a.
+    implementation(files("libs/sherpa-onnx-qnn-classes.jar"))
     implementation("androidx.core:core:1.15.0")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("androidx.documentfile:documentfile:1.0.1")

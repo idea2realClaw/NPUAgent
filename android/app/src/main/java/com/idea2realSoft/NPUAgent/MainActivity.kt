@@ -87,6 +87,7 @@ class MainActivity : Activity() {
         const val REQ_LOCATION_MEDIA = 107
         const val REQ_STORAGE = 109
         const val REQ_RECORD_AUDIO = 110
+        const val REQ_MEDIA_PROJECTION = 111
         const val UI_PORT = 18690
         const val API_PORT = 18181
         const val GPS_TRACKING_PREF = "gps_tracking_enabled"
@@ -355,21 +356,66 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun recordingStatus(): String = AudioRecorder.statusJson()
 
-                /** Current ASR backend ("cpu" default / "vulkan" opt-in) and lib availability. */
+                /** Current ASR backend: "qnn" (NPU-first, default) / "cpu" / "vulkan". */
                 @JavascriptInterface
                 fun asrBackend(): String = org.json.JSONObject()
                     .put("ok", true)
-                    .put("backend", WhisperAsr.backend())
-                    .put("supported", WhisperAsr.isAvailable())
+                    .put("backend", AsrEngine.backend())
+                    .put("npu_supported", QnnAsr.isSupported())
+                    .put("cpu_supported", WhisperAsr.isAvailable())
+                    .toString()
+
+                /** Switch ASR backend: 0=CPU, 1=Vulkan, 2=NPU-first (default, CPU auto-fallback). */
+                @JavascriptInterface
+                fun setAsrBackend(mode: Int): String {
+                    AsrEngine.setMode(mode)
+                    WhisperAsr.setBackendMode(mode)
+                    return org.json.JSONObject().put("ok", true).put("backend", AsrEngine.backend()).toString()
+                }
+
+                /** Diagnostic: run QNN (NPU) ASR self-test on a WAV path; returns init+transcribe JSON. */
+                @JavascriptInterface
+                fun qnnAsrSelfTest(wavPath: String): String = qnnAsrSelfTest(wavPath, "sensevoice")
+
+                @JavascriptInterface
+                fun qnnAsrSelfTest(wavPath: String, variant: String): String {
+                    val sb = StringBuilder()
+                    sb.append("supported=").append(QnnAsr.isSupported()).append(';')
+                    sb.append("init=").append(QnnAsr.init(applicationContext, variant)).append(';')
+                    sb.append("wav=").append(wavPath).append(" exists=").append(java.io.File(wavPath).exists()).append(';')
+                    if (java.io.File(wavPath).exists()) sb.append("transcribe=").append(QnnAsr.transcribe(wavPath))
+                    return sb.toString()
+                }
+
+                /** QNN availability + init state without triggering inference. */
+                @JavascriptInterface
+                fun qnnAsrStatus(): String = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("supported", QnnAsr.isSupported())
+                    .toString()
+
+                /** ASR transcription progress 0..100 (-1 = idle), polled by the UI. */
+                @JavascriptInterface
+                fun asrProgress(): String = org.json.JSONObject()
+                    .put("ok", true)
+                    .put("progress", AsrEngine.progress())
                     .toString()
 
                 /** Up to 10 newest recording WAVs (+ matching ASR text) for the recordings dialog. */
                 @JavascriptInterface
-                fun recordingsList(): String = Recordings.listRecentJson(applicationContext, 10)
+                fun recordingsList(): String {
+                    val app = applicationContext
+                    // Discard any pre-existing <5s takes before the UI builds the list, so a
+                    // short recording that was "discarded" can never still show up in the dialog.
+                    val pruned = Recordings.pruneShortRecordings(app, 5_000L)
+                    if (pruned > 0) android.util.Log.i("NPUAgent-Rec", "pruned $pruned stale short files before listing")
+                    return Recordings.listRecentJson(app, 10)
+                }
 
                 /** Switch ASR backend at runtime. useGpu=true re-enables Vulkan (may be buggy on Adreno). */
                 @JavascriptInterface
                 fun setAsrBackend(useGpu: Boolean): String {
+                    AsrEngine.setMode(if (useGpu) 1 else 0)
                     WhisperAsr.setUseGpu(useGpu)
                     return asrBackend()
                 }
@@ -391,7 +437,7 @@ class MainActivity : Activity() {
                     val uri = rec.uriString
                     Thread({
                         try {
-                            val asrJson = org.json.JSONObject(WhisperAsr.transcribeToTxt(ctx, uri))
+                            val asrJson = org.json.JSONObject(AsrEngine.transcribeToTxt(ctx, uri))
                             asrJson.put("file", fileName)
                             asrJson.put("source", "retranscribe")
                             val payload = asrJson.toString()
@@ -412,6 +458,49 @@ class MainActivity : Activity() {
                         }
                     }, "asr-retranscribe").apply { isDaemon = true }.start()
                     return org.json.JSONObject().put("ok", true).put("file", fileName).toString()
+                }
+
+                /** Whether system-audio playback capture is available on this device/API. */
+                @JavascriptInterface
+                fun systemAudioStatus(): String {
+                    val supported = android.os.Build.VERSION.SDK_INT >= 29
+                    return org.json.JSONObject()
+                        .put("supported", supported)
+                        .put("enabled", AudioRecorder.hasSystemAudio())
+                        .put("minSdk", 29)
+                        .toString()
+                }
+
+                /**
+                 * Ask the user to grant MediaProjection so the recorder can also capture audio
+                 * that other apps play through the speaker (meetings, video, music, TTS...).
+                 * The grant is delivered to the system-audio capture via onActivityResult.
+                 */
+                @JavascriptInterface
+                fun requestSystemAudio(): String {
+                    if (android.os.Build.VERSION.SDK_INT < 29) {
+                        return org.json.JSONObject().put("ok", false)
+                            .put("error", "系统音捕获需要 Android 10 及以上").toString()
+                    }
+                    mainHandler.post {
+                        try {
+                            val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+                        } catch (e: Exception) {
+                            webView.evaluateJavascript(
+                                "window.dispatchEvent(new CustomEvent('sysaudio',{detail:{\"ok\":false,\"error\":${org.json.JSONObject.quote(e.message ?: "授权失败")}}}))",
+                                null
+                            )
+                        }
+                    }
+                    return org.json.JSONObject().put("ok", true).put("pending", true).toString()
+                }
+
+                /** Disable system-audio capture and go back to microphone-only recording. */
+                @JavascriptInterface
+                fun disableSystemAudio(): String {
+                    AudioRecorder.setSystemAudioCapture(null)
+                    return org.json.JSONObject().put("ok", true).put("enabled", false).toString()
                 }
 
                 /**
@@ -444,12 +533,14 @@ class MainActivity : Activity() {
                 fun stopRecordingAndTranscribe(): String {
                     val res = org.json.JSONObject(AudioRecorder.stop())
                     if (!res.optBoolean("ok", false)) return res.toString()
+                    // Sub-5s take: already discarded by the recorder; do not launch ASR.
+                    if (res.optBoolean("too_short", false)) return res.toString()
                     val wavUri = AudioRecorder.latestWav().optString("uri", "")
                     val wavName = res.optString("path", "").substringAfterLast('/')
                     val ctx = this@MainActivity.applicationContext
                     Thread({
                         try {
-                            val asrJson = org.json.JSONObject(WhisperAsr.transcribeToTxt(ctx, wavUri))
+                            val asrJson = org.json.JSONObject(AsrEngine.transcribeToTxt(ctx, wavUri))
                             if (asrJson.optString("file").isEmpty() && wavName.isNotEmpty()) {
                                 asrJson.put("file", wavName)
                             }
@@ -820,6 +911,29 @@ class MainActivity : Activity() {
                     updateModelInfo()
                 }
             }
+            return
+        }
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            // MediaProjection result carries no data Uri; handle it before the generic return.
+            var detail: String
+            if (resultCode == RESULT_OK && data != null) {
+                detail = try {
+                    val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+                    val projection = mpm.getMediaProjection(resultCode, data)
+                    if (projection == null) "{\"ok\":false,\"error\":\"无法获取媒体投影\"}"
+                    else {
+                        AudioRecorder.setSystemAudioCapture(SystemAudioCapture(projection))
+                        "{\"ok\":true,\"enabled\":true}"
+                    }
+                } catch (e: Exception) {
+                    "{\"ok\":false,\"error\":${org.json.JSONObject.quote(e.message ?: "授权失败")}}"
+                }
+            } else {
+                detail = "{\"ok\":false,\"cancelled\":true}"
+            }
+            webView.evaluateJavascript(
+                "window.dispatchEvent(new CustomEvent('sysaudio',{detail:$detail}))", null
+            )
             return
         }
         if (resultCode != RESULT_OK || uri == null) return

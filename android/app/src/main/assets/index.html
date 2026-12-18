@@ -161,6 +161,12 @@
   .rec-status.err { color:#ff8a80; }
   .rec-sum { flex-shrink:0; padding:7px 14px; border-radius:8px; border:1px solid rgba(120,180,255,.55); background:rgba(70,130,220,.22); color:var(--text-primary); cursor:pointer; font-size:12px; font-weight:600; }
   .rec-sum:disabled { opacity:.55; cursor:default; }
+  .rec-sysrow { flex-shrink:0; display:flex; align-items:center; gap:8px; margin-top:8px; padding:6px 8px; border:1px solid var(--border); border-radius:8px; background:var(--bg-tertiary); }
+  .rec-syslabel { display:inline-flex; align-items:center; gap:5px; font-size:11px; color:var(--text-primary); cursor:pointer; white-space:nowrap; }
+  .rec-syslabel input { accent-color:var(--accent); }
+  .rec-sysgrant { flex-shrink:0; padding:3px 10px; border-radius:7px; border:1px solid rgba(120,180,255,.55); background:rgba(70,130,220,.22); color:var(--text-primary); cursor:pointer; font-size:11px; }
+  .rec-sysgrant[hidden] { display:none; }
+  .rec-syshint { margin-left:auto; font-size:9.5px; color:var(--text-muted); text-align:right; }
   /* fixed + transform keeps the card truly centered in the viewport regardless of focus mode.
      A translucent backdrop gives a modal feel and provides a tap-outside-to-close target. */
   .gps-route-card { position:fixed; left:50%; top:50%; transform:translate(-50%,-50%); z-index:60; width:min(340px, calc(100vw - 40px)); max-height:76vh; overflow:auto; padding:14px; border:1px solid var(--border-light); border-radius:var(--radius); background:var(--bg-input); box-shadow:0 18px 48px rgba(0,0,0,.5); }
@@ -434,6 +440,37 @@ let recPlaying = '';
 let recPendingSummary = '';   // WAV currently being transcribed for the Summarize button
 let recSummarizing = false;
 let recLongPressTimer = 0, recLongPressFired = false;
+let recAsrProgressTimer = 0;  // interval id while an ASR job is running
+
+// Show "（可能需要几分钟，进度 NN%）" under the recording dialog while ASR runs. The native
+// side exposes the overall percentage via LocalLLMNative.asrProgress(); stop polling as soon
+// as onAsrResult arrives (or the flow fails), so a finished job never shows a stale number.
+function recStopAsrProgress() {
+  if (recAsrProgressTimer) { clearInterval(recAsrProgressTimer); recAsrProgressTimer = 0; }
+}
+function recStartAsrProgress(base) {
+  recStopAsrProgress();
+  if (!nativeAndroid || !window.LocalLLMNative.asrProgress) return;
+  // NPU (QNN) ASR is ~100x faster than CPU whisper; tailor the hint to the active backend.
+  let asrMode = 'cpu';
+  try {
+    const b = JSON.parse(window.LocalLLMNative.asrBackend());
+    asrMode = (b && b.backend) || 'cpu';
+  } catch (_) {}
+  const hint = asrMode === 'qnn' ? 'NPU 识别中' : 'CPU 识别，可能需要几分钟';
+  const paint = () => {
+    let p = -1;
+    try {
+      const st = JSON.parse(window.LocalLLMNative.asrProgress());
+      p = (st && typeof st.progress === 'number') ? st.progress : -1;
+    } catch (_) {}
+    if (p < 0) p = 0;
+    if (p > 100) p = 100;
+    recStatusText(base + '（' + hint + '，进度 ' + p + '%）…');
+  };
+  paint();
+  recAsrProgressTimer = setInterval(paint, 400);
+}
 
 function recSetState(recording) {
   if (!recBtn) return;
@@ -474,8 +511,32 @@ function recModalHtml() {
   return '<div class="rec-head"><span class="rec-title">最近录音（最多 10 条）</span>' +
     '<button class="rec-close" type="button" aria-label="关闭" title="关闭">×</button></div>' +
     '<div class="rec-list"><div class="rec-empty">正在读取…</div></div>' +
+    '<div class="rec-sysrow"><label class="rec-syslabel"><input type="checkbox" class="rec-syschk"> 混录系统音</label>' +
+    '<button class="rec-sysgrant" type="button" hidden>授权</button>' +
+    '<span class="rec-syshint">播放声+麦克风</span></div>' +
     '<div class="rec-foot"><div class="rec-status">选中一条录音，点“总结”发送给 LLM 总结文字</div>' +
     '<button class="rec-sum" type="button" disabled>🧠 总结</button></div>';
+}
+// Reflect the current system-audio capture state on the checkbox + grant button.
+function recSyncSysAudio() {
+  const card = $('recCard'); if (!card) return Promise.resolve();
+  const chk = card.querySelector('.rec-syschk');
+  const grant = card.querySelector('.rec-sysgrant');
+  const hint = card.querySelector('.rec-syshint');
+  if (!chk) return Promise.resolve();
+  if (!nativeAndroid || !window.LocalLLMNative.systemAudioStatus) {
+    chk.checked = false; chk.disabled = true;
+    if (hint) hint.textContent = '仅 Android App 支持';
+    return Promise.resolve();
+  }
+  let st = { supported:false, enabled:false };
+  try { st = JSON.parse(window.LocalLLMNative.systemAudioStatus()); } catch (_) {}
+  chk.checked = !!st.enabled;
+  chk.disabled = !st.supported;
+  if (grant) grant.hidden = st.supported && !!(st.enabled);
+  if (hint) hint.textContent = !st.supported ? '需 Android 10+'
+    : (st.enabled ? '已授权：录播放声+麦克风' : '未授权：仅录麦克风');
+  return Promise.resolve();
 }
 function recSyncPlay() {
   const card = $('recCard'); if (!card) return;
@@ -555,9 +616,11 @@ function openRecModal(selectName) {
   recPendingSummary = '';
   recStatusText('选中一条录音，点“总结”发送给 LLM 总结文字');
   recLoadList(selectName);
+  recSyncSysAudio();
 }
 function closeRecModal() {
   const card = $('recCard'), bd = $('recBackdrop');
+  recStopAsrProgress();
   if (card) card.hidden = true;
   if (bd) bd.hidden = true;
   try { if (recAudio) recAudio.pause(); } catch (_) {}
@@ -604,11 +667,12 @@ function recSummarize() {
   recSummarizing = true;
   recPendingSummary = item.name;
   recRenderList();
-  recStatusText('未识别，正在进行语音识别：' + item.name + '（可能需要几分钟）…');
+  recStartAsrProgress('未识别，正在进行语音识别：' + item.name);
   let raw = '';
   try { raw = window.LocalLLMNative.transcribeRecFile(item.name); } catch (_) {}
   let res; try { res = JSON.parse(raw || '{}'); } catch (_) { res = { ok:false }; }
   if (!res || !res.ok) {
+    recStopAsrProgress();
     recSummarizing = false; recPendingSummary = '';
     recStatusText('识别启动失败：' + (res && res.error ? res.error : '未知错误'), true);
     recRenderList();
@@ -629,6 +693,13 @@ if ($('recCard')) {
       recSummarize();
       return;
     }
+    if (e.target.closest('.rec-sysgrant')) {
+      e.stopPropagation();
+      if (!nativeAndroid || !window.LocalLLMNative.requestSystemAudio) return;
+      recStatusText('正在请求系统音授权：请在弹窗中允许捕获音频…');
+      try { window.LocalLLMNative.requestSystemAudio(); } catch (_) {}
+      return;
+    }
     const row = e.target.closest('.rec-row');
     if (row) {
       const name = row.getAttribute('data-name') || '';
@@ -641,6 +712,31 @@ if ($('recCard')) {
   });
 }
 if ($('recBackdrop')) $('recBackdrop').addEventListener('click', closeRecModal);
+// System-audio checkbox: unchecking disables capture; checking requests the grant if needed.
+if ($('recCard')) {
+  $('recCard').addEventListener('change', (e) => {
+    if (!e.target.classList || !e.target.classList.contains('rec-syschk')) return;
+    if (!nativeAndroid || !window.LocalLLMNative.disableSystemAudio) return;
+    if (!e.target.checked) {
+      try { window.LocalLLMNative.disableSystemAudio(); } catch (_) {}
+      recStatusText('已关闭系统音混录，仅录麦克风');
+    } else {
+      recSyncSysAudio();
+    }
+  });
+}
+// Kotlin dispatches this after the MediaProjection permission dialog resolves.
+window.addEventListener('sysaudio', function (e) {
+  let d = {}; try { d = typeof e.detail === 'string' ? JSON.parse(e.detail) : (e.detail || {}); } catch (_) {}
+  recSyncSysAudio();
+  if (d.ok) {
+    recStatusText('系统音已授权：录音时将混录播放声 + 麦克风', false);
+  } else if (d.cancelled) {
+    recStatusText('未授权系统音，仍可正常用麦克风录音', true);
+  } else {
+    recStatusText('系统音授权失败：' + (d.error || '未知错误'), true);
+  }
+});
 // Let the WebView paint the disabled/key state before a (possibly blocking) native bridge call.
 function recNextPaint() {
   return new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -700,17 +796,26 @@ if (recBtn) {
           alert('录音停止失败：' + (res.error || '未知错误'));
           return;
         }
-        // Show the saved-file list immediately. ASR may take minutes (or fail if the model is
-        // not authorized yet), but the recording itself is already on disk at this point.
-        const savedName = String(res.path || res.m4a_path || '').split('/').filter(Boolean).pop() || '';
-        openRecModal(savedName);
-        recStatusText('录音已保存，正在后台识别：' + (savedName || '最新录音') + '…');
         // Confirm the native recorder is idle before enabling the next take.
         for (let i = 0; i < 40; i++) {
           const after = await recStatus();
           if (!after.recording) break;
           await new Promise(r => setTimeout(r, 50));
         }
+        // Short take (<5s): the native side discarded WAV/M4A and did not start ASR. Just
+        // refresh the list with a specific hint — no "正在识别" status, no busy dot.
+        if (res.too_short) {
+          recSetAsrPending(false);
+          openRecModal();
+          recStatusText(res.error || '录音时间不足 5 秒，已丢弃（未保存、未识别）', true);
+          console.log('recording discarded (too short):', res.frames || 0, 'frames');
+          return;
+        }
+        // Show the saved-file list immediately. ASR may take minutes (or fail if the model is
+        // not authorized yet), but the recording itself is already on disk at this point.
+        const savedName = String(res.path || res.m4a_path || '').split('/').filter(Boolean).pop() || '';
+        openRecModal(savedName);
+        recStartAsrProgress('录音已保存，正在后台识别：' + (savedName || '最新录音'));
         recSetAsrPending(true);
         console.log('recording saved, ASR in background:', res.path, res.m4a_path || '');
       } else if (wasRecording) {
@@ -769,6 +874,7 @@ window.addEventListener('asrperm', function (e) {
 });
 // Called from Kotlin (background ASR thread) once transcription finishes.
 window.onAsrResult = function (raw) {
+  recStopAsrProgress();
   let res; try { res = typeof raw === 'string' ? JSON.parse(raw) : raw; } catch (_) { return; }
   if (!res || typeof res !== 'object') return;
   const file = res.file || '';
@@ -2222,7 +2328,7 @@ const TOOL_DEFS = [
   {type:'function', function:{name:'glob', description:'Find files matching a glob pattern. Skips venv/cache/node_modules/.git directories.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, cwd:{type:'string'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'grep', description:'Search for a regex pattern across files. Returns matching lines with file path and line number.', parameters:{type:'object', required:['pattern'], properties:{pattern:{type:'string'}, path:{type:'string'}, include:{type:'string'}, ignoreCase:{type:'boolean'}, contextLines:{type:'number'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'get_current_time', description:'获取当前本机时间。', parameters:{type:'object', properties:{}, additionalProperties:false}, strict:false}},
-  {type:'function', function:{name:'CPUASR', description:'端侧 CPU Whisper 语音识别工具：把 /sdcard/NPUAgent/recording/ 下的录音 WAV 转成文字，并保存同名 .txt。默认 CPU 后端（Vulkan 在 Adreno 上会把 medium 模型识别成循环乱码）。action=status 查可用性/后端/是否正在录音；action=list 列出最近录音；action=transcribe（默认）传 file 文件名转写指定录音，不传 file 则转写最近一次录音。用户要求转写录音、识别语音、ASR、把录音变成文字时必须调用本工具，不要只说无法处理音频。', parameters:{type:'object', properties:{action:{type:'string', enum:['status','list','transcribe'], description:'操作类型，默认 transcribe。'}, file:{type:'string', description:'recording 目录下的 WAV 文件名，如 Rec_2026_12_17_1.wav；省略则用最近一次录音。'}}, additionalProperties:false}, strict:false}},
+  {type:'function', function:{name:'CPUASR', description:'端侧语音识别工具（默认优先骁龙 NPU QNN，失败自动回落 CPU Whisper）：把 /sdcard/NPUAgent/recording/ 下的录音 WAV 转成文字，并保存同名 .txt。NPU 支持中英日韩粤并输出简体中文，速度约为 CPU 的百倍；仅在非骁龙 8 Elite 机型或未安装 NPU 模型时回落到 CPU。action=status 查可用性/后端/是否正在录音；action=list 列出最近录音；action=transcribe（默认）传 file 文件名转写指定录音，不传 file 则转写最近一次录音。用户要求转写录音、识别语音、ASR、把录音变成文字时必须调用本工具，不要只说无法处理音频。', parameters:{type:'object', properties:{action:{type:'string', enum:['status','list','transcribe'], description:'操作类型，默认 transcribe。'}, file:{type:'string', description:'recording 目录下的 WAV 文件名，如 Rec_2026_12_17_1.wav；省略则用最近一次录音。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'calculator', description:'计算一个基础数学表达式。只支持数字、空格、括号和 + - * / % . 运算符。', parameters:{type:'object', required:['expression'], properties:{expression:{type:'string', description:'要计算的表达式，例如 (2+3)*4'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'history_search', description:'检索用户导入的《二十四史》SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。仅用于古代中国历史问题或明确要求《二十四史》原文；近现代人物优先 biography_search。设备在线时结果末尾会自动附带 web_search 联网搜索补充与纠正段落（离线不附带）。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'检索词；可用空格分隔多个词，如 "赤壁 周瑜 黄盖 火攻"。'}, k:{type:'number', description:'返回段数 1-10,默认 5。'}, book:{type:'string', description:'可选,限定某一部史书,如 "三国志"、"宋史"。'}}, additionalProperties:false}, strict:false}},
   {type:'function', function:{name:'biography_search', description:'检索用户导入的本地人物传记 SQLite 索引。Android 优先使用 FTS5；设备 SQLite 不支持 FTS5 时自动改用 chunks 表 LIKE 关键词检索。没有桌面版 NPU 向量语义重排。用于近现代人物问题。设备在线时结果末尾会自动附带 web_search 联网搜索补充与纠正段落（离线不附带）。', parameters:{type:'object', required:['query'], properties:{query:{type:'string', description:'人物姓名及相关关键词。'}, k:{type:'number', description:'返回段数 1-10，默认 5。'}, book:{type:'string', description:'可选，限定传记书名。'}}, additionalProperties:false}, strict:false}},

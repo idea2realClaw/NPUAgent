@@ -18,13 +18,14 @@ internal object WhisperAsr {
     private const val MODEL_NAME = "ggml-medium-q5_0.bin"
     private var loaded = false
 
-    // CPU is the default backend. The bundled ggml Vulkan backend produces garbage/looping
-    // multi-language text on Adreno GPUs with subgroupSize=128 (warptile WM>BM bug,
-    // llama.cpp#25734) for medium/large matmul tiles — exactly our ggml-medium-q5_0 model.
-    // The CPU backend is correct on the same model. GPU remains an explicit opt-in so users
-    // can re-enable it once the upstream ggml fix is picked up. See docs/WHISPER_ASR.md.
+    // Backend mode: 0 = CPU, 1 = Vulkan GPU (buggy on Adreno medium-q5_0), 2 = NPU/HTP (experimental).
+    // Default is CPU. NPU/HTP was validated on-device (SM8850): ggml-hexagon loads HTP0, whisper's
+    // scheduler picks it up, but ggml_backend_sched_alloc_graph() aborts — whisper medium's KV cache
+    // (self 50 MB + cross 151 MB) far exceeds HTP's 8 MB VTCM, so the graph cannot be split onto the
+    // DSP (SIGABRT). Mode 2 is kept only for experimentation; do NOT use it as default.
+    // See docs/WHISPER_ASR.md.
     @Volatile
-    private var useGpu = false
+    private var backendMode = 0
 
     init {
         try {
@@ -39,15 +40,37 @@ internal object WhisperAsr {
         wavPath: String, modelPath: String, nThreads: Int, useGpu: Boolean
     ): String
 
+    /** Select inference backend at runtime: 0=CPU, 1=Vulkan, 2=NPU-first (default). */
+    private external fun setBackendModeNative(mode: Int)
+
+    /** Give native the APK native-lib dir so FastRPC can locate the HTP DSP skels. */
+    private external fun setNativeLibDir(dir: String)
+
+    /** Overall transcription progress 0..100, or -1 when idle. Backed by an atomic in the .so. */
+    private external fun asrProgress(): Int
+
+    fun progress(): Int = if (loaded) try { asrProgress() } catch (_: Throwable) { -1 } else -1
+
     fun isAvailable(): Boolean = loaded
 
-    /** Current inference backend: "cpu" (default, correct) or "vulkan" (opt-in, may be buggy on Adreno). */
-    fun backend(): String = if (useGpu) "vulkan" else "cpu"
+    /** Current inference backend label: "cpu" (default) / "npu" (experimental) / "vulkan". */
+    fun backend(): String = when (backendMode) {
+        1 -> "vulkan"
+        2 -> "npu"
+        else -> "cpu"
+    }
 
-    /** Opt into the Vulkan GPU backend. False = CPU (recommended). */
+    /** Select the ASR backend at runtime. 0=CPU, 1=Vulkan, 2=NPU-first (default). */
+    fun setBackendMode(mode: Int) {
+        val m = mode.coerceIn(0, 2)
+        backendMode = m
+        if (loaded) try { setBackendModeNative(m) } catch (_: Throwable) { }
+        Log.i(TAG, "ASR backend set to ${backend()} (mode=$m)")
+    }
+
+    /** Kept for the existing JS bridge (asrBackend/setUseGpu): true enables Vulkan. */
     fun setUseGpu(enabled: Boolean) {
-        useGpu = enabled
-        Log.i(TAG, "ASR backend set to ${backend()}")
+        setBackendMode(if (enabled) 1 else 0)
     }
 
     /**
@@ -60,6 +83,8 @@ internal object WhisperAsr {
         if (!loaded) return result(false, error = "whisper ASR 库未加载")
         if (wavUri.isBlank()) return result(false, error = "没有可识别的录音文件，请先录一段")
         val app = context.applicationContext
+        // Provide the native-lib dir for HTP skel loading (FastRPC). Safe to set every call.
+        if (backendMode == 2) try { setNativeLibDir(app.applicationInfo.nativeLibraryDir) } catch (_: Throwable) { }
         // Resolve through the unified store so both SAF (content://) and the app-private
         // fallback (file://) recordings work. A blank/missing handle is the only "no file" case.
         val rec = Recordings.RecFile.resolve(app, wavUri)
@@ -113,7 +138,7 @@ internal object WhisperAsr {
         val modelPath = modelTmp.absolutePath
 
         val raw = try {
-            transcribe(wavTmp.absolutePath, modelPath, 6, useGpu)
+            transcribe(wavTmp.absolutePath, modelPath, 6, backendMode == 1)
         } catch (e: Throwable) {
             Log.w(TAG, "JNI transcribe failed: ${e.message}")
             return result(false, error = "识别失败：${e.message}")

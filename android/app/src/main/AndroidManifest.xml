@@ -36,6 +36,15 @@
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- Diagnostic: adb-triggerable QNN ASR self-test. Exported to shell only (signature-free
+             but harmless; used during on-device validation). -->
+        <receiver
+            android:name=".QnnSelfTestReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.idea2realSoft.NPUAgent.QNN_SELFTEST" />
+            </intent-filter>
+        </receiver>
         <!-- FastRPC library needed by the Hexagon HTP backend on Android 12+. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <!-- Vulkan loader (Adreno GPU) used by whisper.cpp ASR. -->

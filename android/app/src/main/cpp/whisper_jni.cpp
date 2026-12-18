@@ -11,12 +11,97 @@
 #include <string>
 #include <vector>
 #include <chrono>
+#include <atomic>
+#include <cstdlib>
+#include <dlfcn.h>
 #include "whisper.h"
+#include "ggml.h"
+#include "ggml-backend.h"
 #include "t2s.h"
 
 #define LOG_TAG "NPUAgent-Whisper"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+// Forward ggml's own logs (backend load failures, HTP device errors, ...) to logcat.
+static void ggml_log_cb(enum ggml_log_level level, const char *text, void *) {
+    if (!text) return;
+    int pri = (level == GGML_LOG_LEVEL_ERROR) ? ANDROID_LOG_ERROR
+            : (level == GGML_LOG_LEVEL_WARN) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO;
+    __android_log_print(pri, "NPUAgent-ggml", "%s", text);
+}
+
+// Overall ASR progress in 0..100 (-1 = idle / nothing running). The Kotlin/JS bridge polls this
+// from the UI while a transcription is in flight. whisper_full reports progress per chunk
+// (0..100 within one call); for long audio we fold that into one overall percentage across all
+// VAD chunks: overall = (chunkIndex * 100 + chunkProgress) / totalChunks.
+static std::atomic<int> g_asr_progress(-1);
+
+// Inference backend mode: 0 = CPU (default), 1 = Vulkan (GPU), 2 = NPU/HTP (experimental only).
+// NPU/HTP loads ggml-hexagon, which registers HTP0 as ACCEL; whisper-medium's KV cache exceeds
+// HTP VTCM (8 MB) and ggml_backend_sched_alloc_graph() aborts. Keep default CPU. See docs/WHISPER_ASR.md.
+static std::atomic<int> g_backend_mode(0);
+static std::string g_native_lib_dir;
+
+static std::string from_jstring(JNIEnv *env, jstring s); // forward decl (defined below)
+
+/** Pass the APK native library dir so FastRPC can find the HTP skels (libggml-htp-v*.so). */
+extern "C" JNIEXPORT void JNICALL
+Java_com_idea2realSoft_NPUAgent_WhisperAsr_setNativeLibDir(JNIEnv *env, jobject, jstring dir) {
+    if (!dir) return;
+    g_native_lib_dir = from_jstring(env, dir);
+    // Set backend/ADSP search paths as soon as the dir is known, before any ggml registry use.
+    const std::string adsp = g_native_lib_dir +
+        ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/vendor/dsp";
+    setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
+    setenv("GGML_BACKEND_PATH", g_native_lib_dir.c_str(), 1);
+    LOGI("native lib dir for HTP: %s", g_native_lib_dir.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_idea2realSoft_NPUAgent_WhisperAsr_setBackendModeNative(JNIEnv *, jobject, jint mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    g_backend_mode.store(mode);
+    LOGI("backend mode set to %d (0=cpu,1=vulkan,2=npu)", mode);
+}
+
+/** Prepare the process environment so ggml-hexagon can open the HTP device on this device. */
+static void configure_npu_env() {
+    // DSP skels (libggml-htp-v*.so) ship in the APK native lib dir; FastRPC finds them via
+    // ADSP_LIBRARY_PATH. Kotlin passes that dir through setNativeLibDir() at startup.
+    if (!g_native_lib_dir.empty()) {
+        const std::string adsp = g_native_lib_dir +
+            ";/vendor/lib/rfsa/adsp;/vendor/dsp/cdsp;/vendor/dsp";
+        setenv("ADSP_LIBRARY_PATH", adsp.c_str(), 1);
+        // ggml-backend-dl searches only exec dir / cwd by default, neither is the APK native
+        // lib dir on Android. Point it there so libggml-hexagon.so is discovered and dlopen'd.
+        setenv("GGML_BACKEND_PATH", g_native_lib_dir.c_str(), 1);
+    }
+    setenv("GGML_HEXAGON_DEVICES", "HTP0", 1);
+    setenv("GGML_HEXAGON_POWER_MODE", "burst", 1);
+}
+
+struct AsrProgressCtx {
+    size_t index;
+    size_t total;
+};
+
+static void asr_progress_cb(whisper_context *, whisper_state *, int progress, void *user_data) {
+    const AsrProgressCtx *c = static_cast<const AsrProgressCtx *>(user_data);
+    if (!c || c->total == 0) return;
+    if (progress < 0) progress = 0;
+    if (progress > 100) progress = 100;
+    int overall = (int)(((c->index * 100) + progress) / c->total);
+    if (overall < 0) overall = 0;
+    if (overall > 100) overall = 100;
+    int prev = g_asr_progress.load();
+    if (overall > prev) g_asr_progress.store(overall);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_idea2realSoft_NPUAgent_WhisperAsr_asrProgress(JNIEnv *, jobject) {
+    return (jint)g_asr_progress.load();
+}
 
 static std::string from_jstring(JNIEnv *env, jstring s) {
     if (!s) return {};
@@ -274,11 +359,19 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
         JNIEnv *env, jobject, jstring wav_path, jstring model_path, jint n_threads,
         jboolean use_gpu) {
+    ggml_log_set(ggml_log_cb, nullptr);
+    whisper_log_set(ggml_log_cb, nullptr);  // surface "using HTP0 backend" scheduler logs
     auto t0 = std::chrono::steady_clock::now();
+    g_asr_progress.store(0);
     const std::string wav = from_jstring(env, wav_path);
     const std::string model = from_jstring(env, model_path);
-    const bool gpu = use_gpu == JNI_TRUE;
-    const char *backend = gpu ? "vulkan" : "cpu";
+    const int mode = g_backend_mode.load();
+    // mode 0 = CPU, 1 = Vulkan GPU, 2 = NPU/HTP first (ACCEL auto-falls back to CPU per-op).
+    // HTP is registered as an ACCEL device, which whisper enables regardless of use_gpu; keep
+    // use_gpu=false in NPU mode so the buggy Adreno Vulkan path is never mixed in.
+    const bool gpu = (mode == 1);
+    const char *backend = mode == 2 ? "npu" : (mode == 1 ? "vulkan" : "cpu");
+    if (mode == 2) configure_npu_env();
     auto fail = [&](const std::string &msg) -> jstring {
         std::string j = "{\"ok\":false,\"backend\":\"" + std::string(backend) +
                         "\",\"text\":\"\",\"error\":\"" + json_escape(msg) + "\"}";
@@ -301,6 +394,24 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
     cparams.use_gpu = gpu;
     cparams.gpu_device = 0;
     LOGI("loading model: %s (use_gpu=%d backend=%s)", model.c_str(), gpu ? 1 : 0, backend);
+    // Only the experimental NPU mode loads ggml-hexagon. IMPORTANT: loading it registers HTP0 as
+    // an ACCEL device, which whisper's scheduler always includes; with whisper-medium's large KV
+    // cache that makes ggml_backend_sched_alloc_graph() abort (HTP VTCM is only 8 MB). So in CPU /
+    // Vulkan modes we must NOT load it. Types: 0=CPU 1=GPU 2=IGPU 3=ACCEL 4=META.
+    if (mode == 2 && !g_native_lib_dir.empty()) {
+        std::string hexso = g_native_lib_dir + "/libggml-hexagon.so";
+        ggml_backend_reg_t reg = ggml_backend_load(hexso.c_str());
+        LOGI("hexagon backend_load probe: reg=%p name=%s", reg,
+             reg ? ggml_backend_reg_name(reg) : "(null)");
+    }
+    {
+        size_t ndev = ggml_backend_dev_count();
+        LOGI("ggml devices: %zu", ndev);
+        for (size_t i = 0; i < ndev; ++i) {
+            ggml_backend_dev_t d = ggml_backend_dev_get(i);
+            LOGI("  device[%zu]: %s type=%d", i, ggml_backend_dev_name(d), (int)ggml_backend_dev_type(d));
+        }
+    }
     whisper_context *ctx = whisper_init_from_file_with_params(model.c_str(), cparams);
     if (!ctx) return fail("whisper 模型加载失败");
 
@@ -313,6 +424,7 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
              chunks.size(), (double)speech_samples / rate, (double)pcmf32.size() / rate);
     }
     if (chunks.empty()) {
+        g_asr_progress.store(100);
         whisper_free(ctx);
         auto t1 = std::chrono::steady_clock::now();
         long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
@@ -335,6 +447,9 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
     p.translate = false;
     p.no_context = true;
     p.single_segment = false;
+    AsrProgressCtx progress_ctx{0, chunks.size()};
+    p.progress_callback = asr_progress_cb;
+    p.progress_callback_user_data = &progress_ctx;
 
     int total_seg = 0;
     int degenerate = 0;
@@ -342,6 +457,7 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
     std::string text;
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
         const AudioChunk &c = chunks[ci];
+        progress_ctx.index = ci;
         int rc = whisper_full(ctx, p, pcmf32.data() + c.start, c.end - c.start);
         if (rc != 0) {
             LOGE("chunk %zu whisper_full failed rc=%d, skipped", ci, rc);
@@ -373,6 +489,7 @@ Java_com_idea2realSoft_NPUAgent_WhisperAsr_transcribe(
         text += trimmed;
     }
     whisper_free(ctx);
+    g_asr_progress.store(100);
 
     auto t1 = std::chrono::steady_clock::now();
     long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();

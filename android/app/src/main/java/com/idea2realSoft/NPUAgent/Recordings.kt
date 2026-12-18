@@ -153,6 +153,56 @@ internal object Recordings {
         } catch (_: Exception) { null }
     }
 
+    /**
+     * Delete every copy of [name] across the SAF / public / private stores. Unlike [allFiles],
+     * this does not de-duplicate by name, so a short/discarded take leaves no stale copy behind.
+     * @return number of files actually deleted.
+     */
+    fun deleteEverywhere(context: Context, name: String): Int {
+        if (name.isBlank()) return 0
+        var n = 0
+        privateDir(context).listFiles()?.forEach { f ->
+            if (f.isFile && f.name == name && f.delete()) n++
+        }
+        publicDir(context)?.listFiles()?.forEach { f ->
+            if (f.isFile && f.name == name && f.delete()) n++
+        }
+        safDir(context)?.listFiles()?.forEach { d ->
+            if (d.isFile && d.name == name && d.delete()) n++
+        }
+        return n
+    }
+
+    /**
+     * Delete a whole recording (WAV + M4A + TXT) by its base name, e.g. "Rec_2026_12_17_23".
+     * Covers all three stores so no stale copy can reappear in the list.
+     * @return number of files actually deleted.
+     */
+    fun deleteRecording(context: Context, baseName: String): Int {
+        if (baseName.isBlank()) return 0
+        var n = 0
+        n += deleteEverywhere(context, "$baseName.wav")
+        n += deleteEverywhere(context, "$baseName.m4a")
+        n += deleteEverywhere(context, "$baseName.txt")
+        return n
+    }
+
+    /**
+     * Remove every existing recording shorter than [minMs]. Older builds saved <5s takes, and
+     * those stale files still show up in the dialog even after the recorder started discarding
+     * new short takes. Call this before building the list so the UI never shows a discarded take.
+     * @return number of files deleted.
+     */
+    fun pruneShortRecordings(context: Context, minMs: Long): Int {
+        var n = 0
+        for (f in allFiles(context)) {
+            if (f.name.endsWith(".wav") && durationMs(f.size) < minMs) {
+                n += deleteRecording(context, f.name.removeSuffix(".wav"))
+            }
+        }
+        return n
+    }
+
     /** WAV duration estimate: 16 kHz mono PCM16 => 32000 bytes per second + 44-byte header. */
     private fun durationMs(size: Long): Long = ((size - 44).coerceAtLeast(0)) / 32
 

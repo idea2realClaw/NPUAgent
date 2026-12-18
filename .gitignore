@@ -251,5 +251,7 @@ logs/
 # ASR 本地大文件：模型临时副本 + whisper.cpp 源码/构建产物（so 已入 jniLibs，不依赖源码构建 APK）
 .asr-tmp/
 third_party/whisper.cpp/
+# QNN NPU ASR 临时下载/验证产物（QNN runtime so 已入 jniLibs，sherpa classes 已入 app/libs）
+.qnn-poc/
 
 .DS_Store

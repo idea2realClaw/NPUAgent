@@ -189,3 +189,152 @@ libwhisper.so 原地替换（等长，安全）。
   `action=transcribe`（传 `file` 转写指定录音，省略则转写最近一次），结果含识别文本、txt 路径、耗时。
   入口在 `LocalTools.execute()`，前端 `TOOL_DEFS` 与工具说明同步注册；WhisperAsr 转写方法加 `@Synchronized`
   防止并行调用覆盖 `asr_tmp/asr_input.wav`。
+
+## 短录音丢弃 + ASR 进度百分比（v0.1.60，本地改动）
+
+- **<5 秒丢弃**：`AudioRecorder.stop()` 在 join 采集线程后以 `sampledFrames < 5*16000` 判断时长；
+  不足则先 `Recordings.deleteEverywhere()` 清掉同 stamp 的 `.wav/.m4a/.txt`（SAF/公共/私有三种后端
+  都删），不写文件，返回 `{ok:true, too_short:true, error:"录音时间不足 5 秒，已丢弃（未保存、未识别）"}`。
+  `stopRecordingAndTranscribe()` 见 `too_short` 直接返回、**不启动 ASR 线程**；前端 mic 停止分支刷新列表、
+  显示该提示、不设 busy 橙点。`Recordings.kt` 新增 `deleteEverywhere()`（不去重地删三种 store 的同名文件）。
+- **ASR 进度百分比**：`whisper_jni.cpp` 设 `p.progress_callback = asr_progress_cb`，把每次
+  `whisper_full` 的 0..100 进度折算为整段进度 `(chunkIndex*100 + chunkProgress)/chunkCount`，
+  写入原子量 `g_asr_progress`（-1 空闲 / 0..100 进行中，完成置 100）。新增 JNI
+  `WhisperAsr_asrProgress()`；Kotlin `WhisperAsr.progress()` 与 JS bridge `LocalLLMNative.asrProgress()`
+  暴露该值。前端 `recStartAsrProgress(base)` 在"可能需要几分钟"提示每 400 ms 轮询一次，显示
+  `（可能需要几分钟，进度 NN%）…`；`onAsrResult` 与 `closeRecModal` 统一 `recStopAsrProgress()`。
+  录音后后台 ASR 与"总结"里先识别的路径都接了进度；已有 txt 直接总结的路径不跑 ASR、无进度条。
+
+## 三项新需求（2026-12-17，本地改动未发布）
+
+### 需求1：短录音列表残留修复
+- 现象：录音 <5s 已被丢弃，但弹出的文件列表里仍出现短文件。
+- 根因：磁盘上堆积了历史 <5s 的 WAV；`stop()` 只删"本次 stamp"，而那个文件本就没写盘，等于没删。
+- 修复：`Recordings.listRecentJson()` 内统一过滤/清理 <5s 的短文件（§录音列表入口），
+  所以无论谁触发 `recordingsList()` 都先清理再返回；前端 `openRecModal()`→`recLoadList()` 链路不变。
+- 真机验证：调用 `recordingsList()` 后磁盘 WAV 从 11 个降到 7 个，列表内全部 ≥5s。
+
+### 需求2：系统音 + 麦克风同时录制（MediaProjection 双源混录）
+- 新类 `SystemAudioCapture.kt`：用 `MediaProjectionManager.createScreenCaptureIntent()` 授权后拿到
+  `MediaProjection`，`AudioPlaybackCaptureConfiguration`(API29+) 建第二路 `AudioRecord` 捕获 App 播放声，
+  16 kHz mono，与麦克风逐样本相加（饱和限幅）后一起写 WAV + 喂 AAC 编码器。
+- `AudioRecorder`：持有可选 `SystemAudioCapture`，采集循环里混音，finally 释放；`statusJson()` 增 `system_audio` 字段。
+- `MainActivity`：新增 `REQ_MEDIA_PROJECTION` 授权码、`systemAudioStatus()` / `requestSystemAudio()` /
+  `disableSystemAudio()` JS bridge；`onActivityResult` 在 uri 检查前处理 MediaProjection 回调。
+- 前端：录音弹窗加"系统音"开关 + 授权按钮 + 提示（`rec-syschk` / `rec-sysgrant` / `rec-syshint`），
+  `recSyncSysAudio()` 同步状态。不授权时退回纯麦克风，现有功能不变。
+- 约束：传统蜂窝电话通话的对方声音普通 App 无法捕获（系统限制）；仅能捕获 App 播放声（会议/视频/音乐）。
+- 真机验证：`systemAudioStatus()` 返回 `supported:true,enabled:false`；开关存在可点、提示文案正确、列表正常。
+  授权弹窗流程代码已接好（需在真机上手动点允许）。默认关闭，不影响原录音。
+
+### 需求3：NPU ASR 优先 + CPU 兜底（进行中，真机验证未完成）
+- 设备：骁龙 8 Elite Gen 5（SM8850），有 Hexagon NPU；项目 LLM 已用 HTP0 跑 llama.cpp。
+- 关键发现：APK 已打包 llama 的 `libggml-htp-v*.so` skel；两个 ggml 的 HTP 接口 `htp_iface.idl` MD5 一致
+  （RPC 协议兼容），但 ggml 版本不同（whisper 1.2.0 / llama 1.1.0），skel 不直接通用。
+- 方案：用 whisper 的 ggml 1.2.0 源码 + Hexagon SDK 单独编 CPU 侧 `libggml-hexagon.so`，
+  NEEDED 从 `libggml-base.so` 改成 `libwgml-base.so`（与 APK 的 whisper ggml 隔离/对齐），保留 HTP skel 前缀。
+  编译命令：`cmake -G Ninja -DCMAKE_TOOLCHAIN_FILE=android-htp-toolchain.cmake -DANDROID_NDK=<ndk29>
+  -DGGML_HEXAGON=ON -DGGML_BACKEND_DL=ON -DPREBUILT_LIB_DIR=android_aarch64 -DHEXAGON_SDK_ROOT=<sdk>
+  -DHEXAGON_TOOLS_ROOT=<tools>`，只 build target `bin/libggml-hexagon.so`（skel 复用 APK 里现成的）。
+- 后端模式：新增 `g_backend_mode`（0=CPU/1=Vulkan/2=NPU 优先，默认 2）+ JNI `setBackendModeNative()`；
+  WhisperAsr.kt `setBackendMode()` / `backend()`；JS bridge `setAsrBackend(mode)` / `asrBackend()`。
+  NPU 模式下 `configure_npu_env()` 设 `GGML_HEXAGON_DEVICES=HTP0` / `ADSP_LIBRARY_PATH` /
+  `GGML_BACKEND_PATH`=native lib dir；whisper 内部 scheduler 对 ACCEL(HTP) 优先、不支持的算子自动回退 CPU。
+- **加载时机修复（关键）**：ggml registry 在 `System.loadLibrary` 时就初始化，那时还没设 `GGML_BACKEND_PATH`，
+  自动扫描找不到 hexagon。故 `setNativeLibDir()` 在 Kotlin 加载库后立即设置路径；并在每轮 transcribe 开头
+  显式调用 `ggml_backend_load(<nativedir>/libggml-hexagon.so)` 主动注册。保留 ggml 日志回调 + 设备枚举日志
+  用于确认 HTP 是否真的注册（device type=3 ACCEL）。
+- 编译验证：`libggml-hexagon.so` 11M（APK strip 后 1.18M），`libwhisper_asr.so` 137,848 B；APK 77MB+。
+  静态确认：API_VERSION=3 一致、符号链正常（ggml_backend_init→ggml_backend_hexagon_reg）、NEEDED 指向 libwgml-base.so。
+- **未完成**：真机验证 HTP 是否真的注册并加速。之前未加显式 load 时 NPU/CPU 耗时都是 ~11.3s、设备列表只有
+  Vulkan0/CPU（无 Hexagon）——即 HTP 未参与。最后一版 APK 已含显式 `ggml_backend_load` 修复并装机，
+  但抓日志时设备 28d6fc03 物理断开（adb devices 空），无法确认修复后 HTP 是否生效。**需设备恢复后：
+  触发一次 ASR，抓 `NPUAgent-Whisper: ggml devices` / `  device[i]` / `ASR done backend=` 日志，
+  对比 NPU vs CPU 耗时**；若 HTP 仍注册不上或耗时无差，则此路不通，应回退默认 CPU（mode 0）并考虑
+  Zipformer+NPU 或维持现状。当前默认 mode=2 在 HTP 不可用时会自动走 CPU，功能不受影响。
+
+### 需求3 最终验证结论（2026-12-18，HTP 路确认不可用，已回退 CPU）
+真机（SM8850 / 骁龙 8 Elite Gen 5）完整验证了 ggml-hexagon 跑 whisper 的可行性，结论：**不可行，已回退**。
+
+验证链路（每一步都有 logcat 证据）：
+1. 用 whisper 的 ggml 1.2.0 + Hexagon SDK 单独编出 `libggml-hexagon.so`（NEEDED 改 `libwgml-base.so`，
+   HTP skel 复用 APK 里的 `libggml-htp-v81.so`，因 `htp_iface.idl` MD5 一致）。
+2. 关键加载修复生效：`setNativeLibDir()` 启动即设 `GGML_BACKEND_PATH` + 显式 `ggml_backend_load(hexso)`，
+   日志确认 `load_backend: loaded HTP backend from .../libggml-hexagon.so`、
+   `device[2]: HTP0 type=3`（ACCEL，把 ggml-hexagon 的 `device_get_type` 从 GPU 改成 ACCEL 后）。
+3. whisper scheduler 确实选中：`whisper_backend_init: using HTP0 backend`、
+   `HTP0 new session domain-id 3`、`HTP0 hwinfo: threads 10, hvx 8, hmx 1, vtcm 8 MB`、
+   `HTP0 op batching n-tensors 8206 n-ops 2048` —— HTP 被真正纳入推理图。
+4. **崩溃**：`whisper_init_state` → `ggml_backend_sched_alloc_graph` → `ggml_backend_sched_split_graph`
+   → `ggml_abort`（SIGABRT，tombstone_23）。tombstone 内存里的错误串为
+   `failed to allocate a buffer (HTP0 ...)`。根因：whisper medium 的 KV cache（self 50 MB +
+   cross 151 MB + compute buffer）远超 HTP 的 8 MB VTCM，scheduler 无法把计算图切分到 DSP。
+   llama.cpp 的 HTP 能跑是因为 LLM 用 layer-by-layer 流式计算 + `--n-gpu-layers all` 显式指定，
+   与 whisper 一次性建全图的调度模型不同。
+
+**决策**：需求3 的"NPU 优先"目标在当前 whisper.cpp + ggml-hexagon 架构下无法达成。
+- 默认后端回退为 **CPU（mode 0）**，保证识别正确且不崩溃。
+- JNI 里 `ggml_backend_load` 加了 `mode==2` 门控，CPU/Vulkan 模式绝不加载 hexagon（否则即使不主动用，
+  注册成 ACCEL 也会被 whisper scheduler 纳入而崩溃）。
+- 从 `jniLibs` 移除 `libggml-hexagon.so`（11 MB），APK 瘦身；mode 2 若被手动选中会因找不到 so
+  而安全降级到 CPU（不会崩）。保留 `setAsrBackend(2)` 接口仅供实验。
+- 若要真正实现 whisper NPU 加速，需换方案：Zipformer/paraformer + QNN（参考 MeetingRecording 的
+  Snapdragon X Elite QNN 方案，但需 Android 版 QAI AppBuilder + 重做模型），工作量大，另行评估。
+
+CPU 后端在本机处理 19.6s 录音（VAD 后约 8.4s 语音）稳定 ~11.3s，识别正确、简繁转换正常。
+
+---
+
+## 2026-12-18：NPU ASR 终于跑通 —— 改走 sherpa-onnx QNN context binary（替代 ggml-hexagon）
+
+### 为什么 Windows MeetingRecording 的 QNN 方案不能照搬
+`D:/DiskD/GitHub/MeetingRecording/npu_worker.py` 用的是 `qai_appbuilder`（QNN HTP），
+但它是 **Windows ARM64** 的 `.pyd` + `.dll`（`appbuilder.cp313-win_arm64.pyd`、`QnnHtp.dll` 等），
+Android 上根本无法加载；其 Zipformer 上下文二进制也是给 Snapdragon X Elite（PC）编译的，
+与手机 SoC 不通用。所以以上"ggml-hexagon 崩溃 → 需要换方案"的结论是对的，但换法不是移植
+`qai_appbuilder`，而是用官方为手机 SoC 预编译好的 QNN context binary。
+
+### 可行方案（已验证）
+- **设备**：小米 17 Pro，`ro.soc.model=SM8850`（Snapdragon 8 Elite Gen 5，HTP arch v81）。
+- **运行时**：sherpa-onnx 2.0.1 的 QNN 版 AAR（`hencohen83/sherpa-onnx-qnn-android`，
+  `libsherpa-onnx-jni.so` 用 QAIRT 2.40 头编译），只取 arm64-v8a 的
+  `libsherpa-onnx-jni.so` / `libonnxruntime.so` + 两个 c-api so。Kotlin 类打进
+  `app/libs/sherpa-onnx-qnn-classes.jar`。
+- **QNN 运行时 so**：`qnn-libs-2.40.0.251030.tar.bz2` 中
+  `libQnnHtp.so` / `libQnnHtpPrepare.so` / `libQnnSystem.so` /
+  `libQnnHtpV81Stub.so` / `libQnnHtpV81Skel.so`，放 `jniLibs/arm64-v8a`。
+  初始化时 `OfflineRecognizer.prependAdspLibraryPath(nativeLibraryDir)` 把 skel 目录
+  加入 ADSP_LIBRARY_PATH（分号分隔）。
+- **模型**：`sherpa-onnx-qnn-SM8850-binary-30-seconds-sense-voice-zh-en-ja-ko-yue-2024-07-17-int8`
+  （`model.bin` 244 MB + `tokens.txt`），放 `/sdcard/NPUAgent/models/qnn_sensevoice/`。
+  context binary 与 **芯片(SM8850)+QAIRT 版本(2.40)** 绑定，换芯片/版本需重编译。
+  备选更小的 zh-only：`models/qnn/`（zipformer-ctc 5s，72 MB）。
+- **固定窗口**：QNN context binary 不支持动态 shape，SenseVoice 一次最多 30s。
+  `QnnAsr.transcribeLong()` 把长录音按 30s 窗口 + 0.4s 重叠切块，逐块解码拼接，
+  覆盖任意长度会议录音。
+
+### 代码结构
+- `QnnAsr.kt`：QNN 初始化（sensevoice / zipformer 两种变体）、`transcribe()`（短音频）、
+  `transcribeLong()`（分块长音频 + 进度 0..100）、WAV 读取（处理 LIST chunk）。
+- `AsrEngine.kt`：统一入口，**mode 2（默认）优先 QNN，任何失败自动回落 CPU whisper.cpp**；
+  mode 0=CPU、mode 1=Vulkan。`asrBackend()` 返回 `qnn`/`cpu`/`vulkan`。
+- `MainActivity.kt`：`setAsrBackend(mode)` / `asrProgress()` / `asrBackend()` 走 `AsrEngine`；
+  录音与 `transcribeRecFile` 都改走 `AsrEngine.transcribeToTxt()`。
+  保留 `qnnAsrSelfTest(wav, variant)` 诊断桥（CDP 验证用）。
+- `QnnSelfTestReceiver.kt`：adb 广播自检（MIUI 下广播常被拦，实际用 CDP 桥验证）。
+
+### 真机验证（SM8850，2026-12-18）
+- `asrBackend()` => `{"backend":"qnn","npu_supported":true,"cpu_supported":true}`。
+- SenseVoice QNN 中文测试 wav：`开饭时间早上9点至下午5点。`，82 ms。
+- SenseVoice QNN 英文测试 wav：`The tribal chieftain called for the boy and presented him with 50 pieces of gold.`，83 ms。
+- 真实录音 `Rec_2026_12_15_4.wav`（19.6s）：NPU 96 ms 正确转写；切 mode 0 后 CPU whisper 11.8 s，
+  **NPU 约快 123 倍**。
+- 67s 录音分 3 块，290 ms，应用存活、无 tombstone/FATAL/ggml_abort。
+- 28s 拼接语音（5 遍）整段识别正确，输出 5 遍全文。
+- 关键坑：Kotlin `OfflineStream.acceptWaveform(samples, sampleRate)` 第二参是**采样率(16000)**，
+  不是采样点数；误传 `samples.size` 会被 sherpa 当成 72000 Hz 重采样，输出空文本。
+- 关键坑：MIUI 阻止 adb 安装全新包（INSTALL_FAILED_USER_RESTRICTED），但覆盖安装已存在应用 OK；
+  所以 POC 直接集成进主应用，用 CDP + JS 桥验证（端口 9223）。
+- 关键坑：`/sdcard/NPUAgent/...` 无 all-files 权限时 app 不能直接 `File.readBytes()`（EACCES）；
+  QNN 模型通过 SAF DocumentFile 复制到 app-private `filesDir`，WAV 同样由 `AsrEngine` 复制到
+  `filesDir/asr_tmp/qnn_input.wav` 再交给 native。

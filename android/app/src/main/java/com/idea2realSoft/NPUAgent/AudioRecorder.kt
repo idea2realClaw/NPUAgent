@@ -40,6 +40,9 @@ internal object AudioRecorder {
     private const val RECORD_DIR = "recording"
     private const val AAC_MIME = "audio/mp4a-latm"
     private const val AAC_BITRATE = 32_000
+    // Takes shorter than this are discarded entirely (no WAV / M4A, no ASR).
+    private const val MIN_RECORDING_SEC = 5
+    private const val MIN_RECORDING_FRAMES = SAMPLE_RATE * MIN_RECORDING_SEC
     private val dateFormat = SimpleDateFormat("yyyy_MM_dd", Locale.ROOT)
     private val filePattern = Regex("^Rec_\\d{4}_\\d{2}_\\d{2}_(\\d+)\\.wav$")
 
@@ -57,6 +60,15 @@ internal object AudioRecorder {
     private var lastError = ""
     private var sampledFrames = 0
     @Volatile private var zeroReads = 0
+    // Optional system-audio source (MediaProjection playback capture). Null = mic-only.
+    @Volatile private var sysAudio: SystemAudioCapture? = null
+    @Volatile private var sysAudioFrames = 0
+
+    /** Attach/detach the optional system-audio capture source (set from the MediaProjection grant). */
+    fun setSystemAudioCapture(cap: SystemAudioCapture?) {
+        sysAudio = cap
+    }
+    fun hasSystemAudio(): Boolean = sysAudio != null
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -126,10 +138,16 @@ internal object AudioRecorder {
                 return errorJson("无法启动录音前台服务（后台持续录音必需）：${e.message}")
             }
 
+            // Start the optional system-audio source if one was attached. Failure here never
+            // blocks the mic take — capture simply continues microphone-only.
+            val sys = sysAudio
+            val sysStarted = sys?.start() == true
+            sysAudioFrames = 0
             recording.set(true)
             val encoder = AacEncoder(m4aFile, SAMPLE_RATE, AAC_BITRATE)
             val t = Thread({
                 val buffer = ShortArray(captureBufferSize / 2)
+                val sysBuf = if (sysStarted) ShortArray(captureBufferSize / 2) else null
                 try {
                     recorder.startRecording()
                     encoder.start()
@@ -137,6 +155,20 @@ internal object AudioRecorder {
                         val n = recorder.read(buffer, 0, buffer.size)
                         if (n > 0) {
                             zeroReads = 0
+                            // Mix in system audio (16k mono) sample-by-sample with saturation.
+                            // Align to the mic buffer size; playback capture may be sparse.
+                            if (sysStarted && sysBuf != null) {
+                                val m = sys!!.read(sysBuf, 0, n)
+                                if (m > 0) {
+                                    for (i in 0 until n) {
+                                        val a = buffer[i].toInt()
+                                        val b = if (i < m) sysBuf[i].toInt() else 0
+                                        val mixed = (a + b).coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                                        buffer[i] = mixed.toShort()
+                                    }
+                                    sysAudioFrames += m
+                                }
+                            }
                             val bytes = ByteArray(n * 2)
                             for (i in 0 until n) {
                                 val s = buffer[i].toInt()
@@ -168,6 +200,7 @@ internal object AudioRecorder {
                 } finally {
                     try { if (recorder.state == AudioRecord.RECORDSTATE_RECORDING) recorder.stop() } catch (_: Exception) { }
                     try { recorder.release() } catch (_: Exception) { }
+                    if (sysStarted) sys?.stop()
                     try { pcmOut.close() } catch (_: Exception) { }
                     encoder.finish()
                     val encErr = encoder.error
@@ -176,7 +209,7 @@ internal object AudioRecorder {
                     // stop() has already set this to false on the normal path.
                     recording.set(false)
                     lockHolderContext?.let { RecordingService.stop(it) }
-                    Log.i(TAG, "capture loop ended: frames=$sampledFrames m4aError=$m4aError lastError=$lastError")
+                    Log.i(TAG, "capture loop ended: frames=$sampledFrames sysAudioFrames=$sysAudioFrames m4aError=$m4aError lastError=$lastError")
                 }
             }, "audio-recorder").apply { isDaemon = true }
             thread = t
@@ -195,10 +228,26 @@ internal object AudioRecorder {
             thread = null
             try { t?.join(6000) } catch (_: InterruptedException) { }
 
+            // Short takes (<5s) are thrown away: no WAV / M4A saved and no ASR started. Delete any
+            // same-named leftovers first so a previous failed save can't masquerade as this take.
+            val tooShort = sampledFrames < MIN_RECORDING_FRAMES
+            if (tooShort) {
+                lockHolderContext?.let { app ->
+                    Recordings.deleteEverywhere(app, "Rec_${currentStamp}.wav")
+                    Recordings.deleteEverywhere(app, "Rec_${currentStamp}.m4a")
+                    Recordings.deleteEverywhere(app, "Rec_${currentStamp}.txt")
+                }
+                currentWavUri = ""
+                currentWavPath = ""
+                currentM4aUri = ""
+                currentM4aPath = ""
+                Log.i(TAG, "recording too short (frames=$sampledFrames < $MIN_RECORDING_FRAMES), discarded")
+            }
+
             // Write WAV + M4A (if encoded) through the unified store: SAF work folder when the
             // user granted /sdcard/NPUAgent, otherwise the app-private fallback. This keeps the
             // whole record -> save -> ASR chain working even without the folder permission.
-            run {
+            if (!tooShort) run {
                 val app = lockHolderContext
                 if (app == null) {
                     lastError = "保存 WAV 失败：录音上下文丢失"
@@ -248,6 +297,17 @@ internal object AudioRecorder {
                 try { File(currentM4aTemp).delete() } catch (_: Exception) { }
             }
             lockHolderContext?.let { RecordingService.stop(it) }
+            // A short take is reported separately so the caller skips ASR and the UI can show
+            // a specific hint instead of a failure alert.
+            if (tooShort) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("too_short", true)
+                    .put("recording", false)
+                    .put("frames", sampledFrames)
+                    .put("error", "录音时间不足 $MIN_RECORDING_SEC 秒，已丢弃（未保存、未识别）")
+                    .toString()
+            }
             // If the WAV could not be written, report failure explicitly. The caller must NOT
             // proceed to ASR with an empty URI (that produced "没有可识别的录音文件").
             return if (currentWavUri.isBlank()) {
@@ -289,6 +349,8 @@ internal object AudioRecorder {
             .put("m4a_path", currentM4aPath)
             .put("m4a_uri", currentM4aUri)
             .put("m4a_error", m4aError)
+            .put("sys_audio", sysAudio != null)
+            .put("sys_audio_frames", sysAudioFrames)
             .put("error", lastError)
             .toString()
     }
