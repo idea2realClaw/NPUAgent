@@ -5,7 +5,7 @@ plugins {
 }
 
 // Single source of truth for the app version; bump on every code change (git tag vX.Y.Z matches).
-val appVersion = "0.1.61"
+val appVersion = "0.2.0"
 
 val hexagonSdkRoot = (project.findProperty("hexagonSdkRoot") as String?) ?: System.getenv("HEXAGON_SDK_ROOT") ?: ""
 val hexagonToolsRoot = (project.findProperty("hexagonToolsRoot") as String?) ?: System.getenv("HEXAGON_TOOLS_ROOT") ?: ""
@@ -19,7 +19,7 @@ android {
         applicationId = "com.idea2realSoft.NPUAgent"
         minSdk = 28
         targetSdk = 35
-        versionCode = 75
+        versionCode = 76
         versionName = appVersion
         buildConfigField("String", "APP_VERSION", "\"$appVersion\"")
         ndk { abiFilters += "arm64-v8a" }
@@ -98,4 +98,6 @@ dependencies {
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+    // bzip2 decompression for auto-downloaded QNN model archives (Java stdlib has no bz2).
+    implementation("org.apache.commons:commons-compress:1.26.2")
 }

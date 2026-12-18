@@ -159,8 +159,11 @@ internal class LocalTools(
     }
 
     /**
-     * CPUASR: expose the on-device whisper.cpp transcription pipeline as an LLM-callable tool.
-     * action=status  -> availability / backend / whether a take is in progress
+     * CPUASR: on-device transcription as an LLM-callable tool. Goes through [AsrEngine], which
+     * prefers Qualcomm NPU (QNN) and falls back to CPU whisper.cpp — the exact same path the
+     * microphone button uses. (Previously this tool hard-coded WhisperAsr/CPU, so NPU devices
+     * always reported and ran CPU even with a valid model installed.)
+     * action=status  -> backend + full QNN platform/model diagnostics + recording state
      * action=list    -> recent WAV files under /sdcard/NPUAgent/recording/
      * action=transcribe (default) -> file=<name>, or omit file to use the latest take;
      *                                writes Rec_*.txt beside the WAV and returns the text.
@@ -168,14 +171,21 @@ internal class LocalTools(
     private fun cpuAsr(args: JSONObject): String {
         val action = args.optString("action", "transcribe").trim().lowercase(Locale.ROOT)
         if (action == "status") {
+            // Report the ACTUAL engine backend with platform detail so an NPU device can be
+            // diagnosed from chat alone (no adb/PC needed).
+            val qnn = QnnAsr.statusJson(appContext)
             return JSONObject()
                 .put("ok", true)
-                .put("supported", WhisperAsr.isAvailable())
-                .put("backend", WhisperAsr.backend())
+                .put("supported", WhisperAsr.isAvailable() || QnnAsr.isSupported())
+                .put("backend", AsrEngine.backend(appContext))
+                .put("cpu_supported", WhisperAsr.isAvailable())
+                .put("npu_supported", QnnAsr.isSupported())
+                .put("qnn", qnn)
                 .put("recording", AudioRecorder.isRecording())
                 .toString()
         }
-        if (!WhisperAsr.isAvailable()) return "[tool_error] CPUASR 不可用：libwhisper_asr.so 未加载"
+        if (!WhisperAsr.isAvailable() && !QnnAsr.isSupported())
+            return "[tool_error] CPUASR 不可用：识别引擎未加载"
 
         // Read from the unified store: SAF work folder when granted, app-private fallback otherwise.
         val allWavs = Recordings.allFiles(appContext)
@@ -200,7 +210,8 @@ internal class LocalTools(
                 ?: return "[tool_error] 没有可识别的录音文件；先调用 CPUASR(action=list) 查看文件，或用麦克风按钮录一段")
         }
 
-        val raw = WhisperAsr.transcribeToTxt(appContext, wavUri)
+        // NPU-first with automatic CPU fallback — same engine as the microphone button.
+        val raw = AsrEngine.transcribeToTxt(appContext, wavUri)
         val json = try { JSONObject(raw) } catch (_: Exception) {
             return "[tool_error] CPUASR 返回格式错误：${raw.take(300)}"
         }
@@ -208,7 +219,7 @@ internal class LocalTools(
             return "[tool_error] CPUASR 识别失败：${json.optString("error", "未知错误")}"
         }
         return buildString {
-            append("CPUASR 识别结果（").append(json.optString("backend", WhisperAsr.backend())).append(" · ")
+            append("CPUASR 识别结果（").append(json.optString("backend", AsrEngine.backend(appContext))).append(" · ")
                 .append(json.optString("file", fileName.ifEmpty { "最近一次录音" })).append("）：\n")
             append(json.optString("text", ""))
             append("\n\n[txt_path=").append(json.optString("txt_path", ""))

@@ -401,6 +401,10 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun qnnAsrStatus(): String = QnnAsr.statusJson(applicationContext).put("ok", true).toString()
 
+                /** Last QNN model auto-download status (idle/downloading/extracting/installing/done/error/ready). */
+                @JavascriptInterface
+                fun qnnModelDownloadStatus(): String = QnnModelDownloader.status()
+
                 /** ASR transcription progress 0..100 (-1 = idle), polled by the UI. */
                 @JavascriptInterface
                 fun asrProgress(): String = org.json.JSONObject()
@@ -489,6 +493,18 @@ class MainActivity : Activity() {
                         return org.json.JSONObject().put("ok", false)
                             .put("error", "系统音捕获需要 Android 10 及以上").toString()
                     }
+                    // Android 14+: the actual projection is created inside a mediaProjection
+                    // foreground service AFTER consent; it reports back through this callback.
+                    MediaProjectionService.onResult = { json ->
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                webView.evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('sysaudio',{detail:$json}))",
+                                    null
+                                )
+                            }
+                        }
+                    }
                     mainHandler.post {
                         try {
                             val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
@@ -506,6 +522,9 @@ class MainActivity : Activity() {
                 /** Disable system-audio capture and go back to microphone-only recording. */
                 @JavascriptInterface
                 fun disableSystemAudio(): String {
+                    // Stops the mediaProjection foreground service too, which releases the
+                    // MediaProjection and the playback-capture AudioRecord cleanly.
+                    MediaProjectionService.stop(this@MainActivity)
                     AudioRecorder.setSystemAudioCapture(null)
                     return org.json.JSONObject().put("ok", true).put("enabled", false).toString()
                 }
@@ -646,12 +665,40 @@ class MainActivity : Activity() {
         requestLocationAndMediaPermissions()
         startKeepAliveService()
         autoAttachEngine()
+        // Auto-provision the chip-specific QNN ASR model on first launch (background + UI events).
+        setupQnnModelAutoDownload()
     }
 
     /**
      * Make /sdcard/NPUAgent the default workspace. Only this folder is granted (via SAF tree
      * URI), not the whole shared storage. The grant is persisted; ask once if it is missing.
      */
+    /**
+     * Auto-provision QNN ASR: listen for downloader progress, forward a `qnnmodel` event to the
+     * WebView, and flip AsrEngine to NPU-first when the model is installed. The initial trigger
+     * is slightly delayed so the WebView has loaded and can receive the first event.
+     */
+    private fun setupQnnModelAutoDownload() {
+        QnnModelDownloader.setListener { ev ->
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                val status = ev.optString("status", "")
+                if (status == "done") {
+                    // Model is in place: default mode is already 2 (NPU-first), but set it
+                    // explicitly so a previous CPU-only choice cannot mask the new NPU path.
+                    AsrEngine.setMode(2)
+                }
+                val json = ev.toString()
+                try {
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('qnnmodel',{detail:$json}))", null
+                    )
+                } catch (_: Exception) { }
+            }
+        }
+        mainHandler.postDelayed({ QnnModelDownloader.startIfNeeded(applicationContext) }, 1_200L)
+    }
+
     private fun ensureNpuAgentStorage() {
         if (ExternalStorage.hasAccess(this) || ExternalStorage.hasAllFilesAccess(this)) return
         android.util.Log.w("MainActivity", "NPUAgent folder not granted; using app-private fallback")
@@ -922,25 +969,23 @@ class MainActivity : Activity() {
         }
         if (requestCode == REQ_MEDIA_PROJECTION) {
             // MediaProjection result carries no data Uri; handle it before the generic return.
-            var detail: String
+            // Android 14+ forbids getMediaProjection() from an Activity: hand the consent result
+            // to a mediaProjection foreground service which obtains it and attaches the capture.
             if (resultCode == RESULT_OK && data != null) {
-                detail = try {
-                    val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
-                    val projection = mpm.getMediaProjection(resultCode, data)
-                    if (projection == null) "{\"ok\":false,\"error\":\"无法获取媒体投影\"}"
-                    else {
-                        AudioRecorder.setSystemAudioCapture(SystemAudioCapture(projection))
-                        "{\"ok\":true,\"enabled\":true}"
-                    }
+                try {
+                    MediaProjectionService.start(this, resultCode, data)
                 } catch (e: Exception) {
-                    "{\"ok\":false,\"error\":${org.json.JSONObject.quote(e.message ?: "授权失败")}}"
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('sysaudio',{detail:{\"ok\":false,\"error\":${org.json.JSONObject.quote(e.message ?: "授权失败")}}}))",
+                        null
+                    )
                 }
             } else {
-                detail = "{\"ok\":false,\"cancelled\":true}"
+                webView.evaluateJavascript(
+                    "window.dispatchEvent(new CustomEvent('sysaudio',{detail:{\"ok\":false,\"cancelled\":true}}))",
+                    null
+                )
             }
-            webView.evaluateJavascript(
-                "window.dispatchEvent(new CustomEvent('sysaudio',{detail:$detail}))", null
-            )
             return
         }
         if (resultCode != RESULT_OK || uri == null) return

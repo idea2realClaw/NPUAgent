@@ -9,6 +9,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <!-- Required on Android 14+ when the keep-alive service declares the location type for GPS tracking. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Android 14+ requires this permission + a mediaProjection-type foreground service to
+         obtain a MediaProjection for system playback capture. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Voice recording: ASR via whisper.cpp (Vulkan/Adreno). Runtime-granted. -->
@@ -84,5 +87,12 @@
             android:name=".RecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Android 14+: MediaProjection must be obtained from a foreground service of this
+             type, after the user grants the consent intent. Kept alive only while system-audio
+             capture is enabled; stopping it releases the projection. -->
+        <service
+            android:name=".MediaProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

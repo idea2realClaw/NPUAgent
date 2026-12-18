@@ -725,6 +725,40 @@ if ($('recCard')) {
     }
   });
 }
+// Kotlin dispatches this during background QNN model auto-download (first launch).
+// The model is written to /sdcard/NPUAgent/models/qnn_sensevoice_<SOC>/; on completion the
+// native side flips AsrEngine to NPU-first, so the next transcription uses NPU automatically.
+let qnnToastTimer = 0;
+function qnnToast(msg, sticky) {
+  let t = document.getElementById('qnnToast');
+  if (!t) {
+    t = document.createElement('div');
+    t.id = 'qnnToast';
+    t.style.cssText = 'position:fixed;left:50%;bottom:84px;transform:translateX(-50%);z-index:120;' +
+      'max-width:min(92vw,440px);padding:9px 14px;border-radius:10px;font-size:13px;line-height:1.45;' +
+      'background:rgba(24,28,44,.96);color:#eef1f8;border:1px solid #3a4658;box-shadow:0 8px 28px rgba(0,0,0,.45);' +
+      'pointer-events:none;transition:opacity .25s;';
+    document.body.appendChild(t);
+  }
+  t.textContent = msg;
+  t.style.opacity = '1';
+  if (qnnToastTimer) clearTimeout(qnnToastTimer);
+  if (!sticky) qnnToastTimer = setTimeout(function () { t.style.opacity = '0'; }, 4200);
+}
+window.addEventListener('qnnmodel', function (e) {
+  let d = {}; try { d = typeof e.detail === 'string' ? JSON.parse(e.detail) : (e.detail || {}); } catch (_) {}
+  const st = d.status || '';
+  if (st === 'ready' || st === 'idle' || st === 'unsupported') return;
+  if (st === 'downloading' || st === 'extracting' || st === 'installing') {
+    qnnToast('🦾 ' + (d.message || '正在准备 NPU 模型…'), true);
+  } else if (st === 'done') {
+    qnnToast('✅ ' + (d.message || 'NPU 模型已就绪'), false);
+    // Refresh any cached backend indicator for subsequent recordings.
+    try { if (window.LocalLLMNative && window.LocalLLMNative.asrBackend) window.LocalLLMNative.asrBackend(); } catch (_) {}
+  } else if (st === 'error') {
+    qnnToast('⚠️ ' + (d.message || 'NPU 模型不可用，继续使用 CPU 识别'), false);
+  }
+});
 // Kotlin dispatches this after the MediaProjection permission dialog resolves.
 window.addEventListener('sysaudio', function (e) {
   let d = {}; try { d = typeof e.detail === 'string' ? JSON.parse(e.detail) : (e.detail || {}); } catch (_) {}
