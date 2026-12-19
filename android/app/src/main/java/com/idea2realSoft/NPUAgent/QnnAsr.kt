@@ -259,16 +259,22 @@ internal object QnnAsr {
             progressValue = 0
             val total = samples.size
             val chunks = maxOf(1, ((total - overlap + step - 1) / step))
+            DiagnosticLog.log("ASR-QNN", "transcribeLong: audio_sec=${(total / 16000.0).toInt()} "
+                + "window=${windowSec}s overlap=0.4s step=${step / 16000.0}s chunks=$chunks "
+                + "model=$initKey")
             val sb = StringBuilder()
             val t0 = System.currentTimeMillis()
             var i = 0
             var pos = 0
+            var prevDecodeMs = 0L
             while (pos < total) {
                 val end = minOf(pos + windowSamples, total)
                 val chunk = samples.copyOfRange(pos, end)
                 val stream = rec.createStream()
                 stream.acceptWaveform(chunk, 16000)
+                val tc = System.currentTimeMillis()
                 rec.decode(stream)
+                val decodeMs = System.currentTimeMillis() - tc
                 val t = rec.getResult(stream).text.trim()
                 stream.release()
                 if (t.isNotEmpty()) {
@@ -277,6 +283,9 @@ internal object QnnAsr {
                     sb.append(t)
                 }
                 i++
+                DiagnosticLog.log("ASR-QNN", "  chunk#$i/${chunks} pos=${pos / 16000.0}s..${end / 16000.0}s "
+                    + "decode_ms=$decodeMs delta_ms=${decodeMs - prevDecodeMs} text_len=${t.length}")
+                prevDecodeMs = decodeMs
                 progressValue = minOf(99, i * 100 / chunks)
                 if (end >= total) break
                 pos += step
@@ -284,6 +293,7 @@ internal object QnnAsr {
             progressValue = 100
             val text = sb.toString()
             Log.i(TAG, "QNN transcribeLong done: ${total} samples, $chunks chunks, ${System.currentTimeMillis() - t0} ms")
+            DiagnosticLog.log("ASR-QNN", "transcribeLong DONE: chunks=$chunks total_decode_ms=${System.currentTimeMillis() - t0}")
             JSONObject().put("ok", true).put("text", text).put("backend", "qnn").put("model", initKey)
                 .put("soc", QnnPlatform.socModel()).put("chunks", chunks)
                 .put("elapsed_ms", System.currentTimeMillis() - t0).toString()

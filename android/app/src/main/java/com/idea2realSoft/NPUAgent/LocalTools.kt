@@ -536,7 +536,9 @@ internal class LocalTools(
         val raw = runPythonWithTimeout(300, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_HD_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(4000)).toString()
-        return line.removePrefix("__NL_GPSROUTE_HD_JSON__")
+        val result = line.removePrefix("__NL_GPSROUTE_HD_JSON__")
+        logGpsDiagnosis(path, "hd_image zoom=$zoom bbox=$bbox offline=$offlineOnly", result)
+        return result
     }
 
     /** Whether a whole-track z13 HD composite is already cached (for use as the base map). No key needed. */
@@ -582,7 +584,61 @@ internal class LocalTools(
         val raw = runPythonNoLock(1800, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_HDFULL_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(4000)).toString()
-        return line.removePrefix("__NL_GPSROUTE_HDFULL_JSON__")
+        val result = line.removePrefix("__NL_GPSROUTE_HDFULL_JSON__")
+        // 诊断：把 GPX 清洗情况 + 实际下载的瓦片范围写入本地日志，用于定位"bbox 被拉到全中国"。
+        logGpsDiagnosis(path, "hd_full", result)
+        return result
+    }
+
+    /**
+     * 把一次 GPS/天地图操作的诊断结果写入本地日志（NPUAgent/log/log_YYYY_MM_DD_N.txt）。
+     * 同时调用 Python 的 gps_route_diagnose() 拿到 GPX 原始/清洗点数与坐标范围，
+     * 再附上本次操作的瓦片网格/下载范围。全程 best-effort，绝不抛异常影响主流程。
+     */
+    private fun logGpsDiagnosis(path: String, op: String, resultJson: String) {
+        try {
+            val script = appContext.assets.open("python/gps_route.py")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val b64 = { s: String -> android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP) }
+            val scriptB64 = b64(script)
+            val pathExpr = if (path.isEmpty()) "None" else "base64.b64decode('${b64(path)}').decode('utf-8')"
+            val code = buildString {
+                append("import json, base64\n")
+                append("g = {'__name__':'__gpsroute_diag__', 'workspace':workspace}\n")
+                append("_src = base64.b64decode('$scriptB64').decode('utf-8')\n")
+                append("exec(compile(_src, '<gpsroute>', 'exec'), g)\n")
+                append("r = g['gps_route_diagnose']($pathExpr)\n")
+                append("print('__NL_GPSROUTE_DIAG_JSON__' + json.dumps(r, ensure_ascii=False))\n")
+            }
+            val diagRaw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+            val dline = diagRaw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_DIAG_JSON__") }
+            val lines = ArrayList<String>()
+            lines.add("op=$op path=$path")
+            if (dline != null) {
+                val d = JSONObject(dline.removePrefix("__NL_GPSROUTE_DIAG_JSON__"))
+                lines.add("GPX: raw_points=${d.opt("raw_points")} clean_points=${d.opt("clean_points")} dropped=${d.opt("dropped")}")
+                lines.add("auto_speed=${d.opt("auto_speed_limit_mps")} m/s (${d.opt("speed_reason")})")
+                lines.add("clean_center=${d.opt("clean_center")}")
+                lines.add("raw_bounds=${d.opt("raw_bounds")}")
+                lines.add("clean_bounds=${d.opt("clean_bounds")}")
+                lines.add("track_bbox=${d.opt("track_bbox")} span_deg=${d.opt("bbox_span_deg")}")
+                lines.add("bbox_center_km_from_Kowloon=${d.opt("bbox_center_km_from_Kowloon")}")
+                lines.add("tile_grids=${d.opt("tile_grids")}")
+                lines.add("suspect_outliers=${d.opt("suspect_outliers")}")
+            } else {
+                lines.add("GPX diagnose FAILED: ${diagRaw.take(300)}")
+            }
+            try {
+                val r = JSONObject(resultJson)
+                lines.add("download_result: ok=${r.opt("ok")} zoom=${r.opt("zoom")} mode=${r.opt("mode")} "
+                    + "bounds=${r.opt("bounds")} tiles_total=${r.opt("tiles_total")} "
+                    + "selected_per_layer=${r.opt("selected_tiles_per_layer")} downloaded=${r.opt("tiles_downloaded")} "
+                    + "already=${r.opt("tiles_already")} failed=${r.opt("tiles_failed")}")
+            } catch (_: Throwable) { }
+            DiagnosticLog.logLines("GPS", lines)
+        } catch (e: Throwable) {
+            DiagnosticLog.log("GPS", "diagnosis write failed: ${e.message}")
+        }
     }
 
     // ---------- Location & public media ----------

@@ -574,6 +574,79 @@ def _fill_land(ax, gj, bx0, by0, bx1, by1, color="#f5f2e9"):
                         color=color, zorder=0, linewidth=0)
 
 
+def gps_route_diagnose(path=None):
+    """诊断 GPX 与瓦片下载范围：定位"假数据把 bbox 拉到全中国"的问题。
+
+    返回 dict，包含：原始/清洗点数、各自经纬度范围、被丢弃点明细、自动速度门、
+    轨迹 bbox、Z8/Z13/Z16 瓦片网格范围与瓦片数、以及 bbox 跨度诊断。
+    Kotlin 侧把结果写入 NPUAgent/log/ 供离线分析（无需 USB/logcat）。
+    """
+    ws = _ws()
+    if ws is None:
+        return {"ok": False, "error": "workspace 不可用"}
+    if not path:
+        path = globals().get("GPX_PATH") or latest_gpx()
+    if not path:
+        return {"ok": False, "error": "GPSTrack/ 下没有 .gpx 文件"}
+    try:
+        text = ws.read(path, max_chars=2000000)
+    except Exception as e:
+        return {"ok": False, "error": "读 GPX 失败: %s" % e}
+    raw = parse_gpx(text)
+    if not raw:
+        return {"ok": False, "error": "未解析到 trkpt"}
+    max_speed, speed_reason = auto_speed_limit(raw)
+    pts, dropped = clean(raw, max_speed)
+    n = max(len(pts), 1)
+    clat = sum(float(p["lat"]) for p in pts) / n
+    clon = sum(float(p["lon"]) for p in pts) / n
+
+    def bounds(points):
+        if not points:
+            return None
+        lo = [float(p["lon"]) for p in points]
+        la = [float(p["lat"]) for p in points]
+        return {"min_lon": round(min(lo), 5), "max_lon": round(max(lo), 5),
+                "min_lat": round(min(la), 5), "max_lat": round(max(la), 5)}
+
+    # 找出被速度门剔除的跳变点（离群点）：它们的坐标决定 bbox 是否被拉飞
+    keep = set(id(p) for p in pts)
+    outliers = []
+    for p in raw:
+        if id(p) in keep:
+            continue
+        d = haversine((clat, clon), p)
+        if d > 5000:  # 离清洗后中心 >5km 才算可疑远点
+            outliers.append({"lat": round(p["lat"], 5), "lon": round(p["lon"], 5),
+                             "dist_km": round(d / 1000.0, 1),
+                             "time": p["t"].isoformat() if hasattr(p["t"], "isoformat") else str(p["t"])})
+    outliers = sorted(outliers, key=lambda o: -o["dist_km"])[:20]
+
+    bbox = _hd_track_bbox(pts)
+    grids = {}
+    for z in (8, 13, 16):
+        tx0, ty0, tx1, ty1 = _hd_grid(bbox, z)
+        grids["z%d" % z] = {"x": [tx0, tx1], "y": [ty0, ty1],
+                           "tiles": (tx1 - tx0 + 1) * (ty1 - ty0 + 1)}
+    w, s, e, nn = bbox
+    span_lon = e - w
+    span_lat = nn - s
+    # 香港九龙参考点 ~114.17E, 22.32N；bbox 中心离它多远（km）用于判断"是否飞到全中国"
+    hk_dist = haversine((22.3193, 114.1694), ((s + nn) / 2.0, (w + e) / 2.0)) / 1000.0
+    return {
+        "ok": True, "path": path,
+        "raw_points": len(raw), "clean_points": len(pts), "dropped": dropped,
+        "auto_speed_limit_mps": round(max_speed, 2), "speed_reason": speed_reason,
+        "clean_center": {"lat": round(clat, 5), "lon": round(clon, 5)},
+        "raw_bounds": bounds(raw), "clean_bounds": bounds(pts),
+        "suspect_outliers": outliers,
+        "track_bbox": [round(v, 5) for v in bbox],
+        "bbox_span_deg": {"lon": round(span_lon, 4), "lat": round(span_lat, 4)},
+        "bbox_center_km_from_Kowloon": round(hk_dist, 1),
+        "tile_grids": grids,
+    }
+
+
 def gps_route_map(path=None, max_speed=None):
     """带行政底图的轨迹图：省界 + 地级市界 + 一级河流 + 九段线 + 地名 + 清洗轨迹。
     坐标同为 CGCS2000/WGS84，轨迹与各图层可直接叠加，无需纠偏。零 Key 离线。

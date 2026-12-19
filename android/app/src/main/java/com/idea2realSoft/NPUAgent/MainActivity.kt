@@ -116,6 +116,8 @@ class MainActivity : Activity() {
         contextSize = prefs.getInt("context_size", 16_384).coerceIn(12_288, 32_768)
         workspaceUri = prefs.getString("workspace_uri", null)?.let(Uri::parse)
         ensureNpuAgentStorage()
+        // 本地诊断日志：GPS/天地图 + NPU ASR 问题定位，落盘到 NPUAgent/log/log_YYYY_MM_DD_N.txt
+        DiagnosticLog.init(this)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
