@@ -42,28 +42,51 @@ internal object ZipformerNpuStreamAsr {
 
     fun isActive(): Boolean = active
 
+    /**
+     * Lightweight availability check for the UI: true when the bundled ZipFormer model is
+     * present (staged in filesDir or still in assets). Does not bootstrap the model here.
+     */
+    fun isAvailable(context: Context): Boolean {
+        if (isModelDir(File(context.filesDir, "zipformer"))) return true
+        val assets = context.assets.list("zipformer")?.toSet().orEmpty()
+        return modelFiles.all { it in assets }
+    }
+
     /** True when a live txt sink is active (segments are appended as they finalize). */
     fun hasLiveTranscript(): Boolean = liveFile != null && liveApp != null
 
     private val modelFiles = listOf("encoder.bin", "decoder.bin", "joiner.bin", "tokens.txt")
+    private const val BUNDLED_MARKER = "sm8750.marker"
 
     private fun isModelDir(dir: File): Boolean =
         modelFiles.all { File(dir, it).exists() && File(dir, it).length() > 0 }
 
     /** Resolve a locally installed Zipformer QNN context-binary model directory. */
     private fun resolveModelDir(context: Context): File? {
-        // First-run bootstrap: the working X-Elite model is bundled in assets.
-        // Native QNN cannot fopen a path inside the APK, so stage it into
-        // app-private storage once. After that no sdcard model folder is needed.
+        // First-run bootstrap: the SM8750 (V79) ZipFormer model is bundled in assets.
+        // Native QNN cannot fopen a path inside the APK, so stage it into app-private
+        // storage once. A marker forces a refresh when upgrading from an older build
+        // that shipped the X-Elite / SM8850 model — otherwise the stale files would
+        // keep being loaded and NPU init would fail on SM8750.
         val bundledDir = File(context.filesDir, "zipformer")
+        val assetNames = context.assets.list("zipformer")?.toSet().orEmpty()
+        if (BUNDLED_MARKER in assetNames) {
+            val expected = try {
+                context.assets.open("zipformer/$BUNDLED_MARKER").bufferedReader().use { it.readText().trim() }
+            } catch (_: Throwable) { "" }
+            val staged = try { File(bundledDir, BUNDLED_MARKER).readText().trim() } catch (_: Throwable) { "" }
+            if (staged != expected) {
+                DiagnosticLog.log(TAG, "bundled model changed; removing stale staged model")
+                modelFiles.forEach { File(bundledDir, it).delete() }
+            }
+        }
         if (!isModelDir(bundledDir)) {
             try {
-                val assetNames = context.assets.list("zipformer")?.toSet().orEmpty()
                 if (modelFiles.all { it in assetNames }) {
                     bundledDir.mkdirs()
                     // test.wav is optional but bundled so the self-test activity
                     // works on a fresh install without pushing a file via adb.
-                    for (name in modelFiles + listOf("test.wav")) {
+                    for (name in modelFiles + listOf("test.wav", BUNDLED_MARKER)) {
                         if (name !in assetNames) continue
                         val dst = File(bundledDir, name)
                         if (!dst.exists() || dst.length() == 0L) {
@@ -73,7 +96,7 @@ internal object ZipformerNpuStreamAsr {
                         }
                     }
                     if (isModelDir(bundledDir)) {
-                        DiagnosticLog.log(TAG, "staged bundled model to ${bundledDir.absolutePath}")
+                        DiagnosticLog.log(TAG, "staged bundled SM8750 model to ${bundledDir.absolutePath}")
                     }
                 }
             } catch (t: Throwable) {
@@ -81,9 +104,8 @@ internal object ZipformerNpuStreamAsr {
             }
         }
 
-        // The float X-Elite context binary is the only set verified end-to-end on
-        // real devices with this native pipeline; it also runs correctly on the
-        // SM8850 HTP. Keep it first even though its directory name says x_elite.
+        // The bundled SM8750 (V79) context binaries are the only supported
+        // ZipFormer models in this build. Keep the bundled dir first.
         val privateDirs = listOf(
             File(context.filesDir, "zipformer"),
             File(context.filesDir, "zipformer_xelite"),

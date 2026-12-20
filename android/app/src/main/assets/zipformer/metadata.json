@@ -1,0 +1,853 @@
+{
+  "aihm_version": "0.1.dev1+g9b426b594",
+  "model_id": "zipformer",
+  "model_name": "Zipformer",
+  "runtime": "RUNTIME_QNN_CONTEXT_BINARY",
+  "precision": "PRECISION_MIXED",
+  "tool_versions": {
+    "qairt": "2.51.0.260929181845"
+  },
+  "model_files": [
+    {
+      "filename": "encoder.bin",
+      "inputs": [
+        {
+          "name": "x",
+          "shape": [
+            1,
+            71,
+            80
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv2_0",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv1_0",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_len_0",
+          "shape": [
+            2,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_avg_0",
+          "shape": [
+            2,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val_0",
+          "shape": [
+            2,
+            128,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_key_0",
+          "shape": [
+            2,
+            128,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val2_0",
+          "shape": [
+            2,
+            128,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv2_1",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv1_1",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_len_1",
+          "shape": [
+            4,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_avg_1",
+          "shape": [
+            4,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val_1",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_key_1",
+          "shape": [
+            4,
+            64,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val2_1",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv2_2",
+          "shape": [
+            3,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv1_2",
+          "shape": [
+            3,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_len_2",
+          "shape": [
+            3,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_avg_2",
+          "shape": [
+            3,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val_2",
+          "shape": [
+            3,
+            32,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_key_2",
+          "shape": [
+            3,
+            32,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val2_2",
+          "shape": [
+            3,
+            32,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv2_3",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv1_3",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_len_3",
+          "shape": [
+            2,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_avg_3",
+          "shape": [
+            2,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val_3",
+          "shape": [
+            2,
+            16,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_key_3",
+          "shape": [
+            2,
+            16,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val2_3",
+          "shape": [
+            2,
+            16,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv2_4",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_conv1_4",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_len_4",
+          "shape": [
+            4,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_avg_4",
+          "shape": [
+            4,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val_4",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_key_4",
+          "shape": [
+            4,
+            64,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "cached_val2_4",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "encoder_out",
+          "shape": [
+            1,
+            16,
+            512
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv2_4",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv1_4",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val2_4",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val_4",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_key_4",
+          "shape": [
+            4,
+            64,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_avg_4",
+          "shape": [
+            4,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv2_3",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv1_3",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val2_3",
+          "shape": [
+            2,
+            16,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val_3",
+          "shape": [
+            2,
+            16,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_key_3",
+          "shape": [
+            2,
+            16,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_avg_3",
+          "shape": [
+            2,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv2_2",
+          "shape": [
+            3,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv1_2",
+          "shape": [
+            3,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val2_2",
+          "shape": [
+            3,
+            32,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val_2",
+          "shape": [
+            3,
+            32,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_key_2",
+          "shape": [
+            3,
+            32,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_avg_2",
+          "shape": [
+            3,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv2_1",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv1_1",
+          "shape": [
+            4,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val2_1",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val_1",
+          "shape": [
+            4,
+            64,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_key_1",
+          "shape": [
+            4,
+            64,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_avg_1",
+          "shape": [
+            4,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv2_0",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_conv1_0",
+          "shape": [
+            2,
+            1,
+            384,
+            30
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val2_0",
+          "shape": [
+            2,
+            128,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_val_0",
+          "shape": [
+            2,
+            128,
+            1,
+            96
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_key_0",
+          "shape": [
+            2,
+            128,
+            1,
+            192
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_avg_0",
+          "shape": [
+            2,
+            1,
+            384
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_len_4",
+          "shape": [
+            4,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_len_3",
+          "shape": [
+            2,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_len_2",
+          "shape": [
+            3,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_len_1",
+          "shape": [
+            4,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "new_cached_len_0",
+          "shape": [
+            2,
+            1
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ]
+    },
+    {
+      "filename": "decoder.bin",
+      "inputs": [
+        {
+          "name": "y",
+          "shape": [
+            1,
+            2
+          ],
+          "dtype": "DTYPE_INT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "decoder_out",
+          "shape": [
+            1,
+            512
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ]
+    },
+    {
+      "filename": "joiner.bin",
+      "inputs": [
+        {
+          "name": "decoder_out",
+          "shape": [
+            1,
+            512
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        },
+        {
+          "name": "encoder_out",
+          "shape": [
+            1,
+            512
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "logit",
+          "shape": [
+            1,
+            6254
+          ],
+          "dtype": "DTYPE_FLOAT32",
+          "io_type": "IO_TYPE_TENSOR"
+        }
+      ]
+    }
+  ],
+  "chipset_attributes": {
+    "name": "qualcomm-snapdragon-8-elite-for-galaxy",
+    "aliases": [
+      "qualcomm-snapdragon-8-elite-for-galaxy",
+      "sm8750-ac"
+    ],
+    "marketing_name": "qualcomm-snapdragon-8-elite-for-galaxy",
+    "world": "WEBSITE_WORLD_MOBILE",
+    "supports_fp16": true,
+    "htp_version": 79,
+    "soc_model": 69,
+    "reference_device": "Samsung Galaxy S25 (Family)",
+    "supports_weight_sharing": true
+  },
+  "use_case": "MODEL_USE_CASE_SPEECH_RECOGNITION"
+}

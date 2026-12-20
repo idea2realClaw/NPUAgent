@@ -21,13 +21,9 @@ class QnnSelfTestReceiver : BroadcastReceiver() {
             Log.i("NPUAgent-QnnAsr", s)
         }
         try {
-            log("supported=" + QnnAsr.isSupported())
-            log("init=" + QnnAsr.init(context.applicationContext))
-            val testWav = intent.getStringExtra("wav") ?: "/sdcard/NPUAgent/models/qnn/test.wav"
-            log("wav=$testWav exists=" + File(testWav).exists())
-            if (File(testWav).exists()) {
-                log("transcribe=" + QnnAsr.transcribe(testWav))
-            }
+            log("SenseVoice 文件 ASR 已禁用：本版本仅使用 ZipFormer 实时识别。")
+            log("ZipFormer 模型可用=" + ZipformerNpuStreamAsr.isAvailable(context.applicationContext))
+            log("请使用 ZipformerStreamSelfTestActivity 或麦克风录音键验证实时识别。")
         } catch (e: Throwable) {
             log("FATAL " + e.stackTraceToString())
         } finally {

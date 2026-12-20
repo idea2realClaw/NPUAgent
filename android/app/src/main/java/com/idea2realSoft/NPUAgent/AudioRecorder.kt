@@ -29,8 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * via the SAF tree grant. While recording, the same PCM chunks are also fed to a MediaCodec
  * AAC-LC encoder on a separate thread and muxed to a compact .m4a (Rec_YYYY_MM_DD_N.m4a) that is
  * copied to the same recording/ folder on stop. The N suffix is the sequence number of that day's
- * recording (same rule as GPSTrack). whisper.cpp reads the WAV and writes the transcript to
- * Rec_YYYY_MM_DD_N.txt; the WAV path is untouched by the optional AAC track.
+ * recording (same rule as GPSTrack). The transcript is produced by the live ZipFormer NPU
+ * stream while recording and appended to Rec_YYYY_MM_DD_N.txt per finalized segment; no
+ * post-hoc file ASR is performed. The WAV path is untouched by the optional AAC track.
  */
 internal object AudioRecorder {
     private const val TAG = "NPUAgent-Rec"
@@ -176,9 +177,10 @@ internal object AudioRecorder {
             val sysStarted = sys?.start() == true
             sysAudioFrames = 0
 
-            // Start the real-time NPU ASR before the capture loop begins. Any
-            // failure is non-fatal: recording continues with the file-based
-            // CPU/QNN fallback used by AsrEngine.
+            // Start the real-time ZipFormer NPU ASR before the capture loop begins.
+            // This is the ONLY recognition path — file-based SenseVoice / whisper.cpp
+            // post-hoc ASR has been disabled. A failure is surfaced in status, but
+            // recording still writes WAV/M4A for playback.
             npuAsrStarted = false
             if (npuAsrEnabled) {
                 // Pass the target txt name so each finalized segment is appended

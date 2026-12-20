@@ -25,6 +25,14 @@ import java.nio.ByteOrder
  */
 internal object QnnAsr {
     private const val TAG = "NPUAgent-QnnAsr"
+    /** File-based SenseVoice ASR is permanently disabled in this build. */
+    private const val FILE_ASR_DISABLED = true
+    private fun disabledResult(): String = JSONObject()
+        .put("ok", false)
+        .put("disabled", true)
+        .put("backend", "zipformer_stream")
+        .put("error", "SenseVoice 文件 ASR 已禁用：本版本仅使用 ZipFormer 实时识别")
+        .toString()
     const val MODEL_DIR_NAME = "qnn"
     const val SENSEVOICE_DIR_NAME = "qnn_sensevoice"
     private const val MODEL_BIN = "model.bin"
@@ -121,6 +129,7 @@ internal object QnnAsr {
 
     @Synchronized
     fun init(context: Context, variant: String = "sensevoice"): String {
+        if (FILE_ASR_DISABLED) return disabledResult()
         val soc = QnnPlatform.socModel()
         val key = "$variant|$soc|${QnnPlatform.htpArch(soc)}"
         if (initialized && recognizer != null && initKey == key) {
@@ -211,6 +220,7 @@ internal object QnnAsr {
     /** Decode a 16k mono WAV file to text. Call init() first. */
     @Synchronized
     fun transcribe(wavPath: String): String {
+        if (FILE_ASR_DISABLED) return disabledResult()
         val rec = recognizer
         if (rec == null) {
             return JSONObject().put("ok", false).put("error", initError.ifBlank { "QNN 未初始化" }).toString()
@@ -244,6 +254,7 @@ internal object QnnAsr {
      */
     @Synchronized
     fun transcribeLong(wavPath: String): String {
+        if (FILE_ASR_DISABLED) return disabledResult()
         val rec = recognizer
         if (rec == null) {
             return JSONObject().put("ok", false).put("error", initError.ifBlank { "QNN 未初始化" }).toString()

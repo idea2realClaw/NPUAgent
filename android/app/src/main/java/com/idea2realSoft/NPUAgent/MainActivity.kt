@@ -382,11 +382,12 @@ class MainActivity : Activity() {
                     .put("all_files", ExternalStorage.hasAllFilesAccess(this@MainActivity))
                     .toString()
 
-                /** Whether the ASR native library (libwhisper_asr.so) loaded successfully. */
+                /** Whether the bundled ZipFormer NPU model is available (only ASR path). */
                 @JavascriptInterface
                 fun isAsrAvailable(): String = org.json.JSONObject()
                     .put("ok", true)
-                    .put("supported", WhisperAsr.isAvailable())
+                    .put("supported", ZipformerNpuStreamAsr.isAvailable(applicationContext))
+                    .put("backend", "zipformer_stream")
                     .toString()
 
                 @JavascriptInterface
@@ -407,46 +408,41 @@ class MainActivity : Activity() {
                     return org.json.JSONObject().put("ok", true).put("enabled", enabled).toString()
                 }
 
-                /** Current ASR backend: "qnn" (NPU-first, default) / "cpu" / "vulkan". */
+                /**
+                 * Current ASR backend. File ASR (SenseVoice / whisper.cpp) is permanently
+                 * disabled; the only backend is the live ZipFormer NPU stream.
+                 */
                 @JavascriptInterface
                 fun asrBackend(): String = org.json.JSONObject()
                     .put("ok", true)
-                    .put("backend", AsrEngine.backend(applicationContext))
-                    .put("npu_supported", QnnAsr.isSupported())
-                    .put("cpu_supported", WhisperAsr.isAvailable())
+                    .put("backend", "zipformer_stream")
+                    .put("file_asr_disabled", true)
+                    .put("stream_active", ZipformerNpuStreamAsr.isActive())
+                    .put("model_dir", ZipformerNpuStreamAsr.statusJson().optString("model_dir", ""))
                     .put("platform", QnnPlatform.statusJson(applicationContext))
-                    .put("model_ready", QnnAsr.statusJson(applicationContext).optBoolean("model_ready", false))
                     .toString()
 
-                /** Switch ASR backend: 0=CPU, 1=Vulkan, 2=NPU-first (default, CPU auto-fallback). */
+                /** No-op: backend switching is impossible while file ASR is disabled. */
                 @JavascriptInterface
-                fun setAsrBackend(mode: Int): String {
-                    AsrEngine.setMode(mode)
-                    // whisper only knows CPU(0)/Vulkan(1). Mode 2 means "QNN NPU first", and its
-                    // CPU fallback must stay on whisper's CPU path — never its broken hexagon mode.
-                    WhisperAsr.setBackendMode(if (mode == 1) 1 else 0)
-                    return org.json.JSONObject().put("ok", true)
-                        .put("backend", AsrEngine.backend(applicationContext)).toString()
-                }
+                fun setAsrBackend(mode: Int): String = asrBackend()
 
                 /** Diagnostic: platform mapping for any SoC id (no inference). */
                 @JavascriptInterface
                 fun qnnPlatformProbe(soc: String): String =
                     QnnPlatform.probe(soc).put("ok", true).toString()
 
-                /** Diagnostic: run QNN (NPU) ASR self-test on a WAV path; returns init+transcribe JSON. */
+                /** SenseVoice file self-test is disabled. Use ZipformerStreamSelfTestActivity instead. */
                 @JavascriptInterface
                 fun qnnAsrSelfTest(wavPath: String): String = qnnAsrSelfTest(wavPath, "sensevoice")
 
                 @JavascriptInterface
-                fun qnnAsrSelfTest(wavPath: String, variant: String): String {
-                    val sb = StringBuilder()
-                    sb.append("supported=").append(QnnAsr.isSupported()).append(';')
-                    sb.append("init=").append(QnnAsr.init(applicationContext, variant)).append(';')
-                    sb.append("wav=").append(wavPath).append(" exists=").append(java.io.File(wavPath).exists()).append(';')
-                    if (java.io.File(wavPath).exists()) sb.append("transcribe=").append(QnnAsr.transcribe(wavPath))
-                    return sb.toString()
-                }
+                fun qnnAsrSelfTest(wavPath: String, variant: String): String =
+                    org.json.JSONObject()
+                        .put("ok", false)
+                        .put("disabled", true)
+                        .put("backend", "zipformer_stream")
+                        .put("error", "SenseVoice 文件自测已禁用；本版本仅运行 ZipFormer 实时识别")
+                        .toString()
 
                 /** QNN availability + platform/model/init state without triggering inference. */
                 @JavascriptInterface
@@ -474,53 +470,25 @@ class MainActivity : Activity() {
                     return Recordings.listRecentJson(app, 10)
                 }
 
-                /** Switch ASR backend at runtime. useGpu=true re-enables Vulkan (may be buggy on Adreno). */
+                /** No-op: file ASR backends are disabled; live ZipFormer is the only path. */
                 @JavascriptInterface
-                fun setAsrBackend(useGpu: Boolean): String {
-                    AsrEngine.setMode(if (useGpu) 1 else 0)
-                    WhisperAsr.setUseGpu(useGpu)
-                    return asrBackend()
-                }
+                fun setAsrBackend(useGpu: Boolean): String = asrBackend()
 
                 /**
-                 * Re-transcribe an existing recording in /sdcard/NPUAgent/recording/ by file name
-                 * (e.g. "Rec_2026_12_15_4.wav"). Useful for diagnosing backend quality without
-                 * recording new audio. Runs on a background thread; result via window.onAsrResult(json).
+                 * Re-transcribing an existing WAV is permanently disabled. Recognition happens
+                 * only while recording, inside [ZipformerNpuStreamAsr]. No SenseVoice / Whisper
+                 * file pass is ever started from this bridge.
                  */
                 @JavascriptInterface
-                fun transcribeRecFile(fileName: String): String {
-                    val app = this@MainActivity.applicationContext
-                    val rec = Recordings.findByName(app, fileName)
-                    if (rec == null) {
-                        return org.json.JSONObject().put("ok", false)
-                            .put("error", "录音文件不存在：$fileName").toString()
-                    }
-                    val ctx = app
-                    val uri = rec.uriString
-                    Thread({
-                        try {
-                            val asrJson = org.json.JSONObject(AsrEngine.transcribeToTxt(ctx, uri))
-                            asrJson.put("file", fileName)
-                            asrJson.put("source", "retranscribe")
-                            val payload = asrJson.toString()
-                            mainHandler.post {
-                                if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($payload)", null)
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            val err = org.json.JSONObject().put("ok", false)
-                                .put("file", fileName).put("source", "retranscribe")
-                                .put("error", "识别异常：${e.message}").toString()
-                            mainHandler.post {
-                                if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($err)", null)
-                                }
-                            }
-                        }
-                    }, "asr-retranscribe").apply { isDaemon = true }.start()
-                    return org.json.JSONObject().put("ok", true).put("file", fileName).toString()
-                }
+                fun transcribeRecFile(fileName: String): String =
+                    org.json.JSONObject()
+                        .put("ok", false)
+                        .put("disabled", true)
+                        .put("backend", "zipformer_stream")
+                        .put("file", fileName)
+                        .put("source", "retranscribe")
+                        .put("error", "文件 ASR 已禁用：仅支持录音过程中的 ZipFormer 实时识别，不能重新转写已有 WAV")
+                        .toString()
 
                 /** Whether system-audio playback capture is available on this device/API. */
                 @JavascriptInterface
@@ -612,7 +580,6 @@ class MainActivity : Activity() {
                     if (!res.optBoolean("ok", false)) return res.toString()
                     // Sub-5s take: already discarded by the recorder; do not launch ASR.
                     if (res.optBoolean("too_short", false)) return res.toString()
-                    val wavUri = AudioRecorder.latestWav().optString("uri", "")
                     val wavName = res.optString("path", "").substringAfterLast('/')
                     // MeetingRecording-style live NPU ASR already wrote the .txt
                     // while audio was captured. Do not overwrite it with the
@@ -628,31 +595,23 @@ class MainActivity : Activity() {
                         }
                         return res.toString()
                     }
-                    val ctx = this@MainActivity.applicationContext
-                    Thread({
-                        try {
-                            val asrJson = org.json.JSONObject(AsrEngine.transcribeToTxt(ctx, wavUri))
-                            if (asrJson.optString("file").isEmpty() && wavName.isNotEmpty()) {
-                                asrJson.put("file", wavName)
-                            }
-                            asrJson.put("source", "recording")
-                            val payload = asrJson.toString()
-                            mainHandler.post {
-                                if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($payload)", null)
-                                }
-                            }
-                        } catch (e: Throwable) {
-                            android.util.Log.w("MainActivity", "ASR background failed: ${e.message}")
-                            val err = org.json.JSONObject().put("ok", false).put("error", "识别异常：${e.message}")
-                                .put("file", wavName).put("source", "recording").toString()
-                            mainHandler.post {
-                                if (!isFinishing && !isDestroyed) {
-                                    webView.evaluateJavascript("window.onAsrResult($err)", null)
-                                }
-                            }
+                    // File-based ASR is permanently disabled. NEVER fall back to
+                    // SenseVoice / whisper.cpp here: the live ZipFormer stream is the only
+                    // recognition path. If it produced no result, report it explicitly
+                    // instead of silently launching a slow second pass on the WAV.
+                    val err = org.json.JSONObject()
+                        .put("ok", false)
+                        .put("disabled", true)
+                        .put("backend", "zipformer_stream")
+                        .put("error", "ZipFormer 实时识别未产生结果；文件 ASR 已禁用，请检查 NPU 模型/运行时后重新录音")
+                        .put("file", wavName)
+                        .put("source", "recording")
+                        .toString()
+                    mainHandler.post {
+                        if (!isFinishing && !isDestroyed) {
+                            webView.evaluateJavascript("window.onAsrResult($err)", null)
                         }
-                    }, "asr-transcribe").apply { isDaemon = true }.start()
+                    }
                     return res.toString()
                 }
             }, "LocalLLMNative")
@@ -739,29 +698,12 @@ class MainActivity : Activity() {
      * URI), not the whole shared storage. The grant is persisted; ask once if it is missing.
      */
     /**
-     * Auto-provision QNN ASR: listen for downloader progress, forward a `qnnmodel` event to the
-     * WebView, and flip AsrEngine to NPU-first when the model is installed. The initial trigger
-     * is slightly delayed so the WebView has loaded and can receive the first event.
+     * SenseVoice model auto-provisioning is disabled. The SM8750 ZipFormer model is bundled
+     * in the APK and staged on first run by [ZipformerNpuStreamAsr], so no network download
+     * is needed and no SenseVoice context binary will ever be installed by this app.
      */
     private fun setupQnnModelAutoDownload() {
-        QnnModelDownloader.setListener { ev ->
-            mainHandler.post {
-                if (isFinishing || isDestroyed) return@post
-                val status = ev.optString("status", "")
-                if (status == "done") {
-                    // Model is in place: default mode is already 2 (NPU-first), but set it
-                    // explicitly so a previous CPU-only choice cannot mask the new NPU path.
-                    AsrEngine.setMode(2)
-                }
-                val json = ev.toString()
-                try {
-                    webView.evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('qnnmodel',{detail:$json}))", null
-                    )
-                } catch (_: Exception) { }
-            }
-        }
-        mainHandler.postDelayed({ QnnModelDownloader.startIfNeeded(applicationContext) }, 1_200L)
+        // Intentionally empty; kept so the existing call site remains valid.
     }
 
     private fun ensureNpuAgentStorage() {

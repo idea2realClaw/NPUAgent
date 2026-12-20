@@ -460,6 +460,34 @@ static std::string tokensToText(const std::vector<int>& ids) {
     return r;
 }
 
+// Escape a UTF-8 string for safe embedding inside a JSON string literal.
+// Recognized tokens / diagnostic text can contain '"' or '\' which otherwise
+// break JSON.parse and make the whole recognition result unreadable.
+static std::string jsonEscape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size() + 8);
+    for (unsigned char c : s) {
+        switch (c) {
+            case '"':  out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    char b[8];
+                    snprintf(b, sizeof(b), "\\u%04x", c);
+                    out += b;
+                } else {
+                    out += (char)c;
+                }
+        }
+    }
+    return out;
+}
+
 // diagnostic: external fbank override (kaldi features fed from Kotlin)
 static bool g_useExtFbank = false;
 static std::vector<float> g_extFbank; // 71*80
@@ -705,11 +733,11 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_feed(JNIEnv* env, jclass, jfloatArr
         char tb[32]; snprintf(tb, sizeof(tb), "%.2f,", g_emissionTimes[k]);
         times += tb;
     }
-    std::string result = "{\"partial\":\"" + text + "\",\"tokens\":" + std::to_string(g_emissions.size())
+    std::string result = "{\"partial\":\"" + jsonEscape(text) + "\",\"tokens\":" + std::to_string(g_emissions.size())
                        + ",\"blank\":" + std::to_string(g_blankCount) + ",\"ids\":\"" + ids
                        + "\",\"times\":\"" + times
-                       + "\",\"hyp\":" + std::to_string(g_hyp[0]) + "/" + std::to_string(g_hyp[1])
-                       + ",\"logits\":\"" + g_logitDiag + "\"}";
+                       + "\",\"hyp0\":" + std::to_string(g_hyp[0]) + ",\"hyp1\":" + std::to_string(g_hyp[1])
+                       + ",\"logits\":\"" + jsonEscape(g_logitDiag) + "\"}";
     return env->NewStringUTF(result.c_str());
 }
 
@@ -844,7 +872,7 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_flush(JNIEnv* env, jclass) {
     g_emissions.clear();
     g_emissionTimes.clear();
     g_blankCount = 0;
-    std::string r = "{\"text\":\"" + text + "\",\"ids\":\"" + ids + "\",\"times\":\"" + times + "\"}";
+    std::string r = "{\"text\":\"" + jsonEscape(text) + "\",\"ids\":\"" + ids + "\",\"times\":\"" + times + "\"}";
     return env->NewStringUTF(r.c_str());
 }
 
