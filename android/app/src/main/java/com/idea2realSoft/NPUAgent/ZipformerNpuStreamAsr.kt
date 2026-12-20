@@ -214,6 +214,16 @@ internal object ZipformerNpuStreamAsr {
             }
             val rms = chunk.fold(0f) { acc, v -> acc + v * v }
             val chunkRms = kotlin.math.sqrt(rms / chunk.size)
+            // Per-chunk diagnostic: log token count + the compact joiner probe for the
+            // first chunks and every 10th chunk. This makes "only the first few seconds
+            // transcribe" diagnosable without USB: a flat tokens=0 with bound!=outFloat
+            // means HTP wrote to a re-bound buffer; tokens growing but no segments means VAD.
+            if (chunks <= 3 || chunks % 10 == 0) {
+                val diag = obj.optString("logits", "")
+                val rmsTxt = String.format("%.4f", chunkRms)
+                DiagnosticLog.log("ASR-QNN", "chunk#$chunks tokens=${obj.optInt("tokens")} " +
+                    "blank=${obj.optInt("blank")} rms=$rmsTxt diag=$diag")
+            }
             if (chunkRms < 0.0005f) silentChunks++ else silentChunks = 0
             if (silentChunks >= SILENCE_CHUNKS && partial.isNotEmpty()) {
                 emitSegment()

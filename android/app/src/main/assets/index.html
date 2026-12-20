@@ -1375,15 +1375,21 @@ async function mountTileMapViewer(v) {
   const badge = v.querySelector('.tv-hd-badge');
   const loading = v.querySelector('.tv-loading');
 
-  // Cleaned WGS-84 points for the overlay (the map still works if this request fails).
+  // Cleaned WGS-84 points for the overlay. These MUST come from the same GPX the
+  // red line uses, otherwise the basemap lands somewhere unrelated to the track.
+  // On failure do not guess a centre (that caused "底图下载到不着边的地方"): flag it
+  // and let render() show an explicit error instead of fetching tiles.
   let pts = [];
+  let pointsError = '';
   try {
     const pathQ = currentGpx ? '?path=' + encodeURIComponent(currentGpx) : '';
     const r = await fetchLocal('/gpsroute-points' + pathQ, { cache: 'no-store' }, 3);
     const j = await r.json();
     if (j && j.ok && Array.isArray(j.points)) pts = j.points;
-  } catch (_) { }
+    if (j && typeof j.error === 'string') pointsError = j.error;
+  } catch (e) { pointsError = String(e && e.message ? e.message : e); }
   if (!v.isConnected || !mapEl.isConnected) return;
+  noTrackData = pts.length === 0;
 
   // Precompute the track in z16 world-pixel units relative to the track bbox centre.
   // Values stay small (a few thousand..tens of thousands px) so transforms stay precise.
@@ -1421,6 +1427,8 @@ async function mountTileMapViewer(v) {
   const MAX_TILES_PER_LAYER = 160;
   let W = 0, H = 0;
   let zoom = 15, cu = 0.5, cv = 0.5, fitZoom = 14;
+  let noTrackData = false;      // true when the track points could not be loaded: never guess a map centre
+  let trackBBox = null;         // [west, south, east, north] from the same GPX, used as fit fallback
   const layers = new Map();     // zLevel -> { el, tiles: Map<'x,y',{img,x,y,used}>, pending, failed, stale, staleAt }
   const pointers = new Map();
   let panLast = null, pinch = null;
@@ -1436,7 +1444,21 @@ async function mountTileMapViewer(v) {
     H = Math.max(1, Math.round(r.height));
   }
   function computeFit() {
-    if (!tb) { fitZoom = 5; cu = 0.7917; cv = 0.398; return; } // no points: centre on China
+    // No usable track points: NEVER silently fall back to a hard-coded China centre —
+    // that downloaded a basemap thousands of km away from the track ("底图不着边").
+    // Instead anchor to the GPX bbox reported by the server (the same source the red
+    // line uses); if that is unavailable too, keep the camera but flag the error so
+    // render() shows a visible message instead of fetching tiles at a wrong place.
+    if (!tb) {
+      if (trackBBox && trackBBox.length === 4) {
+        const [w, s, e, n] = trackBBox;
+        tb = { u0: mercU(w), u1: mercU(e), v0: mercV(n), v1: mercV(s) };
+      } else {
+        noTrackData = true;
+        fitZoom = 5; cu = 0.5; cv = 0.5;
+        return;
+      }
+    }
     const pad = 0.16;
     const su = Math.max(tb.u1 - tb.u0, 1e-7), sv = Math.max(tb.v1 - tb.v0, 1e-7);
     const fitScale = Math.min((W * (1 - pad * 2)) / (su * 256), (H * (1 - pad * 2)) / (sv * 256));
@@ -1515,6 +1537,22 @@ async function mountTileMapViewer(v) {
     if (destroyed || !mapEl.isConnected) return;
     if (!W || !H) measure();
     if (loading && loading.parentNode) loading.remove();
+    // Never fetch a basemap when the track points failed to load: the old code
+    // silently centred on China and downloaded tiles far from the real track.
+    if (noTrackData) {
+      tilesHost.innerHTML = '';
+      let err = v.querySelector('.tv-no-track');
+      if (!err) {
+        err = document.createElement('div');
+        err.className = 'tv-no-track';
+        err.style.cssText = 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#ff9a8a;font-size:13px;text-align:center;padding:20px;z-index:99';
+        mapEl.appendChild(err);
+      }
+      err.textContent = '无法获取轨迹坐标，底图未加载（避免下载到错误位置）' +
+        (pointsError ? '：' + pointsError.slice(0, 120) : '') + '。请关闭后重试，或先做一次轨迹分析。';
+      if (badge) badge.textContent = '底图未加载 · 无轨迹坐标';
+      return;
+    }
     const wp = worldPx();
     const ox = W / 2 - cu * wp;
     const oy = H / 2 - cv * wp;

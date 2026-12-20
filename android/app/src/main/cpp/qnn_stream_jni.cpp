@@ -706,10 +706,21 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_feed(JNIEnv* env, jclass, jfloatArr
         }
         int best = 0; float bv = logit[0];
         for (int k = 1; k < 6254; ++k) if (logit[k] > bv) { bv = logit[k]; best = k; }
-        // diagnostic: log per-frame top token + blank logit for first chunk
-        if (g_chunkIdx <= 1) {
-            char dbg[96];
-            snprintf(dbg, sizeof(dbg), "T%d:top=%d(%.2f) blank=%.2f | ", t, best, bv, logit[g_blank]);
+        // diagnostic: EVERY chunk, first 2 frames — top token + blank logit + a
+        // second read via the bound clientBuf. A mismatch (outFloat max vs
+        // outFloatBound max) means HTP wrote the result to a re-bound buffer and
+        // we are reading a stale/zero one — the prime suspect for "only the first
+        // few seconds transcribe". Compact so a 30s take stays under log limits.
+        if (t < 2) {
+            float* logitBound = outFloatBound(g_join, "logit");
+            float bvBound = logitBound ? logitBound[0] : 0.0f;
+            int bestBound = 0;
+            if (logitBound) {
+                for (int k = 1; k < 6254; ++k) if (logitBound[k] > bvBound) { bvBound = logitBound[k]; bestBound = k; }
+            }
+            char dbg[160];
+            snprintf(dbg, sizeof(dbg), "c%uT%d top=%d(%.1f) blank=%.1f bound=%d(%.1f) | ",
+                     (unsigned)(g_chunkIdx-1), t, best, bv, logit[g_blank], bestBound, bvBound);
             g_logitDiag += dbg;
         }
         if (best != g_blank) {
