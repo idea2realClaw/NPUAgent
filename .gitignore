@@ -255,3 +255,6 @@ third_party/whisper.cpp/
 .qnn-poc/
 
 .DS_Store
+
+# 本机 Zipformer 测试与下载产物（1.6 GB，不入库；正式模型在 assets/zipformer）
+.tmp_models/

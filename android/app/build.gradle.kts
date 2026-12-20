@@ -31,6 +31,8 @@ android {
                 arguments += "-DPREBUILT_LIB_DIR=android_aarch64"
                 arguments += "-DHEXAGON_SDK_ROOT=$hexagonSdkRoot"
                 arguments += "-DHEXAGON_TOOLS_ROOT=$hexagonToolsRoot"
+                val qnnIncludeRoot = (project.findProperty("qnnIncludeRoot") as String?) ?: "C:/Qualcomm/AIStack/QAIRT/2.48.40.260702/include/QNN"
+                arguments += "-DQNN_INCLUDE_ROOT=$qnnIncludeRoot"
             }
         }
     }
@@ -56,6 +58,12 @@ android {
     }
     buildFeatures { buildConfig = true }
     packaging { jniLibs { useLegacyPackaging = true } }
+
+    // The bundled QNN context binaries are ~157 MiB and already incompressible.
+    // Keep them stored in the APK so first-run staging is a plain file copy.
+    aaptOptions {
+        noCompress("bin")
+    }
 
     // Stable artifact name. Android identifies an app by applicationId + signing key,
     // never by the APK file name, so keep the output predictable for adb install.

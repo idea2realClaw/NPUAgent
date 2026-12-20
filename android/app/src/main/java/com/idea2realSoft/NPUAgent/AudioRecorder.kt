@@ -63,12 +63,44 @@ internal object AudioRecorder {
     // Optional system-audio source (MediaProjection playback capture). Null = mic-only.
     @Volatile private var sysAudio: SystemAudioCapture? = null
     @Volatile private var sysAudioFrames = 0
+    // MeetingRecording-style live ASR: feed the same PCM stream to the NPU
+    // while recording; no WAV file is involved in the recognition path.
+    @Volatile private var npuAsrEnabled = true
+    @Volatile private var npuAsrStarted = false
 
     /** Attach/detach the optional system-audio capture source (set from the MediaProjection grant). */
     fun setSystemAudioCapture(cap: SystemAudioCapture?) {
         sysAudio = cap
     }
     fun hasSystemAudio(): Boolean = sysAudio != null
+
+    /** Enable/disable real-time Zipformer NPU ASR for subsequent recordings. */
+    fun setNpuAsrEnabled(enabled: Boolean) { npuAsrEnabled = enabled }
+    fun isNpuAsrEnabled(): Boolean = npuAsrEnabled
+
+    private fun saveNpuAsrTranscript(app: Context) {
+        val liveSinkUsed = ZipformerNpuStreamAsr.hasLiveTranscript()
+        val text = ZipformerNpuStreamAsr.finish()
+        if (text.isBlank()) return
+        // Segments were appended to the txt as they finalized. Rewriting it here
+        // would truncate and, under SAF, could create a duplicate file. The live
+        // file already contains every segment including the final flush.
+        if (liveSinkUsed) {
+            Log.i(TAG, "NPU streaming transcript saved live (appended per segment): ${text.lines().size} lines")
+            return
+        }
+        try {
+            val target = Recordings.createForWrite(app, "Rec_${currentStamp}.txt", "text/plain")
+                ?: throw IllegalStateException("无法创建实时识别结果文件")
+            target.openOutput(app)?.use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+            }
+            Log.i(TAG, "NPU streaming transcript saved: ${target.displayPath}")
+        } catch (e: Exception) {
+            Log.w(TAG, "save NPU streaming transcript failed: ${e.message}")
+        }
+    }
 
     fun hasPermission(context: Context): Boolean =
         context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -144,6 +176,19 @@ internal object AudioRecorder {
             val sysStarted = sys?.start() == true
             sysAudioFrames = 0
 
+            // Start the real-time NPU ASR before the capture loop begins. Any
+            // failure is non-fatal: recording continues with the file-based
+            // CPU/QNN fallback used by AsrEngine.
+            npuAsrStarted = false
+            if (npuAsrEnabled) {
+                // Pass the target txt name so each finalized segment is appended
+                // live; the file survives even if the app is killed mid-recording.
+                val r = JSONObject(ZipformerNpuStreamAsr.start(app, transcriptName = "Rec_${currentStamp}.txt"))
+                npuAsrStarted = r.optBoolean("ok", false)
+                Log.i(TAG, "NPU streaming ASR start ok=$npuAsrStarted ${r.optString("error", "")}")
+                DiagnosticLog.log("ASR-QNN", "recording start stream=$npuAsrStarted")
+            }
+
             recording.set(true)
             val encoder = AacEncoder(m4aFile, SAMPLE_RATE, AAC_BITRATE)
             val t = Thread({
@@ -170,6 +215,9 @@ internal object AudioRecorder {
                                     sysAudioFrames += m
                                 }
                             }
+                            // MeetingRecording-style: consume the same mixed PCM
+                            // stream for live ASR; no WAV round-trip is involved.
+                            if (npuAsrStarted) ZipformerNpuStreamAsr.feedPcm16(buffer, n)
                             val bytes = ByteArray(n * 2)
                             for (i in 0 until n) {
                                 val s = buffer[i].toInt()
@@ -204,6 +252,10 @@ internal object AudioRecorder {
                     if (sysStarted) sys?.stop()
                     try { pcmOut.close() } catch (_: Exception) { }
                     encoder.finish()
+                    if (npuAsrStarted) {
+                        lockHolderContext?.let { saveNpuAsrTranscript(it) }
+                        npuAsrStarted = false
+                    }
                     val encErr = encoder.error
                     if (encErr.isNotEmpty()) m4aError = encErr
                     // If the loop ended on its own (e.g. read error), reflect that in status;
@@ -353,6 +405,8 @@ internal object AudioRecorder {
             .put("sys_audio", sysAudio != null)
             .put("sys_audio_frames", sysAudioFrames)
             .put("sys_stats", sysAudio?.statsJson() ?: JSONObject())
+            .put("npu_asr_enabled", npuAsrEnabled)
+            .put("npu_asr_active", ZipformerNpuStreamAsr.isActive())
             .put("error", lastError)
             .toString()
     }

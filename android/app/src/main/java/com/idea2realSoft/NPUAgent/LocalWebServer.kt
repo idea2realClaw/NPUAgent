@@ -100,6 +100,11 @@ internal class LocalWebServer(
                 // and status probe. Both under /api/ so they require the local token.
                 path == "/api/tianditu/status" && session.method == Method.GET -> tiandituStatus()
                 path == "/api/tianditu/unlock" && session.method == Method.POST -> tiandituUnlock(session)
+                // Live Zipformer NPU ASR (MeetingRecording-style in-memory PCM stream).
+                path == "/api/asr-stream/status" && session.method == Method.GET ->
+                    json(ZipformerNpuStreamAsr.statusJson().put("ok", true))
+                path == "/api/asr-stream/text" && session.method == Method.GET ->
+                    json(ZipformerNpuStreamAsr.textJson())
                 // High-resolution track image backed by Tianditu online tiles (uses the unlocked key).
                 path == "/gpsroute-hd-image" && session.method == Method.GET -> gpsRouteHdImage(session)
                 // Slippy-map basemap tile for the WebView tile layer (lazy fetch + SAF cache).

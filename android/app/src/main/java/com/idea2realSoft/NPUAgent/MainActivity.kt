@@ -392,6 +392,21 @@ class MainActivity : Activity() {
                 @JavascriptInterface
                 fun recordingStatus(): String = AudioRecorder.statusJson()
 
+                /** Real-time Zipformer NPU ASR status (partial text + chunk count). */
+                @JavascriptInterface
+                fun zipformerStreamStatus(): String = ZipformerNpuStreamAsr.statusJson()
+                    .put("enabled", AudioRecorder.isNpuAsrEnabled()).toString()
+
+                @JavascriptInterface
+                fun zipformerStreamText(): String = ZipformerNpuStreamAsr.textJson().toString()
+
+                /** Enable/disable MeetingRecording-style live NPU ASR (default on). */
+                @JavascriptInterface
+                fun setNpuStreamAsr(enabled: Boolean): String {
+                    AudioRecorder.setNpuAsrEnabled(enabled)
+                    return org.json.JSONObject().put("ok", true).put("enabled", enabled).toString()
+                }
+
                 /** Current ASR backend: "qnn" (NPU-first, default) / "cpu" / "vulkan". */
                 @JavascriptInterface
                 fun asrBackend(): String = org.json.JSONObject()
@@ -599,6 +614,20 @@ class MainActivity : Activity() {
                     if (res.optBoolean("too_short", false)) return res.toString()
                     val wavUri = AudioRecorder.latestWav().optString("uri", "")
                     val wavName = res.optString("path", "").substringAfterLast('/')
+                    // MeetingRecording-style live NPU ASR already wrote the .txt
+                    // while audio was captured. Do not overwrite it with the
+                    // file-based CPU/QNN fallback.
+                    val streamed = ZipformerNpuStreamAsr.takeLastResult()
+                    if (streamed != null) {
+                        streamed.put("file", wavName).put("source", "recording")
+                        val payload = streamed.toString()
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                webView.evaluateJavascript("window.onAsrResult($payload)", null)
+                            }
+                        }
+                        return res.toString()
+                    }
                     val ctx = this@MainActivity.applicationContext
                     Thread({
                         try {

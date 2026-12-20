@@ -730,6 +730,29 @@ while ($listener.IsListening) {
             $json = @{ ok = $true; result = (Get-ChatById ([string]$ctx.Request.QueryString['id'])) } | ConvertTo-Json -Depth 6 -Compress
             $bytes = [Text.Encoding]::UTF8.GetBytes($json)
             $res.ContentType = 'application/json; charset=utf-8'
+        } elseif ($path -eq '/agent' -or $path -eq '/agent/') {
+            # Windows 原生应用的 myAgent 风格界面（深色主题 + 侧栏 + 滑出面板）。
+            $agentPage = Join-Path $root 'windows\ui\index.html'
+            if (Test-Path $agentPage) {
+                $bytes = [IO.File]::ReadAllBytes($agentPage)
+                $res.ContentType = 'text/html; charset=utf-8'
+            } else {
+                $res.StatusCode = 404
+                $bytes = [Text.Encoding]::UTF8.GetBytes('windows\ui\index.html not found')
+            }
+        } elseif ($path -eq '/agent.js') {
+            # 复用根目录 index.html 的核心 JS（工具循环 / SSE / 记忆注入 / 上下文裁剪），
+            # 只取 <script> ... </script> 里的正文，避免两份实现漂移。
+            try {
+                $core = [IO.File]::ReadAllText((Join-Path $root 'index.html'), [Text.Encoding]::UTF8)
+                $m = [regex]::Match($core, '(?s)<script>\s*([\s\S]*?)\s*</script>')
+                $js = if ($m.Success) { $m.Groups[1].Value } else { '' }
+                $bytes = [Text.Encoding]::UTF8.GetBytes($js)
+                $res.ContentType = 'application/javascript; charset=utf-8'
+            } catch {
+                $res.StatusCode = 500
+                $bytes = [Text.Encoding]::UTF8.GetBytes('agent.js extraction failed: ' + $_.Exception.Message)
+            }
         } elseif ($path -eq '/' -or $path -eq '/index.html') {
             $bytes = [IO.File]::ReadAllBytes((Join-Path $root 'index.html'))
             $res.ContentType = 'text/html; charset=utf-8'

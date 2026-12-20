@@ -48,6 +48,32 @@
                 <action android:name="com.idea2realSoft.NPUAgent.QNN_SELFTEST" />
             </intent-filter>
         </receiver>
+        <!-- Diagnostic: adb-triggerable streaming QNN Zipformer ASR self-test. -->
+        <receiver
+            android:name=".StreamingAsrSelfTest"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.idea2realSoft.NPUAgent.STREAM_SELFTEST" />
+            </intent-filter>
+        </receiver>
+        <activity
+            android:name=".StreamingAsrSelfTestActivity"
+            android:exported="true"
+            android:label="Stream ASR SelfTest" />
+        <activity
+            android:name=".QnnProbeActivity"
+            android:exported="true"
+            android:label="QNN Probe" />
+        <activity
+            android:name=".QnnAsrSelfTestActivity"
+            android:exported="true"
+            android:label="QNN ASR SelfTest" />
+        <activity
+            android:name=".ZipformerStreamSelfTestActivity"
+            android:exported="true"
+            android:label="Zipformer Stream SelfTest" />
+        <uses-native-library android:name="libQnnHtp.so" android:required="false" />
+        <uses-native-library android:name="libQnnSystem.so" android:required="false" />
         <!-- FastRPC library needed by the Hexagon HTP backend on Android 12+. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <!-- Vulkan loader (Adreno GPU) used by whisper.cpp ASR. -->

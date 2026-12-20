@@ -38,3 +38,16 @@ target_compile_options(local_llm_android PRIVATE -Wall -Wextra -Wno-unused-param
 # namespace cannot dlopen vendor libOpenCL.so; ASR uses whisper.cpp + Vulkan instead.
 # libwhisper_asr.so and its libwgml*/libwhisper.so deps are prebuilt into jniLibs/arm64-v8a/
 # (see docs/WHISPER_ASR.md); they are NOT built here to keep the llama.cpp ggml isolated.
+
+# ---- Direct QNN C API streaming ASR (bypasses sherpa-onnx layout assumption) ----
+# QNN C API is header-only function tables; backend/system .so are dlopen'd at runtime.
+# QNN_INCLUDE_ROOT points at a QAIRT install's include/QNN directory.
+if(DEFINED QNN_INCLUDE_ROOT AND EXISTS "${QNN_INCLUDE_ROOT}")
+    add_library(qnn_stream_jni SHARED qnn_stream_jni.cpp)
+    target_include_directories(qnn_stream_jni PRIVATE "${QNN_INCLUDE_ROOT}")
+    target_link_libraries(qnn_stream_jni PRIVATE android log dl)
+    target_compile_options(qnn_stream_jni PRIVATE -Wall -Wno-unused-parameter)
+    message(STATUS "QNN streaming JNI enabled with headers: ${QNN_INCLUDE_ROOT}")
+else()
+    message(WARNING "QNN_INCLUDE_ROOT not set; qnn_stream_jni will NOT be built")
+endif()

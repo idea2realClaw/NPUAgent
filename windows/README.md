@@ -1,8 +1,46 @@
 # NPUAgent Windows（原生应用 · llama.cpp 推理）
 
+参考 myAgent 的界面风格（深色空蓝黑 + 紫色主色、顶栏 + 左侧导航 + 滑出面板 + 聊天气泡）做的
+全屏 WebView2 版本。默认启动这个 myAgent 风格界面；需要旧的「左设置 / 右对话」布局时，
+运行 `NPUAgent.exe --classic` 或 `Start-NPUAgent.ps1 -Classic`。
+
+## 默认界面（myAgent 风格）
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ 顶栏  🤖 NPUAgent  llama.cpp · 模型徽章 · 时钟 · 状态灯 · 主题 │
+├────────────┬─────────────────────────────────────────────────┤
+│ 侧栏       │ 聊天气泡区（SSE 流式 / Thinking / 工具调用面板）  │
+│ Chat +     │                                                 │
+│ Skills     │                                                 │
+│ Memory     │                                                 │
+│ Settings   ├─────────────────────────────────────────────────┤
+│ Logs       │ 输入框 · 图片附件 · 发送/停止                    │
+│ 最近会话   │                                                 │
+└────────────┴─────────────────────────────────────────────────┘
+```
+
+- **设置收进 Settings 滑出面板**：模型下拉、mmproj、推理后端（OpenCL/CPU/Vulkan）、
+  GPU 卸载层数、上下文、加载/停止按钮、GPU 信息、温度/max_tokens/流式/工具开关。
+- **桥接**：页面 `window.chrome.webview.postMessage(JSON)` → C# `AgentBridge` → `LlamaEngine` /
+  `WebServer`；回复经 `window.__agentReply`，引擎状态经 `window.__agentPush`。
+- **核心聊天逻辑不重写**：`windows/ui/index.html` 通过 `/agent.js` 直接加载根目录 `index.html`
+  的 `<script>` 正文（工具循环 / SSE / 长期记忆注入 / 上下文裁剪 / SQLite 保存），避免两份实现漂移。
+- 启动时按 `app-config.json` 自动加载模型；`autoLoad=0` 可关闭自动加载。
+- 深色/浅色主题、最近会话、Skills/Memory/Logs 面板均由页面直接读 serve.ps1 的本地端点。
+
+## 一键启动
+
+```powershell
+.\windows\Start-NPUAgent.ps1              # myAgent 风格（默认）
+.\windows\Start-NPUAgent.ps1 -Classic     # 旧版左设置/右对话
+```
+
+## 旧版架构（--classic）
+
 参考 macOS 版的「原生壳 + WebView + 本地服务 + 内嵌 llama.cpp」架构，左边设置、右边对话。
 
-## 架构
+## 架构（旧版）
 
 ```
 ┌─────────────────────────┬──────────────────────────────────┐
@@ -145,7 +183,10 @@ Vulkan 后端仅在界面上作为「实验」保留，供复现对比；**GPU �
 
 | 文件 | 作用 |
 |---|---|
-| `src/MainForm.cs` | 左设置 + 右 WebView2 界面、启动流程 |
+| `ui/index.html` | **myAgent 风格界面**（深色主题 + 侧栏 + 滑出面板 + 桥接脚本） |
+| `src/AgentForm.cs` | 全屏 WebView2 宿主，加载 `/agent`，WebMessage 桥接 |
+| `src/AgentBridge.cs` | JS ↔ 引擎控制的 JSON 桥（加载/停止模型、模型列表、日志、设置） |
+| `src/MainForm.cs` | 旧版左设置 + 右 WebView2 界面（`--classic`） |
 | `src/LlamaEngine.cs` | llama-server 子进程管理（OpenCL/Vulkan/CPU 三后端切换、健康检查） |
 | `src/WebServer.cs` | serve.ps1 子进程 + config.json 写入 |
 | `src/Program.cs` | WinForms 入口 |

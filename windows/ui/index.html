@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NPUAgent · Agent WebUI</title>
+<style>
+:root{
+  --bg:#0c0e14;--bg2:#14161e;--bg3:#1a1e2b;--bg4:#232838;--hover:#272b3d;--input:#1a1e2b;
+  --border:#2a3050;--border-light:#3a4468;
+  --text:#e4e6f2;--text2:#9ba3c2;--text3:#6b7396;
+  --accent:#7c6af7;--accent2:#a78bfa;--accent-hover:#9488ff;--accent-light:rgba(124,106,247,.18);
+  --green:#34d399;--yellow:#fbbf24;--red:#f87171;--blue:#60a5fa;
+  --user-bubble:var(--accent);--user-text:#fff;--ai-bubble:var(--bg3);--ai-text:var(--text);
+  --radius:10px;--radius-sm:6px;--radius-lg:14px;
+  --font-sans:"Segoe UI","Microsoft YaHei",Inter,system-ui,sans-serif;
+  --font-mono:"JetBrains Mono","Cascadia Code",Consolas,monospace;
+}
+body.light{
+  --bg:#f5f6fa;--bg2:#fff;--bg3:#f0f2f8;--bg4:#e8eaf2;--hover:#e4e7f0;--input:#fff;
+  --border:#dde1f0;--border-light:#c8cde8;
+  --text:#1a1d2e;--text2:#5a6080;--text3:#8a90ac;
+  --accent:#6c5ce7;--accent2:#7c6af7;--accent-light:rgba(108,92,231,.12);
+  --ai-bubble:#fff;--user-bubble:#6c5ce7;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--text);font:14px/1.6 var(--font-sans);overflow:hidden}
+#app{display:grid;grid-template-rows:48px 1fr auto;grid-template-columns:236px 1fr;height:100vh}
+/* topbar */
+#topbar{grid-column:1/3;grid-row:1;display:flex;align-items:center;gap:10px;padding:0 16px;
+  background:var(--bg2);border-bottom:1px solid var(--border);z-index:30}
+#topbar .logo{display:flex;align-items:center;gap:9px;font-weight:700;font-size:15px;white-space:nowrap}
+#topbar .logo img{width:26px;height:26px;object-fit:contain}
+#topbar .logo .glyph{width:26px;height:26px;border-radius:8px;display:grid;place-items:center;background:var(--accent-light);font-size:15px}
+.badge{font-size:11px;padding:3px 9px;border-radius:999px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);white-space:nowrap}
+.badge.accent{border-color:var(--accent);color:var(--accent2);background:var(--accent-light)}
+.spacer{margin-left:auto}
+#clock{font:12px var(--font-mono);color:var(--text3)}
+#statusDot{width:9px;height:9px;border-radius:50%;background:var(--text3);flex-shrink:0}
+#statusDot.ok{background:var(--green)}#statusDot.warn{background:var(--yellow)}#statusDot.bad{background:var(--red)}
+.theme-btn{width:26px;height:26px;padding:0;border-radius:6px;font-size:13px;background:var(--bg3);color:var(--text2)}
+/* sidebar */
+#sidebar{grid-column:1;grid-row:2/4;background:var(--bg2);border-right:1px solid var(--border);
+  display:flex;flex-direction:column;overflow:hidden;z-index:20}
+.side-sec{padding:12px;border-bottom:1px solid var(--border)}
+.side-sec.grow{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.side-label{font-size:10.5px;color:var(--text3);font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:8px}
+.chat-new{display:flex;gap:8px}
+.nav-btn{flex:1;display:flex;align-items:center;gap:8px;padding:8px 10px;border-radius:var(--radius-sm);
+  border:1px solid transparent;background:var(--bg3);color:var(--text2);font-size:12.5px;cursor:pointer;text-align:left}
+.nav-btn:hover{border-color:var(--accent);color:var(--accent2);background:var(--hover)}
+.nav-btn.active{border-color:var(--accent);color:var(--accent2);background:var(--accent-light)}
+.nav-btn .ic{width:18px;text-align:center}
+.new-chat-btn{width:36px;border-radius:var(--radius-sm);border:1px solid var(--accent);background:var(--accent);color:#fff;font-size:18px;cursor:pointer}
+.nav-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.nav-grid .nav-btn{justify-content:flex-start}
+#recent-list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;padding-right:2px}
+.recent-item{padding:7px 9px;border-radius:var(--radius-sm);border:1px solid transparent;cursor:pointer;
+  color:var(--text2);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.recent-item:hover{background:var(--hover);color:var(--text);border-color:var(--border)}
+/* slide panels */
+.panels-container{position:fixed;left:236px;top:48px;bottom:0;width:400px;z-index:25;pointer-events:none}
+.slide-panel{position:absolute;inset:0;background:var(--bg2);border-right:1px solid var(--border);
+  transform:translateX(-105%);transition:transform .18s ease;pointer-events:auto;display:flex;flex-direction:column;box-shadow:12px 0 30px rgba(0,0,0,.25)}
+.slide-panel.open{transform:none}
+.panel-header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--border)}
+.panel-header h3{margin:0;font-size:14px;font-weight:650}
+.panel-close-btn{width:26px;height:26px;padding:0;border-radius:6px;background:var(--bg3);color:var(--text2);cursor:pointer}
+.panel-content{padding:14px 16px;overflow-y:auto;flex:1}
+.panel-content pre{margin:0;white-space:pre-wrap;word-break:break-word;font:12px/1.6 var(--font-mono);color:var(--text2)}
+.field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+.field label{font-size:11px;color:var(--text2);font-weight:650}
+.field input,.field select,.field textarea{width:100%;font:13px var(--font-sans);padding:7px 9px;border-radius:var(--radius-sm);
+  border:1px solid var(--border);background:var(--input);color:var(--text)}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent);outline:none}
+.chk{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text2);margin:8px 0}
+.chk input{accent-color:var(--accent)}
+.btn{padding:7px 12px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg3);color:var(--text);cursor:pointer;font-size:12px}
+.btn:hover{border-color:var(--accent);color:var(--accent2)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:650}
+.btn.danger{border-color:var(--red);color:var(--red)}
+.btn-row{display:flex;gap:8px;margin:10px 0}
+.btn-row .btn{flex:1}
+.hintline{font-size:11px;color:var(--text3);margin:6px 0 12px}
+/* main chat */
+#main{grid-column:2;grid-row:2;overflow-y:auto;padding:20px 24px;background:radial-gradient(circle at 20% 0,var(--accent-light),transparent 30%),var(--bg)}
+#banner{display:none;margin:0 0 14px;padding:9px 12px;font-size:12.5px;border-radius:var(--radius-sm);
+  background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.45);color:var(--red)}
+#banner.show{display:block}
+#banner code{background:var(--bg3);padding:1px 5px;border-radius:4px}
+#chat{max-width:880px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
+.empty{text-align:center;color:var(--text2);margin-top:14vh;font-size:14px}
+.empty .welcome-icon{font-size:40px;margin-bottom:8px}
+.empty h2{font-size:18px;margin:0 0 6px;color:var(--text)}
+.empty p{color:var(--text3);margin:0 0 18px}
+.quick-prompts{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+.quick-btn{padding:7px 12px;border-radius:999px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-size:12px;cursor:pointer}
+.quick-btn:hover{border-color:var(--accent);color:var(--accent2)}
+.msg{display:flex;gap:12px;align-items:flex-start}
+.msg::before{content:"🤖";width:32px;height:32px;border-radius:50%;display:grid;place-items:center;flex-shrink:0;
+  background:var(--bg4);font-size:15px}
+.msg.user{flex-direction:row-reverse}
+.msg.user::before{content:"👤";background:var(--accent)}
+.msg-content{display:flex;flex-direction:column;align-items:flex-start;max-width:min(760px,86%)}
+.msg.user .msg-content{align-items:flex-end}
+.bubble{padding:11px 15px;border-radius:var(--radius);background:var(--ai-bubble);color:var(--ai-text);
+  border:1px solid var(--border);line-height:1.7;white-space:pre-wrap;word-break:break-word;width:100%}
+.msg:not(.user) .bubble{border-bottom-left-radius:4px}
+.msg.user .bubble{background:var(--user-bubble);color:var(--user-text);border-color:transparent;border-bottom-right-radius:4px}
+.bubble img{max-width:260px;max-height:200px;border-radius:8px;margin-bottom:8px;display:block}
+.stats{color:var(--text3);font-size:11px;margin-top:5px}
+.msg.user .stats{text-align:right}
+.think{color:var(--text2);font-size:12px;border-left:3px solid var(--accent);padding:2px 0 2px 10px;margin-bottom:8px;white-space:pre-wrap}
+.think summary{cursor:pointer;color:var(--text3)}
+.bubble code{background:var(--accent-light);color:var(--accent2);padding:1px 5px;border-radius:4px;font-family:var(--font-mono);font-size:12.5px}
+.bubble pre{background:var(--bg);border:1px solid var(--border);padding:10px;border-radius:8px;overflow-x:auto;margin:8px 0}
+.bubble pre code{padding:0;background:none;color:var(--text)}
+.tool-call-panel{margin:8px 0;padding:10px;border-radius:var(--radius);border:1px solid rgba(251,191,36,.4);background:rgba(251,191,36,.07)}
+.tool-call-title{color:var(--yellow);font-size:12px;font-weight:700;margin-bottom:8px}
+.tool-call-box{margin-top:6px;padding:8px;border-radius:var(--radius-sm);border:1px solid var(--border);background:var(--bg)}
+.tool-call-label{color:var(--text3);font-size:10px;font-weight:750;letter-spacing:.05em;text-transform:uppercase;margin-bottom:4px}
+.tool-call-content{max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--text2);font:11.5px/1.55 var(--font-mono)}
+.answer-summary{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.answer-summary-title{color:var(--accent2);font-weight:750;margin-bottom:5px}
+.thinking{display:inline-flex;gap:2px;color:var(--text2);font-weight:600}
+.thinking-dots span{animation:blink 1.2s infinite;color:var(--accent)}
+.thinking-dots span:nth-child(2){animation-delay:.2s}.thinking-dots span:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,80%,100%{opacity:.2}40%{opacity:1}}
+#scrollFab{position:fixed;right:24px;bottom:132px;width:34px;height:34px;border-radius:50%;border:1px solid var(--border);
+  background:var(--bg4);color:var(--text2);cursor:pointer;z-index:15;display:none}
+/* input */
+#input-area{grid-column:2;grid-row:3;padding:10px 24px 16px;border-top:1px solid var(--border);background:var(--bg2)}
+.compose{max-width:880px;margin:0 auto}
+#preview{display:none;margin-bottom:8px;position:relative;width:max-content}
+#preview.show{display:block}
+#preview img{height:58px;border-radius:6px;border:1px solid var(--border)}
+#preview button{position:absolute;top:-8px;right:-8px;width:20px;height:20px;padding:0;border-radius:50%;line-height:16px}
+.input-row{display:flex;gap:8px;align-items:flex-end}
+#input{flex:1;resize:none;min-height:42px;max-height:150px;border-radius:12px;background:var(--input);border:1px solid var(--border);color:var(--text);padding:10px 12px}
+#input:focus{border-color:var(--accent);outline:none}
+.icon-btn{width:42px;height:42px;border-radius:10px;padding:0;font-size:16px}
+#send.primary,#stop{height:42px;border-radius:10px;padding:0 18px;font-weight:650}
+#stop{display:none;background:var(--red);border-color:var(--red);color:#fff}
+.input-hint{color:var(--text3);font-size:11px;margin-top:6px}
+/* settings hidden core inputs: keep in DOM but out of sight */
+.core-hidden{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+</style>
+</head>
+<body>
+<div id="app">
+  <header id="topbar">
+    <div class="logo"><span class="glyph">🤖</span>NPUAgent</div>
+    <span class="badge accent" id="providerBadge">llama.cpp</span>
+    <span class="badge" id="modelBadge" title="当前模型">—</span>
+    <span class="badge" id="contextBadge" title="上下文窗口">ctx —</span>
+    <span class="spacer"></span>
+    <span id="clock">--:--:--</span>
+    <span id="status" class="warn" title="推理引擎连接状态">检测中…</span>
+    <span id="statusDot" class="warn"></span>
+    <button class="theme-btn" id="themeDark" title="深色主题">🌙</button>
+    <button class="theme-btn" id="themeLight" title="浅色主题">☀️</button>
+  </header>
+
+  <nav id="sidebar">
+    <div class="side-sec">
+      <div class="chat-new">
+        <button class="nav-btn active" id="navChat"><span class="ic">💬</span>Chat</button>
+        <button class="new-chat-btn" id="newChat" title="新对话">+</button>
+      </div>
+    </div>
+    <div class="side-sec">
+      <div class="nav-grid">
+        <button class="nav-btn" data-panel="skills"><span class="ic">📚</span>Skills</button>
+        <button class="nav-btn" data-panel="memory"><span class="ic">🧠</span>Memory</button>
+        <button class="nav-btn" data-panel="settings"><span class="ic">⚙️</span>Settings</button>
+        <button class="nav-btn" data-panel="logs"><span class="ic">📄</span>Logs</button>
+      </div>
+    </div>
+    <div class="side-sec grow">
+      <div class="side-label">Recent chats</div>
+      <div id="recent-list"></div>
+    </div>
+  </nav>
+
+  <div class="panels-container">
+    <div class="slide-panel" id="panel-skills">
+      <div class="panel-header"><h3>Available skills</h3><button class="panel-close-btn" data-close="skills">✕</button></div>
+      <div class="panel-content"><pre id="skillsText">加载中…</pre></div>
+    </div>
+    <div class="slide-panel" id="panel-memory">
+      <div class="panel-header"><h3>Long-term memory</h3><button class="panel-close-btn" data-close="memory">✕</button></div>
+      <div class="panel-content">
+        <div class="side-label">Soul.md</div><pre id="soulText">加载中…</pre>
+        <div class="side-label" style="margin-top:16px">memory.md</div><pre id="memoryText">加载中…</pre>
+      </div>
+    </div>
+    <div class="slide-panel" id="panel-settings">
+      <div class="panel-header"><h3>Settings · 推理引擎</h3><button class="panel-close-btn" data-close="settings">✕</button></div>
+      <div class="panel-content">
+        <div class="field"><label>模型 (data\models 下的 .gguf)</label>
+          <select id="engineModel"></select>
+          <input id="modelPath" placeholder="或粘贴 GGUF 完整路径" spellcheck="false">
+        </div>
+        <div class="field"><label>mmproj（视觉，可选）</label><input id="mmprojPath" placeholder="留空则纯文本模型" spellcheck="false"></div>
+        <div class="field"><label>推理后端</label>
+          <select id="engineBackend">
+            <option value="opencl">OpenCL · Adreno（推荐）</option>
+            <option value="cpu">CPU（稳定）</option>
+            <option value="vulkan">Vulkan（实验）</option>
+          </select>
+        </div>
+        <div class="field"><label>GPU 卸载层数</label>
+          <select id="engineLayers"><option value="-1">-1 · 全部</option><option value="8">8</option><option value="16">16</option><option value="0">0 · 纯 CPU</option></select>
+        </div>
+        <div class="field"><label>上下文长度</label>
+          <select id="engineCtx"><option>4096</option><option>8192</option><option selected>32000</option><option>65536</option></select>
+        </div>
+        <div class="btn-row">
+          <button class="btn primary" id="engineLoad">加载模型</button>
+          <button class="btn danger" id="engineStop">停止模型</button>
+        </div>
+        <div class="hintline" id="engineStatus">引擎状态：读取中…</div>
+        <div class="hintline" id="gpuInfo">GPU：检测中…</div>
+        <hr style="border-color:var(--border);margin:14px 0">
+        <div class="side-label">对话参数</div>
+        <div class="field"><label>温度</label><input id="temp" type="number" min="0" max="2" step="0.1" value="0.7"></div>
+        <div class="field"><label>max_tokens（0 = 不限）</label><input id="maxtok" type="number" min="0" step="64" value="0"></div>
+        <label class="chk"><input type="checkbox" id="stream" checked> 流式输出</label>
+        <label class="chk"><input type="checkbox" id="tools" checked> 启用工具调用</label>
+        <div class="hintline">设置保存在 windows\app-config.json；对话历史保存在 data\chats.db。</div>
+      </div>
+    </div>
+    <div class="slide-panel" id="panel-logs">
+      <div class="panel-header"><h3>引擎日志</h3><button class="panel-close-btn" data-close="logs">✕</button></div>
+      <div class="panel-content"><pre id="logsText">加载中…</pre></div>
+    </div>
+  </div>
+
+  <main id="main">
+    <div id="banner"></div>
+    <div id="chat">
+      <div class="empty" id="empty">
+        <div class="welcome-icon">🤖</div>
+        <h2>NPUAgent WebUI</h2>
+        <p>本地 llama.cpp 推理 · 技能 / 长期记忆 / 工具调用</p>
+        <div class="quick-prompts">
+          <button class="quick-btn">你有哪些技能？</button>
+          <button class="quick-btn">竺可桢有几个孩子？</button>
+          <button class="quick-btn">许负是汉代的还是唐代的？</button>
+          <button class="quick-btn">总结一下《三国志》里赤壁之战</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div id="input-area">
+    <div class="compose">
+      <div id="preview"><img id="previewImg"><button id="rmImg" title="移除">×</button></div>
+      <div class="input-row">
+        <button id="attach" class="btn icon-btn" title="上传图片">🖼</button>
+        <input type="file" id="file" accept="image/*" hidden>
+        <textarea id="input" rows="1" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <button id="send" class="btn primary">发送</button>
+        <button id="stop">停止</button>
+      </div>
+      <div class="input-hint">数据只发往本机 llama.cpp；工具由本机 WebUI 服务执行。</div>
+    </div>
+  </div>
+</div>
+<button id="scrollFab" title="滚动到底部">↓</button>
+
+<div class="core-hidden">
+  <input id="endpoint" value="http://127.0.0.1:18181">
+  <input id="model" list="modelList" autocomplete="off"><datalist id="modelList"></datalist>
+  <button id="refresh"></button><button id="clear"></button>
+  <span id="topTitle">新对话</span>
+</div>
+
+<script src="/agent.js"></script>
+<script>
+/* ===== myAgent 风格外壳：面板 / 主题 / 时钟 / 会话 / 桥接 ===== */
+const $a = id => document.getElementById(id);
+const panels = ['skills','memory','settings','logs'];
+function togglePanel(name){
+  document.querySelectorAll('.slide-panel').forEach(p=>p.classList.remove('open'));
+  document.querySelectorAll('.nav-btn[data-panel]').forEach(b=>b.classList.remove('active'));
+  const p = $a('panel-'+name);
+  if (p && !p.classList.contains('open')) {
+    p.classList.add('open');
+    const btn = document.querySelector('.nav-btn[data-panel="'+name+'"]'); if(btn) btn.classList.add('active');
+    if(name==='skills') loadSkillsText();
+    if(name==='memory') loadMemoryText();
+    if(name==='logs') loadLogs();
+  } else { $a('navChat').classList.add('active'); }
+}
+document.querySelectorAll('.nav-btn[data-panel]').forEach(b=>b.onclick=()=>togglePanel(b.dataset.panel));
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>togglePanel(b.dataset.close));
+$a('navChat').onclick=()=>{document.querySelectorAll('.slide-panel').forEach(p=>p.classList.remove('open'));document.querySelectorAll('.nav-btn').forEach(b=>b.classList.remove('active'));$a('navChat').classList.add('active');};
+
+function setTheme(light){ document.body.classList.toggle('light',!!light); localStorage.setItem('npuagent_theme', light?'light':'dark'); }
+$a('themeDark').onclick=()=>setTheme(false); $a('themeLight').onclick=()=>setTheme(true);
+if(localStorage.getItem('npuagent_theme')==='light') setTheme(true);
+setInterval(()=>{ $a('clock').textContent = new Date().toLocaleTimeString('zh-CN',{hour12:false}); },1000);
+
+$a('scrollFab').onclick=()=>{ $a('main').scrollTop=$a('main').scrollHeight; };
+$a('main').addEventListener('scroll',()=>{ const m=$a('main'); $a('scrollFab').style.display=(m.scrollHeight-m.scrollTop-m.clientHeight>200)?'block':'none'; });
+
+/* WebView2 桥接：JS -> C# (postMessage) / C# -> JS (window.__agentReply, window.__agentPush) */
+let bridgeSeq = 0; const bridgePending = new Map();
+function agentCall(action, payload){
+  return new Promise((resolve,reject)=>{
+    const id = 'b'+(++bridgeSeq);
+    bridgePending.set(id,{resolve,reject});
+    try { window.chrome.webview.postMessage(JSON.stringify(Object.assign({id,action},payload||{}))); }
+    catch(e){ bridgePending.delete(id); reject(e); }
+    setTimeout(()=>{ if(bridgePending.has(id)){ bridgePending.delete(id); reject(new Error('桥接超时: '+action)); } }, 8000);
+  });
+}
+window.__agentReply = function(id, json){
+  const p = bridgePending.get(id); if(!p) return; bridgePending.delete(id);
+  let data; try{ data = JSON.parse(json); }catch(e){ data = json; }
+  p.resolve(data);
+};
+window.__agentPush = function(json){
+  let m; try{ m = JSON.parse(json); }catch(e){ return; }
+  if(m.type==='state'){
+    $a('engineStatus').textContent = '引擎：'+(m.engine?'在线':'离线')+' · 后端：'+(m.backend||'-');
+    if(m.gpu) $a('gpuInfo').textContent = 'GPU：'+m.gpu;
+    $a('statusDot').className = m.engine?'ok':'bad';
+  }
+};
+
+async function refreshEngine(){
+  try{
+    const s = await agentCall('getState',{});
+    if(Array.isArray(s.models)){
+      const sel=$a('engineModel'); sel.innerHTML='';
+      s.models.forEach(p=>{const o=document.createElement('option');o.value=p;o.textContent=p.split(/[\\\/]/).pop();sel.appendChild(o);});
+      if(s.model){ sel.value=s.model; if(!$a('modelPath').value) $a('modelPath').value=s.model; }
+      if(s.mmproj) $a('mmprojPath').value=s.mmproj;
+    }
+    if(s.backend) $a('engineBackend').value=s.backend;
+    if(s.gpuLayers!=null) $a('engineLayers').value=String(s.gpuLayers);
+    if(s.ctx) $a('engineCtx').value=String(s.ctx);
+    if(!$a('model').value) $a('model').value=s.model||'';
+    window.__agentPush(JSON.stringify({type:'state',engine:s.engine,backend:s.backend,gpu:s.gpu}));
+  }catch(e){ $a('engineStatus').textContent='引擎状态：桥接不可用（请从 NPUAgent.exe 启动）'; }
+}
+$a('engineLoad').onclick = async ()=>{
+  const model = $a('modelPath').value.trim() || $a('engineModel').value;
+  if(!model){ alert('请先选择或填写 GGUF 模型路径'); return; }
+  $a('engineLoad').disabled=true; $a('engineStatus').textContent='正在加载模型…';
+  try{
+    const r = await agentCall('loadModel',{model,mmproj:$a('mmprojPath').value.trim(),backend:$a('engineBackend').value,
+      gpuLayers:parseInt($a('engineLayers').value),ctx:parseInt($a('engineCtx').value)});
+    $a('engineStatus').textContent = r.ok?('已加载：'+(r.model||model).split(/[\\\/]/).pop()):('加载失败：'+(r.error||'未知错误'));
+    if(r.ok){ $a('model').value=r.model||model; localStorage.setItem('gx_model',$a('model').value); await loadModels(); }
+  }catch(e){ $a('engineStatus').textContent='加载失败：'+e.message; }
+  finally{ $a('engineLoad').disabled=false; }
+};
+$a('engineStop').onclick = async ()=>{
+  try{ await agentCall('stopModel',{}); $a('engineStatus').textContent='引擎已停止'; await loadModels(); }
+  catch(e){ $a('engineStatus').textContent='停止失败：'+e.message; }
+};
+async function loadSkillsText(){ try{const r=await fetch('/skills',{cache:'no-store'});$a('skillsText').textContent=(await r.text()).trim()||'（无技能文件）';}catch(e){$a('skillsText').textContent='加载失败：'+e.message;} }
+async function loadMemoryText(){
+  try{const a=await(await fetch('/memory/soul',{cache:'no-store'})).text();$a('soulText').textContent=a.trim()||'（空）';}catch(e){$a('soulText').textContent=e.message;}
+  try{const b=await(await fetch('/memory/memory',{cache:'no-store'})).text();$a('memoryText').textContent=b.trim()||'（空）';}catch(e){$a('memoryText').textContent=e.message;}
+}
+async function loadLogs(){ try{const r=await agentCall('getLogs',{});$a('logsText').textContent=r.logs||'（空）';}catch(e){$a('logsText').textContent=e.message;} }
+
+/* 最近会话：serve.ps1 的 /api/chat/list + /api/chat/get */
+async function loadRecent(){
+  try{
+    const j = await (await fetch('/api/chat/list',{cache:'no-store'})).json();
+    const list = j.result||[]; const box=$a('recent-list'); box.innerHTML='';
+    list.slice(0,30).forEach(c=>{
+      const d=document.createElement('div'); d.className='recent-item'; d.textContent=c.title||'未命名对话';
+      d.title=c.title||''; d.onclick=()=>openChat(String(c.id)); box.appendChild(d);
+    });
+    if(!list.length){ box.innerHTML='<div class="side-label" style="padding:6px">暂无历史对话</div>'; }
+  }catch(e){}
+}
+async function openChat(id){
+  try{
+    const j=await(await fetch('/api/chat/get?id='+encodeURIComponent(id),{cache:'no-store'})).json();
+    const msgs=(j.result&&j.result.messages)||[]; if(!msgs.length) return;
+    $a('chat').innerHTML=''; setTopTitle(j.result.title||'历史对话');
+    msgs.forEach(m=>{
+      if(m.role==='system') return;
+      const ui=addMsg(m.role,{text:m.content||''});
+      if(m.role==='assistant'){ if(m.thinking) ui.body.insertAdjacentHTML('afterbegin','<details class="think"><summary>思考过程</summary>'+esc(m.thinking)+'</details>'); if(m.stats) ui.stats.textContent=m.stats; }
+    });
+    togglePanel(''); $a('navChat').click();
+  }catch(e){}
+}
+
+document.querySelectorAll('.quick-btn').forEach(b=>b.onclick=()=>{ $a('input').value=b.textContent; $a('input').dispatchEvent(new Event('input')); send(); });
+
+/* 状态灯跟随核心 JS 的 setStatus */
+const _origSetStatus = window.setStatus;
+window.setStatus = function(cls,text){ if(typeof _origSetStatus==='function') _origSetStatus(cls,text); const d=$a('statusDot'); if(d) d.className=(cls==='ok'?'ok':cls==='bad'?'bad':'warn'); };
+
+(async()=>{ await refreshEngine(); await loadRecent(); })();
+setInterval(loadRecent, 30000);
+</script>
+</body>
+</html>

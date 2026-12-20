@@ -456,6 +456,23 @@ let recPendingSummary = '';   // WAV currently being transcribed for the Summari
 let recSummarizing = false;
 let recLongPressTimer = 0, recLongPressFired = false;
 let recAsrProgressTimer = 0;  // interval id while an ASR job is running
+let recNpuStreamTimer = 0;    // poll live Zipformer NPU partial text while recording
+
+function recStopNpuStreamPoll() {
+  if (recNpuStreamTimer) { clearInterval(recNpuStreamTimer); recNpuStreamTimer = 0; }
+}
+function recStartNpuStreamPoll() {
+  recStopNpuStreamPoll();
+  if (!nativeAndroid || !window.LocalLLMNative.zipformerStreamStatus) return;
+  const paint = () => {
+    try {
+      const st = JSON.parse(window.LocalLLMNative.zipformerStreamStatus());
+      if (st && st.active && st.partial) recStatusText('NPU 实时识别：' + st.partial);
+    } catch (_) {}
+  };
+  paint();
+  recNpuStreamTimer = setInterval(paint, 500);
+}
 
 // Show "（可能需要几分钟，进度 NN%）" under the recording dialog while ASR runs. The native
 // side exposes the overall percentage via LocalLLMNative.asrProgress(); stop polling as soon
@@ -489,6 +506,7 @@ function recStartAsrProgress(base) {
 
 function recSetState(recording) {
   if (!recBtn) return;
+  if (recording) recStartNpuStreamPoll(); else recStopNpuStreamPoll();
   recBtn.classList.toggle('recording', !!recording);
   recBtn.classList.toggle('busy', !recording && recAsrPending);
   recBtn.title = recording ? '正在录音… 再按一次停止并转写'
