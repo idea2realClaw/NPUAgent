@@ -435,7 +435,11 @@ internal class LocalTools(
             append("r = g['gps_route_points']($pathExpr)\n")
             append("print('__NL_GPSROUTE_POINTS_JSON__' + json.dumps(r, ensure_ascii=False))\n")
         }
-        val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace)
+        // GPS tracks can be thousands of points; json.dumps produces one very long line.
+        // The default run_code stdout cap (20000 chars) truncates it into invalid JSON,
+        // which made /gpsroute-points fail with "bad GPSRoute points result" while the
+        // analysis endpoint (numbers only) worked fine. Raise the cap for this call only.
+        val raw = runPythonWithTimeout(60, "mail_bridge", "run_code", code, pythonHome, pythonWorkspace, 2_000_000)
         val line = raw.lineSequence().firstOrNull { it.startsWith("__NL_GPSROUTE_POINTS_JSON__") }
             ?: return JSONObject().put("ok", false).put("error", raw.take(600)).toString()
         return line.removePrefix("__NL_GPSROUTE_POINTS_JSON__")

@@ -1401,8 +1401,12 @@ async function mountTileMapViewer(v) {
   const us = [], vs = [];
   let tb = null;
   for (let i = 0; i < pts.length; i++) {
-    us.push(mercU(pts[i].lon));
-    vs.push(mercV(pts[i].lat));
+    // points may be [lat,lon] arrays (compact) or {lat,lon} objects (legacy).
+    const p = pts[i];
+    const lon = Array.isArray(p) ? p[1] : p.lon;
+    const lat = Array.isArray(p) ? p[0] : p.lat;
+    us.push(mercU(lon));
+    vs.push(mercV(lat));
     if (!tb) tb = { u0: us[i], u1: us[i], v0: vs[i], v1: vs[i] };
     else {
       if (us[i] < tb.u0) tb.u0 = us[i];

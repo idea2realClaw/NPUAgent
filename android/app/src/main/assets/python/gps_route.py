@@ -456,6 +456,10 @@ def gps_route_points(path=None, max_speed=None):
     pts, dropped = clean(raw, max_speed)
     if len(pts) < 2:
         return {"ok": False, "error": "清洗后点数不足", "dropped": dropped}
+    # 5 位小数约 1 米精度，足够在底图上画折线；比 6 位每点省 ~6 字节。
+    # 关键: Kotlin 的 run_code stdout 默认上限 20000 字符, 几千点的 JSON 会被截断成
+    # 非法 JSON -> /gpsroute-points 返回 "bad GPSRoute points result"。这里调用方
+    # 已用 max_stdout=2_000_000 放大上限, 仍需压缩体积以免 WebView 解析过慢。
     return {
         "ok": True,
         "path": path,
@@ -463,7 +467,7 @@ def gps_route_points(path=None, max_speed=None):
         "speed_reason": speed_reason,
         "raw_points": len(raw),
         "clean_points": len(pts),
-        "points": [{"lat": round(p["lat"], 6), "lon": round(p["lon"], 6)} for p in pts],
+        "points": [[round(p["lat"], 5), round(p["lon"], 5)] for p in pts],
     }
 
 

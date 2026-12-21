@@ -580,13 +580,15 @@ class MainActivity : Activity() {
                     if (!res.optBoolean("ok", false)) return res.toString()
                     // Sub-5s take: already discarded by the recorder; do not launch ASR.
                     if (res.optBoolean("too_short", false)) return res.toString()
-                    val wavName = res.optString("path", "").substringAfterLast('/')
+                    // No WAV is written anymore; res.path is the persisted .m4a filename.
+                    // Live ASR reads PCM from memory and writes the .txt during capture.
+                    val audioName = res.optString("path", "").substringAfterLast('/')
                     // MeetingRecording-style live NPU ASR already wrote the .txt
                     // while audio was captured. Do not overwrite it with the
                     // file-based CPU/QNN fallback.
                     val streamed = ZipformerNpuStreamAsr.takeLastResult()
                     if (streamed != null) {
-                        streamed.put("file", wavName).put("source", "recording")
+                        streamed.put("file", audioName).put("source", "recording")
                         val payload = streamed.toString()
                         mainHandler.post {
                             if (!isFinishing && !isDestroyed) {
@@ -604,7 +606,7 @@ class MainActivity : Activity() {
                         .put("disabled", true)
                         .put("backend", "zipformer_stream")
                         .put("error", "ZipFormer 实时识别未产生结果；文件 ASR 已禁用，请检查 NPU 模型/运行时后重新录音")
-                        .put("file", wavName)
+                        .put("file", audioName)
                         .put("source", "recording")
                         .toString()
                     mainHandler.post {

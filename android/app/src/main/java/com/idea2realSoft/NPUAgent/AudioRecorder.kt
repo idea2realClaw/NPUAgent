@@ -108,9 +108,12 @@ internal object AudioRecorder {
 
     fun isRecording(): Boolean = recording.get()
 
-    /** Latest WAV's metadata for the ASR step; empty fields when none. */
+    /**
+     * Latest recording's metadata. Historically this exposed the WAV; WAV is no longer written,
+     * so it now returns the persisted M4A (kept under the old name for API compatibility).
+     */
     fun latestWav(): JSONObject = synchronized(lock) {
-        JSONObject().put("uri", currentWavUri).put("path", currentWavPath)
+        JSONObject().put("uri", currentM4aUri).put("path", currentM4aPath)
     }
 
     @Synchronized
@@ -283,7 +286,7 @@ internal object AudioRecorder {
             thread = null
             try { t?.join(6000) } catch (_: InterruptedException) { }
 
-            // Short takes (<5s) are thrown away: no WAV / M4A saved and no ASR started. Delete any
+            // Short takes (<5s) are thrown away: no M4A saved and no ASR kept. Delete any
             // same-named leftovers first so a previous failed save can't masquerade as this take.
             val tooShort = sampledFrames < MIN_RECORDING_FRAMES
             if (tooShort) {
@@ -299,33 +302,15 @@ internal object AudioRecorder {
                 Log.i(TAG, "recording too short (frames=$sampledFrames < $MIN_RECORDING_FRAMES), discarded")
             }
 
-            // Write WAV + M4A (if encoded) through the unified store: SAF work folder when the
-            // user granted /sdcard/NPUAgent, otherwise the app-private fallback. This keeps the
-            // whole record -> save -> ASR chain working even without the folder permission.
+            // WAV is no longer written: live ZipFormer ASR reads PCM directly from memory
+            // (feedPcm16), and the recordings list is now keyed on the compact .m4a copy.
+            // Only the AAC/M4A file is persisted through the unified store (SAF work folder when
+            // granted, app-private fallback otherwise). A failed M4A save is reported explicitly.
             if (!tooShort) run {
                 val app = lockHolderContext
                 if (app == null) {
-                    lastError = "保存 WAV 失败：录音上下文丢失"
+                    lastError = "保存录音失败：录音上下文丢失"
                 } else {
-                    val wavName = "Rec_${currentStamp}.wav"
-                    try {
-                        val target = Recordings.createForWrite(app, wavName, "audio/wav")
-                            ?: throw IllegalStateException("无法创建录音文件 $wavName")
-                        val dataBytes = sampledFrames * 2
-                        target.openOutput(app)?.use { out ->
-                            out.write(buildWavHeader(dataBytes))
-                            File(currentTemp).inputStream().use { it.copyTo(out) }
-                            out.flush()
-                        } ?: throw IllegalStateException("无法打开录音输出流")
-                        currentWavUri = target.uriString
-                        currentWavPath = target.displayPath
-                        Log.i(TAG, "WAV written: $currentWavPath bytes=$dataBytes uri=$currentWavUri")
-                    } catch (e: Exception) {
-                        lastError = "保存 WAV 失败：${e.message}"
-                        Log.w(TAG, "save WAV failed: ${e.message}")
-                    }
-
-                    // Compact AAC copy (audio/mp4). Failure here never affects the WAV / ASR.
                     val m4aTemp = File(currentM4aTemp)
                     if (m4aError.isEmpty() && m4aTemp.exists() && m4aTemp.length() > 0) {
                         val m4aName = "Rec_${currentStamp}.m4a"
@@ -347,7 +332,7 @@ internal object AudioRecorder {
                         Log.w(TAG, "M4A skipped: $m4aError")
                     }
                 }
-                // Clean up temp files.
+                // Clean up temp files (raw PCM temp is no longer written; keep cleanup for legacy).
                 try { File(currentTemp).delete() } catch (_: Exception) { }
                 try { File(currentM4aTemp).delete() } catch (_: Exception) { }
             }
@@ -363,10 +348,11 @@ internal object AudioRecorder {
                     .put("error", "录音时间不足 $MIN_RECORDING_SEC 秒，已丢弃（未保存、未识别）")
                     .toString()
             }
-            // If the WAV could not be written, report failure explicitly. The caller must NOT
-            // proceed to ASR with an empty URI (that produced "没有可识别的录音文件").
-            return if (currentWavUri.isBlank()) {
-                errorJson(lastError.ifBlank { "录音文件保存失败" })
+            // M4A is now the persisted audio. If its save failed, report it explicitly so the
+            // caller never proceeds with an empty filename. The ASR result itself is produced
+            // live from in-memory PCM and has already been written to the .txt by this point.
+            return if (currentM4aUri.isBlank()) {
+                errorJson(lastError.ifBlank { m4aError.ifBlank { "录音文件保存失败" } })
             } else statusJson()
         }
     }
@@ -400,7 +386,9 @@ internal object AudioRecorder {
             .put("recording", recording.get())
             .put("frames", sampledFrames)
             .put("zero_reads", zeroReads)
-            .put("path", currentWavPath)
+            // `path` now points at the persisted M4A (no WAV is written anymore). Kept as the
+            // canonical filename the WebView / ASR bridge use; m4a_path remains for explicit access.
+            .put("path", currentM4aPath)
             .put("m4a_path", currentM4aPath)
             .put("m4a_uri", currentM4aUri)
             .put("m4a_error", m4aError)
@@ -420,7 +408,9 @@ internal object AudioRecorder {
             .put("recording", false)
             .put("frames", sampledFrames)
             .put("zero_reads", zeroReads)
-            .put("path", currentWavPath)
+            // `path` now points at the persisted M4A (no WAV is written anymore). Kept as the
+            // canonical filename the WebView / ASR bridge use; m4a_path remains for explicit access.
+            .put("path", currentM4aPath)
             .put("m4a_path", currentM4aPath)
             .put("m4a_uri", currentM4aUri)
             .put("m4a_error", m4aError)

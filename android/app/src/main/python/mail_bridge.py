@@ -187,7 +187,7 @@ def run(provider: str, argv: list, home: str, email: str = "", secret: str = "")
     return "\n".join(parts)
 
 
-def run_code(code: str, home: str, bridge=None) -> str:
+def run_code(code: str, home: str, bridge=None, max_stdout: int = 20000) -> str:
     """Run a short arbitrary Python snippet (opt-in, gated by python_enabled in Kotlin).
 
     `bridge` is the Kotlin PythonWorkspaceBridge proxy passed from LocalTools. When
@@ -228,7 +228,7 @@ def run_code(code: str, home: str, bridge=None) -> str:
     text = out.getvalue().rstrip()
     error = err.getvalue().rstrip()
     if text:
-        parts.append(text[:20000])
+        parts.append(text[:max_stdout])
     if error:
         parts.append("[stderr]\n" + error[:8000])
     # If the snippet drew a matplotlib figure, attach a plot marker so the WebView can

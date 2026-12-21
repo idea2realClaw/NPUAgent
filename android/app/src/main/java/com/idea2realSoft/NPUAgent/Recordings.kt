@@ -213,31 +213,49 @@ internal object Recordings {
     } catch (_: Exception) { "" }
 
     /**
-     * Up to [limit] newest recording WAVs with metadata and any matching ASR transcript.
+     * Up to [limit] newest recordings with metadata and any matching ASR transcript.
+     *
+     * New takes save only .m4a (WAV is no longer written; live ASR reads PCM from memory).
+     * The list is therefore keyed on .m4a. Legacy .wav files are still shown as a fallback
+     * when no .m4a of the same base exists, so old recordings remain visible. Both are
+     * de-duplicated by base name so a take never appears twice.
      */
     fun listRecentJson(context: Context, limit: Int = 10): String {
         val all = allFiles(context)
         val txtDocs = HashMap<String, RecFile>()
-        val m4aNames = HashSet<String>()
-        val wavs = ArrayList<RecFile>()
+        val m4aByBase = HashMap<String, RecFile>()
+        val wavByBase = HashMap<String, RecFile>()
         for (f in all) {
             val name = f.name
-            if (name.endsWith(".txt")) txtDocs[name] = f
-            else if (name.endsWith(".m4a")) m4aNames.add(name)
-            else if (WAV_RE.matches(name)) wavs.add(f)
+            when {
+                name.endsWith(".txt") -> txtDocs[name] = f
+                name.endsWith(".m4a") -> m4aByBase.putIfAbsent(name.removeSuffix(".m4a"), f)
+                WAV_RE.matches(name) -> wavByBase.putIfAbsent(name.removeSuffix(".wav"), f)
+            }
         }
+        // Prefer m4a for each base; fall back to legacy wav. Merge, then sort by mtime desc.
+        val bases = (m4aByBase.keys + wavByBase.keys).distinct()
+        val audio = bases.map { base -> m4aByBase[base] ?: wavByBase[base]!! }
+            .sortedByDescending { it.mtime }
         val items = JSONArray()
-        for (w in wavs.take(limit)) {
-            val name = w.name
-            val txtDoc = txtDocs[name.removeSuffix(".wav") + ".txt"]
+        for (a in audio.take(limit)) {
+            val name = a.name
+            val base = if (name.endsWith(".m4a")) name.removeSuffix(".m4a") else name.removeSuffix(".wav")
+            val txtDoc = txtDocs[base + ".txt"]
             val text = if (txtDoc != null) readText(context, txtDoc) else ""
             items.put(JSONObject()
                 .put("name", name)
-                .put("size", w.size)
-                .put("mtime", w.mtime)
-                .put("duration_ms", durationMs(w.size))
+                .put("size", a.size)
+                .put("mtime", a.mtime)
+                // m4a is AAC at 32 kbps (~4000 bytes/s), so estimate duration from size.
+                // Legacy wav uses the PCM16 formula. Both are approximate; the player reports
+                // the exact duration once the file is loaded.
+                .put("duration_ms", if (name.endsWith(".wav"))
+                        durationMs(a.size)
+                    else
+                        (a.size * 1000L / 4000L).coerceAtLeast(0L))
                 .put("has_txt", txtDoc != null)
-                .put("has_m4a", m4aNames.contains(name.removeSuffix(".wav") + ".m4a"))
+                .put("has_m4a", name.endsWith(".m4a"))
                 .put("text", text))
         }
         return JSONObject().put("ok", true).put("items", items).toString()
