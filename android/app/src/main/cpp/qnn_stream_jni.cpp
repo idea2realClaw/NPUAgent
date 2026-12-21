@@ -685,17 +685,32 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_feed(JNIEnv* env, jclass, jfloatArr
     // later frames read stale/zero output buffers, so keep it simple here too.
     static std::vector<float> joinEncBuf(512, 0.0f);
     static std::vector<float> joinDecBuf(512, 0.0f);
+    // v0.2.8 on-device log: only the first frame of a chunk produced a non-blank
+    // logit; frames 2..16 read 0.00 while the encoder input (ein) kept changing.
+    // testJoinerExt() is the only path that reliably returns correct logits and it
+    // re-binds the output clientBuf + zeroes it before EVERY execute. Mirror that
+    // exact pattern here so each of the 16 frames gets a freshly written result.
+    // (bound vs outFloat matched in v0.2.8, so this is a best-effort fix for the
+    //  HTP multi-execute write-back, to be confirmed on-device via diagJoiner.)
+    auto jLogit = g_join.outIdx.find("logit");
+    if (jLogit == g_join.outIdx.end()) return env->NewStringUTF("ERROR no logit output");
+    Qnn_Tensor_t& jLogitTensor = g_join.outTensors[jLogit->second];
     for (int t = 0; t < 16; ++t) {
         const float* e = encOut + t * 512;
         memcpy(joinEncBuf.data(), e, 512 * sizeof(float));
         memcpy(joinDecBuf.data(), g_decOut.data(), 512 * sizeof(float));
         setInput(g_join, "encoder_out", joinEncBuf.data(), 512 * sizeof(float));
         setInput(g_join, "decoder_out", joinDecBuf.data(), 512 * sizeof(float));
-        if (g_join.outIdx.find("logit") == g_join.outIdx.end()) continue;
+        // Re-bind + zero the logit output buffer before each execute, matching
+        // testJoinerExt() (line ~857), so HTP cannot hand back a stale/zero buffer.
+        jLogitTensor.v1.clientBuf.data = g_join.outData[jLogit->second].data();
+        jLogitTensor.v1.clientBuf.dataSize = g_join.outData[jLogit->second].size();
+        std::fill(g_join.outData[jLogit->second].begin(),
+                  g_join.outData[jLogit->second].end(), (uint8_t)0);
         st = g_qnn.graphExecute(g_join.graph, g_join.inTensors.data(), g_join.inTensors.size(),
                                 g_join.outTensors.data(), g_join.outTensors.size(), nullptr, nullptr);
         if (st != QNN_GRAPH_NO_ERROR) continue;
-        float* logit = outFloat(g_join, "logit");
+        float* logit = outFloatBound(g_join, "logit");
         if (!logit) continue;
         if (g_chunkIdx == 1 && t < 3) {
             char jb[200];

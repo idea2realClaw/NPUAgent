@@ -1381,6 +1381,11 @@ async function mountTileMapViewer(v) {
   // and let render() show an explicit error instead of fetching tiles.
   let pts = [];
   let pointsError = '';
+  // Declared before first use: assigning below while `let` is still in its
+  // temporal dead zone throws ReferenceError and aborts the whole viewer,
+  // leaving the "正在加载在线高清底图…" placeholder on screen forever.
+  let noTrackData = false;      // true when the track points could not be loaded: never guess a map centre
+  let trackBBox = null;         // [west, south, east, north] from the same GPX, used as fit fallback
   try {
     const pathQ = currentGpx ? '?path=' + encodeURIComponent(currentGpx) : '';
     const r = await fetchLocal('/gpsroute-points' + pathQ, { cache: 'no-store' }, 3);
@@ -1427,8 +1432,6 @@ async function mountTileMapViewer(v) {
   const MAX_TILES_PER_LAYER = 160;
   let W = 0, H = 0;
   let zoom = 15, cu = 0.5, cv = 0.5, fitZoom = 14;
-  let noTrackData = false;      // true when the track points could not be loaded: never guess a map centre
-  let trackBBox = null;         // [west, south, east, north] from the same GPX, used as fit fallback
   const layers = new Map();     // zLevel -> { el, tiles: Map<'x,y',{img,x,y,used}>, pending, failed, stale, staleAt }
   const pointers = new Map();
   let panLast = null, pinch = null;
