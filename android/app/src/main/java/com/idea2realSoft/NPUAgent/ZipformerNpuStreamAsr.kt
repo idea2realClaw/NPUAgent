@@ -19,14 +19,14 @@ import java.io.File
 internal object ZipformerNpuStreamAsr {
     private const val TAG = "NPUAgent-ZipStreamAsr"
     private const val CHUNK_SAMPLES = 71 * 160
-    private const val SILENCE_CHUNKS = 2   // ~1.4 s of quiet closes a segment
+    private const val SILENCE_FRAMES = 20  // 20 consecutive blank joiner frames (~0.8 s) close a segment
+    private const val MAX_SEG_TOKENS = 60   // hard cap per segment, same as the reference implementation
 
     @Volatile private var active = false
     @Volatile private var partial = ""
     @Volatile private var chunks = 0
     @Volatile private var lastError = ""
     @Volatile private var lastResult: JSONObject? = null
-    @Volatile private var silentChunks = 0
     @Volatile private var modelDirName = ""
     // Live transcript sink: created once at start(), each finalized segment is
     // appended immediately so a killed/crashed app never loses what was said.
@@ -56,7 +56,11 @@ internal object ZipformerNpuStreamAsr {
     fun hasLiveTranscript(): Boolean = liveFile != null && liveApp != null
 
     private val modelFiles = listOf("encoder.bin", "decoder.bin", "joiner.bin", "tokens.txt")
-    private const val BUNDLED_MARKER = "sm8750.marker"
+    // v0.2.10: the bundled model is the AI Hub *float* SM8750 context binary. The earlier
+    // "mixed" (quantized) build clamped joiner logits to [0, ~157]; blank is id 0, so every
+    // token whose true logit is negative (most of them in this model) was decoded as blank.
+    // A new marker name makes an upgraded install drop the staged mixed files and re-stage.
+    private const val BUNDLED_MARKER = "sm8750-float.marker"
 
     private fun isModelDir(dir: File): Boolean =
         modelFiles.all { File(dir, it).exists() && File(dir, it).length() > 0 }
@@ -65,9 +69,9 @@ internal object ZipformerNpuStreamAsr {
     private fun resolveModelDir(context: Context): File? {
         // First-run bootstrap: the SM8750 (V79) ZipFormer model is bundled in assets.
         // Native QNN cannot fopen a path inside the APK, so stage it into app-private
-        // storage once. A marker forces a refresh when upgrading from an older build
-        // that shipped the X-Elite / SM8850 model — otherwise the stale files would
-        // keep being loaded and NPU init would fail on SM8750.
+        // storage once. The marker forces a refresh when the bundled model changes
+        // (X-Elite / SM8850 -> SM8750 mixed -> SM8750 float) — otherwise stale files would
+        // keep being loaded.
         val bundledDir = File(context.filesDir, "zipformer")
         val assetNames = context.assets.list("zipformer")?.toSet().orEmpty()
         if (BUNDLED_MARKER in assetNames) {
@@ -96,7 +100,7 @@ internal object ZipformerNpuStreamAsr {
                         }
                     }
                     if (isModelDir(bundledDir)) {
-                        DiagnosticLog.log(TAG, "staged bundled SM8750 model to ${bundledDir.absolutePath}")
+                        DiagnosticLog.log(TAG, "staged bundled SM8750 float model to ${bundledDir.absolutePath}")
                     }
                 }
             } catch (t: Throwable) {
@@ -104,7 +108,7 @@ internal object ZipformerNpuStreamAsr {
             }
         }
 
-        // The bundled SM8750 (V79) context binaries are the only supported
+        // The bundled SM8750 (V79) float context binaries are the only supported
         // ZipFormer models in this build. Keep the bundled dir first.
         val privateDirs = listOf(
             File(context.filesDir, "zipformer"),
@@ -158,7 +162,6 @@ internal object ZipformerNpuStreamAsr {
             QnnStreamJni.reset()
             chunkPos = 0
             chunks = 0
-            silentChunks = 0
             partial = ""
             finalLines.setLength(0)
             modelDirName = dir.name
@@ -214,18 +217,21 @@ internal object ZipformerNpuStreamAsr {
             }
             val rms = chunk.fold(0f) { acc, v -> acc + v * v }
             val chunkRms = kotlin.math.sqrt(rms / chunk.size)
-            // Per-chunk diagnostic: log token count + the compact joiner probe for the
-            // first chunks and every 10th chunk. This makes "only the first few seconds
-            // transcribe" diagnosable without USB: a flat tokens=0 with bound!=outFloat
-            // means HTP wrote to a re-bound buffer; tokens growing but no segments means VAD.
+            // Per-chunk diagnostic: token count + the compact joiner probe for the first
+            // chunks and every 10th chunk. Healthy sign: tokens keep growing on speech.
             if (chunks <= 3 || chunks % 10 == 0) {
                 val diag = obj.optString("logits", "")
                 val rmsTxt = String.format("%.4f", chunkRms)
                 DiagnosticLog.log("ASR-QNN", "chunk#$chunks tokens=${obj.optInt("tokens")} " +
                     "blank=${obj.optInt("blank")} rms=$rmsTxt diag=$diag")
             }
-            if (chunkRms < 0.0005f) silentChunks++ else silentChunks = 0
-            if (silentChunks >= SILENCE_CHUNKS && partial.isNotEmpty()) {
+            // Endpointing follows the reference implementation (MeetingRecording/npu_worker.py):
+            // close a segment when the MODEL emits SILENCE_FRAMES consecutive blank frames
+            // (~0.8 s), or when a segment reaches MAX_SEG_TOKENS. The old RMS rule (< 0.0005)
+            // never fired on a phone whose mic noise floor sits at ~0.0014 (v0.2.8 log), so a
+            // long take produced no segment until stop().
+            val blankRun = obj.optInt("blank")   // consecutive blank frames since the last token
+            if (partial.isNotEmpty() && (blankRun >= SILENCE_FRAMES || obj.optInt("tokens") >= MAX_SEG_TOKENS)) {
                 emitSegment()
             }
         } catch (t: Throwable) {
@@ -252,7 +258,6 @@ internal object ZipformerNpuStreamAsr {
             lastError = t.message ?: t.javaClass.simpleName
         } finally {
             partial = ""
-            silentChunks = 0
             onPartial?.invoke("")
         }
     }

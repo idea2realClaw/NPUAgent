@@ -678,39 +678,33 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_feed(JNIEnv* env, jclass, jfloatArr
     g_chunkIdx++;
 
     // ---- joiner over 16 encoder frames ----
-    // Use ONE stable descriptor/buffer set for the whole chunk. qai_appbuilder
-    // (MeetingRecording/npu_worker.py) reuses the same numpy backing store for
-    // every Inference() call; HTP's raw-buffer path copies in/out around each
-    // synchronous execute. Rotating clientBuf pointers or executing twice made
-    // later frames read stale/zero output buffers, so keep it simple here too.
+    // Use ONE stable descriptor/buffer set for the whole chunk, exactly like
+    // MeetingRecording/npu_worker.py (same numpy backing store for every Inference()).
+    //
+    // ROOT CAUSE NOTE (v0.2.10, verified 2026-12-21): the v0.2.7-v0.2.9 builds shipped the
+    // AI Hub "mixed" (quantized) SM8750 context binaries. On-device logs held 52,501 joiner
+    // logit samples with ZERO negative values (48,609 == 0.0, 801 == 157.2): that joiner
+    // clamps its output to an unsigned range [0, ~157]. The float build (same model, same
+    // QAIRT 2.51, verified on PC with the reference pipeline) emits mostly NEGATIVE logits
+    // for token frames (-34, -176, -263 ... blank frames down to -1040). Clamping those to 0
+    // makes argmax land on index 0, which is <blk>, so nearly every token was swallowed.
+    // That is why only the first one or two words (whose logits happen to be positive) were
+    // recognized. The fix is the float context binary bundled in assets/zipformer; the joiner
+    // loop itself is correct and must stay this simple. All-zero logits in a diagnostic log
+    // = the old mixed model; with the float model logits go negative and tokens flow.
     static std::vector<float> joinEncBuf(512, 0.0f);
     static std::vector<float> joinDecBuf(512, 0.0f);
-    // v0.2.8 on-device log: only the first frame of a chunk produced a non-blank
-    // logit; frames 2..16 read 0.00 while the encoder input (ein) kept changing.
-    // testJoinerExt() is the only path that reliably returns correct logits and it
-    // re-binds the output clientBuf + zeroes it before EVERY execute. Mirror that
-    // exact pattern here so each of the 16 frames gets a freshly written result.
-    // (bound vs outFloat matched in v0.2.8, so this is a best-effort fix for the
-    //  HTP multi-execute write-back, to be confirmed on-device via diagJoiner.)
-    auto jLogit = g_join.outIdx.find("logit");
-    if (jLogit == g_join.outIdx.end()) return env->NewStringUTF("ERROR no logit output");
-    Qnn_Tensor_t& jLogitTensor = g_join.outTensors[jLogit->second];
     for (int t = 0; t < 16; ++t) {
         const float* e = encOut + t * 512;
         memcpy(joinEncBuf.data(), e, 512 * sizeof(float));
         memcpy(joinDecBuf.data(), g_decOut.data(), 512 * sizeof(float));
         setInput(g_join, "encoder_out", joinEncBuf.data(), 512 * sizeof(float));
         setInput(g_join, "decoder_out", joinDecBuf.data(), 512 * sizeof(float));
-        // Re-bind + zero the logit output buffer before each execute, matching
-        // testJoinerExt() (line ~857), so HTP cannot hand back a stale/zero buffer.
-        jLogitTensor.v1.clientBuf.data = g_join.outData[jLogit->second].data();
-        jLogitTensor.v1.clientBuf.dataSize = g_join.outData[jLogit->second].size();
-        std::fill(g_join.outData[jLogit->second].begin(),
-                  g_join.outData[jLogit->second].end(), (uint8_t)0);
+        if (g_join.outIdx.find("logit") == g_join.outIdx.end()) continue;
         st = g_qnn.graphExecute(g_join.graph, g_join.inTensors.data(), g_join.inTensors.size(),
                                 g_join.outTensors.data(), g_join.outTensors.size(), nullptr, nullptr);
         if (st != QNN_GRAPH_NO_ERROR) continue;
-        float* logit = outFloatBound(g_join, "logit");
+        float* logit = outFloat(g_join, "logit");
         if (!logit) continue;
         if (g_chunkIdx == 1 && t < 3) {
             char jb[200];
@@ -750,6 +744,13 @@ Java_com_idea2realSoft_NPUAgent_QnnStreamJni_feed(JNIEnv* env, jclass, jfloatArr
         } else {
             g_blankCount++;
         }
+    }
+
+    // The diagnostic string is cumulative and re-serialized on every chunk; keep it
+    // bounded on long recordings (first-chunk probes at the front, recent frames at the back).
+    if (g_logitDiag.size() > 6144) {
+        g_logitDiag = g_logitDiag.substr(0, 1536) + " ...[trimmed]... " +
+                      g_logitDiag.substr(g_logitDiag.size() - 4096);
     }
 
     std::string text = tokensToText(g_emissions);
